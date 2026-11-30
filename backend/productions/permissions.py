@@ -1,11 +1,13 @@
 from rest_framework.permissions import BasePermission
 
+from accounts.models import OrganizationMembership
+
 
 def get_membership(user):
     """
     Safely return the user's organization membership.
 
-    Returns None if the user is unauthenticated
+    Returns None when the user is unauthenticated
     or does not have an organization membership.
     """
 
@@ -14,7 +16,8 @@ def get_membership(user):
 
     try:
         return user.organization_memberships
-    except Exception:
+
+    except OrganizationMembership.DoesNotExist:
         return None
 
 
@@ -26,8 +29,8 @@ class IsOrganizationMember(BasePermission):
 
 class CanAccessProduction(BasePermission):
     """
-    Owner, Manager and Accountant can access
-    productions belonging to their organization.
+    Owner, Manager and Accountant can view productions
+    belonging to their organization.
     """
 
     def has_object_permission(self, request, view, obj):
@@ -47,7 +50,7 @@ class CanAccessProduction(BasePermission):
 
 class IsProductionOwner(BasePermission):
     """
-    Only the organization Owner can create productions.
+    Only Owner can create productions.
     """
 
     def has_permission(self, request, view):

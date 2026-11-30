@@ -42,11 +42,11 @@ class Production(models.Model):
         blank=True,
     )
 
-    # Legacy field retained for backward compatibility.
+    # Legacy field retained temporarily.
     # New Cast & Crew records use ProductionPerson.
     cast_members = models.TextField(
         blank=True,
-        help_text="Legacy field. New cast and crew are stored separately.",
+        help_text="Legacy field. Use the Cast & Crew section instead.",
     )
 
     poster = models.ImageField(

@@ -28,6 +28,7 @@ class ProductionSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             "id",
+            "status",
             "created_at",
             "updated_at",
         ]
@@ -55,9 +56,11 @@ class ProductionSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
 
         if self.instance:
+
             organization_id = self.instance.organization_id
 
         else:
+
             membership = (
                 get_membership(request.user)
                 if request
@@ -77,12 +80,14 @@ class ProductionSerializer(serializers.ModelSerializer):
         )
 
         if self.instance:
-            existing = existing.exclude(pk=self.instance.pk)
+            existing = existing.exclude(
+                pk=self.instance.pk
+            )
 
         if existing.exists():
             raise serializers.ValidationError(
                 "A production with this code already exists "
-                "in this organization's productions."
+                "in this organization."
             )
 
         return value
@@ -115,14 +120,12 @@ class ProductionSerializer(serializers.ModelSerializer):
                 "Archived productions cannot be modified."
             )
 
-        # Status can only be changed through lifecycle endpoints.
-        # Reject it if submitted during creation or update.
+        # Status changes are only allowed through lifecycle APIs.
         if "status" in self.initial_data:
             raise serializers.ValidationError({
                 "status": (
-                    "New productions start as PLANNED. "
-                    "Production status must be changed "
-                    "using the lifecycle actions."
+                    "New productions always start as PLANNED. "
+                    "Use the lifecycle actions to change status."
                 )
             })
 
@@ -138,7 +141,9 @@ class ProductionSerializer(serializers.ModelSerializer):
 
         if end_date and start_date and end_date < start_date:
             raise serializers.ValidationError({
-                "end_date": "End date cannot be before start date."
+                "end_date": (
+                    "End date cannot be before start date."
+                )
             })
 
         return attrs

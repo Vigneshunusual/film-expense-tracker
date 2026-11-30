@@ -2,7 +2,10 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 
 from rest_framework import generics, status
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import (
+    PermissionDenied,
+    ValidationError,
+)
 from rest_framework.parsers import (
     MultiPartParser,
     FormParser,
@@ -13,10 +16,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Production, ProductionPerson
+
 from .serializers import (
     ProductionSerializer,
     ProductionPersonSerializer,
 )
+
 from .permissions import (
     get_membership,
     CanAccessProduction,
@@ -45,7 +50,9 @@ class ProductionListCreateView(generics.ListCreateAPIView):
                 IsProductionOwner(),
             ]
 
-        return [IsAuthenticated()]
+        return [
+            IsAuthenticated(),
+        ]
 
     def get_queryset(self):
 
@@ -67,7 +74,6 @@ class ProductionListCreateView(generics.ListCreateAPIView):
                 "A valid organization membership is required."
             )
 
-        # Always create a production with PLANNED status.
         serializer.save(
             organization=membership.organization,
             status=Production.Status.PLANNED,
@@ -141,7 +147,7 @@ class ProductionLifecycleView(APIView):
             if production.status != self.expected_status:
                 raise ValidationError({
                     "detail": (
-                        f"This action is only allowed for "
+                        "This action is only allowed for "
                         f"{self.expected_status.lower()} productions."
                     )
                 })
@@ -158,7 +164,9 @@ class ProductionLifecycleView(APIView):
         return Response(
             {
                 "message": self.success_message,
-                "production": ProductionSerializer(production).data,
+                "production": ProductionSerializer(
+                    production
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -221,7 +229,9 @@ class ProductionArchiveView(APIView):
         return Response(
             {
                 "message": "Production archived successfully.",
-                "production": ProductionSerializer(production).data,
+                "production": ProductionSerializer(
+                    production
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -264,7 +274,9 @@ class ProductionRestoreView(APIView):
         return Response(
             {
                 "message": "Production restored successfully.",
-                "production": ProductionSerializer(production).data,
+                "production": ProductionSerializer(
+                    production
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -272,7 +284,9 @@ class ProductionRestoreView(APIView):
 
 class ProductionPeopleView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsAuthenticated,
+    ]
 
     def get_production(self, request, pk):
 
@@ -303,7 +317,10 @@ class ProductionPeopleView(APIView):
                 "You cannot access this production."
             )
 
-        if membership.role not in ["OWNER", "MANAGER"]:
+        if membership.role not in [
+            "OWNER",
+            "MANAGER",
+        ]:
             raise PermissionDenied(
                 "You do not have permission to modify Cast & Crew."
             )
@@ -315,7 +332,10 @@ class ProductionPeopleView(APIView):
 
     def get(self, request, pk):
 
-        production = self.get_production(request, pk)
+        production = self.get_production(
+            request,
+            pk,
+        )
 
         serializer = ProductionPersonSerializer(
             production.people.all(),
@@ -329,7 +349,10 @@ class ProductionPeopleView(APIView):
 
     def post(self, request, pk):
 
-        production = self.get_production(request, pk)
+        production = self.get_production(
+            request,
+            pk,
+        )
 
         self.check_write_permission(
             request,
@@ -340,9 +363,13 @@ class ProductionPeopleView(APIView):
             data=request.data
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True
+        )
 
-        serializer.save(production=production)
+        serializer.save(
+            production=production
+        )
 
         return Response(
             serializer.data,
@@ -352,7 +379,9 @@ class ProductionPeopleView(APIView):
 
 class ProductionPersonDetailView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsAuthenticated,
+    ]
 
     def get_objects(self, request, pk, person_id):
 
@@ -386,7 +415,15 @@ class ProductionPersonDetailView(APIView):
                 "A valid organization membership is required."
             )
 
-        if membership.role not in ["OWNER", "MANAGER"]:
+        if membership.organization_id != production.organization_id:
+            raise PermissionDenied(
+                "You cannot access this production."
+            )
+
+        if membership.role not in [
+            "OWNER",
+            "MANAGER",
+        ]:
             raise PermissionDenied(
                 "You do not have permission to modify Cast & Crew."
             )
@@ -415,7 +452,9 @@ class ProductionPersonDetailView(APIView):
             partial=True,
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True
+        )
 
         serializer.save()
 
