@@ -2,7 +2,14 @@ from rest_framework.permissions import BasePermission
 
 
 def get_membership(user):
-    if not user.is_authenticated:
+    """
+    Safely return the user's organization membership.
+
+    Returns None if the user is unauthenticated
+    or does not have an organization membership.
+    """
+
+    if not user or not user.is_authenticated:
         return None
 
     try:
@@ -11,10 +18,20 @@ def get_membership(user):
         return None
 
 
+class IsOrganizationMember(BasePermission):
+
+    def has_permission(self, request, view):
+        return get_membership(request.user) is not None
+
+
 class CanAccessProduction(BasePermission):
-    """All organization roles can access their organization's productions."""
+    """
+    Owner, Manager and Accountant can access
+    productions belonging to their organization.
+    """
 
     def has_object_permission(self, request, view, obj):
+
         membership = get_membership(request.user)
 
         return (
@@ -29,9 +46,12 @@ class CanAccessProduction(BasePermission):
 
 
 class IsProductionOwner(BasePermission):
-    """Only the organization Owner can create productions."""
+    """
+    Only the organization Owner can create productions.
+    """
 
     def has_permission(self, request, view):
+
         membership = get_membership(request.user)
 
         return (
@@ -41,22 +61,28 @@ class IsProductionOwner(BasePermission):
 
 
 class CanEditProduction(BasePermission):
-    """Owner and Manager can edit production details."""
+    """
+    Owner and Manager can edit production details.
+    """
 
     def has_object_permission(self, request, view, obj):
+
         membership = get_membership(request.user)
 
         return (
             membership is not None
             and membership.organization_id == obj.organization_id
-            and membership.role in ["OWNER", "MANAGER"]
+            and membership.role in [
+                "OWNER",
+                "MANAGER",
+            ]
         )
 
 
 class CanArchiveProduction(BasePermission):
-    """Only Owner can archive productions."""
 
     def has_permission(self, request, view):
+
         membership = get_membership(request.user)
 
         return (
@@ -65,6 +91,7 @@ class CanArchiveProduction(BasePermission):
         )
 
     def has_object_permission(self, request, view, obj):
+
         membership = get_membership(request.user)
 
         return (
@@ -75,9 +102,9 @@ class CanArchiveProduction(BasePermission):
 
 
 class CanRestoreProduction(BasePermission):
-    """Only Owner can restore productions."""
 
     def has_permission(self, request, view):
+
         membership = get_membership(request.user)
 
         return (
@@ -86,6 +113,7 @@ class CanRestoreProduction(BasePermission):
         )
 
     def has_object_permission(self, request, view, obj):
+
         membership = get_membership(request.user)
 
         return (

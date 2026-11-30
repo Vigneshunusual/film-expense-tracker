@@ -1,0 +1,443 @@
+/* =========================================
+   PRODUCTION DETAILS PAGE
+========================================= */
+
+.production-details-page {
+  width: 100%;
+  min-width: 0;
+  padding: 28px;
+  color: var(--foreground);
+}
+
+.production-details-page * {
+  box-sizing: border-box;
+}
+
+/* =========================================
+   BACK BUTTON
+========================================= */
+
+.production-back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  margin-bottom: 23px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.production-back-button:hover {
+  color: var(--foreground);
+}
+
+/* =========================================
+   HEADER
+========================================= */
+
+.production-detail-header {
+  margin-bottom: 27px;
+}
+
+.production-detail-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 22px;
+}
+
+.production-detail-title-area {
+  min-width: 0;
+}
+
+.production-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex-wrap: wrap;
+}
+
+.production-detail-title-row h1 {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 750;
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+}
+
+.production-detail-title-area > p {
+  margin: 10px 0 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.production-detail-title-area > p strong {
+  margin-left: 6px;
+  color: var(--foreground);
+  font-weight: 650;
+}
+
+.production-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.production-detail-button {
+  min-height: 39px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.production-detail-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.production-detail-button.secondary {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.production-detail-button.secondary:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.production-detail-button.primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.production-detail-button.primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.production-detail-button.success {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.production-detail-button.success:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.production-detail-button.warning {
+  background: transparent;
+  border-color: rgba(217, 119, 6, 0.4);
+  color: #d97706;
+}
+
+.production-detail-button.warning:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.09);
+}
+
+/* =========================================
+   STATUS BADGE
+========================================= */
+
+.production-detail-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  padding: 6px 11px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.production-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.production-detail-status.planned {
+  background: rgba(234, 179, 8, 0.13);
+  color: #ca8a04;
+}
+
+.production-detail-status.active {
+  background: rgba(22, 163, 74, 0.13);
+  color: #16a34a;
+}
+
+.production-detail-status.completed {
+  background: rgba(37, 99, 235, 0.13);
+  color: #2563eb;
+}
+
+.production-detail-status.archived {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.production-detail-status.default {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+/* =========================================
+   OVERVIEW CARD
+========================================= */
+
+.production-overview-card {
+  padding: 24px;
+  margin-bottom: 22px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.production-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding-bottom: 22px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.production-section-icon {
+  width: 43px;
+  height: 43px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.production-section-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.production-section-heading p {
+  margin: 5px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.production-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 27px 25px;
+}
+
+.production-overview-item {
+  min-width: 0;
+}
+
+.production-overview-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.production-overview-value {
+  min-width: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+/* =========================================
+   WORKSPACE PLACEHOLDER
+========================================= */
+
+.production-workspace-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 21px;
+  border: 1px dashed var(--border);
+  border-radius: 13px;
+  background: var(--muted);
+}
+
+.production-workspace-icon {
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+
+.production-workspace-card h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.production-workspace-card p {
+  max-width: 650px;
+  margin: 7px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* =========================================
+   MESSAGES
+========================================= */
+
+.production-detail-success,
+.production-detail-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  margin-bottom: 17px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.production-detail-success {
+  background: rgba(22, 163, 74, 0.09);
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  color: #16a34a;
+}
+
+.production-detail-error {
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: #dc2626;
+}
+
+/* =========================================
+   LOADING AND ERROR PAGE
+========================================= */
+
+.production-details-loading {
+  min-height: 55vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary);
+}
+
+.production-details-error-card {
+  max-width: 650px;
+  padding: 22px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+
+.production-details-error-card h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.production-details-error-card p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.production-details-retry {
+  margin-top: 17px;
+}
+
+/* =========================================
+   RESPONSIVE
+========================================= */
+
+@media (max-width: 1100px) {
+  .production-detail-heading {
+    flex-direction: column;
+  }
+
+  .production-detail-actions {
+    justify-content: flex-start;
+  }
+
+  .production-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .production-details-page {
+    padding: 18px 14px;
+  }
+
+  .production-detail-title-row h1 {
+    font-size: 22px;
+  }
+
+  .production-detail-actions {
+    width: 100%;
+  }
+
+  .production-detail-button {
+    flex: 1 1 auto;
+  }
+
+  .production-overview-card {
+    padding: 17px;
+  }
+
+  .production-overview-grid {
+    grid-template-columns: 1fr;
+    gap: 22px;
+  }
+
+  .production-section-heading {
+    margin-bottom: 20px;
+  }
+}
+
+@media (max-width: 420px) {
+  .production-detail-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .production-detail-button {
+    width: 100%;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .production-detail-title-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

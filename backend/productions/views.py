@@ -2,15 +2,23 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 
 from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import (
+    MultiPartParser,
+    FormParser,
+    JSONParser,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.exceptions import ValidationError
 
-from .models import Production
-from .serializers import ProductionSerializer
-
+from .models import Production, ProductionPerson
+from .serializers import (
+    ProductionSerializer,
+    ProductionPersonSerializer,
+)
 from .permissions import (
+    get_membership,
     CanAccessProduction,
     IsProductionOwner,
     CanArchiveProduction,
@@ -23,7 +31,14 @@ class ProductionListCreateView(generics.ListCreateAPIView):
 
     serializer_class = ProductionSerializer
 
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser,
+    ]
+
     def get_permissions(self):
+
         if self.request.method == "POST":
             return [
                 IsAuthenticated(),
@@ -33,16 +48,29 @@ class ProductionListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        membership = self.request.user.organization_memberships
+
+        membership = get_membership(self.request.user)
+
+        if membership is None:
+            return Production.objects.none()
 
         return Production.objects.filter(
             organization=membership.organization
         )
 
     def perform_create(self, serializer):
+
+        membership = get_membership(self.request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
+
+        # Always create a production with PLANNED status.
         serializer.save(
-            organization=self.request.user
-            .organization_memberships.organization
+            organization=membership.organization,
+            status=Production.Status.PLANNED,
         )
 
 
@@ -50,7 +78,14 @@ class ProductionDetailView(generics.RetrieveUpdateAPIView):
 
     serializer_class = ProductionSerializer
 
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser,
+    ]
+
     def get_permissions(self):
+
         if self.request.method in ["PUT", "PATCH"]:
             return [
                 IsAuthenticated(),
@@ -64,16 +99,16 @@ class ProductionDetailView(generics.RetrieveUpdateAPIView):
         ]
 
     def get_queryset(self):
-        membership = self.request.user.organization_memberships
+
+        membership = get_membership(self.request.user)
+
+        if membership is None:
+            return Production.objects.none()
 
         return Production.objects.filter(
             organization=membership.organization
         )
 
-
-# --------------------------------------------------
-# PRODUCTION LIFECYCLE
-# --------------------------------------------------
 
 class ProductionLifecycleView(APIView):
 
@@ -88,7 +123,12 @@ class ProductionLifecycleView(APIView):
 
     def post(self, request, pk):
 
-        membership = request.user.organization_memberships
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
 
         with transaction.atomic():
 
@@ -109,7 +149,10 @@ class ProductionLifecycleView(APIView):
             production.status = self.new_status
 
             production.save(
-                update_fields=["status", "updated_at"]
+                update_fields=[
+                    "status",
+                    "updated_at",
+                ]
             )
 
         return Response(
@@ -125,6 +168,7 @@ class ProductionActivateView(ProductionLifecycleView):
 
     expected_status = Production.Status.PLANNED
     new_status = Production.Status.ACTIVE
+
     success_message = "Production activated successfully."
 
 
@@ -132,12 +176,9 @@ class ProductionCompleteView(ProductionLifecycleView):
 
     expected_status = Production.Status.ACTIVE
     new_status = Production.Status.COMPLETED
+
     success_message = "Production completed successfully."
 
-
-# --------------------------------------------------
-# ARCHIVE PRODUCTION
-# --------------------------------------------------
 
 class ProductionArchiveView(APIView):
 
@@ -148,7 +189,12 @@ class ProductionArchiveView(APIView):
 
     def post(self, request, pk):
 
-        membership = request.user.organization_memberships
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
 
         with transaction.atomic():
 
@@ -166,7 +212,10 @@ class ProductionArchiveView(APIView):
             production.status = Production.Status.ARCHIVED
 
             production.save(
-                update_fields=["status", "updated_at"]
+                update_fields=[
+                    "status",
+                    "updated_at",
+                ]
             )
 
         return Response(
@@ -178,10 +227,6 @@ class ProductionArchiveView(APIView):
         )
 
 
-# --------------------------------------------------
-# RESTORE PRODUCTION
-# --------------------------------------------------
-
 class ProductionRestoreView(APIView):
 
     permission_classes = [
@@ -191,7 +236,12 @@ class ProductionRestoreView(APIView):
 
     def post(self, request, pk):
 
-        membership = request.user.organization_memberships
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
 
         with transaction.atomic():
 
@@ -205,13 +255,193 @@ class ProductionRestoreView(APIView):
             production.status = Production.Status.PLANNED
 
             production.save(
-                update_fields=["status", "updated_at"]
+                update_fields=[
+                    "status",
+                    "updated_at",
+                ]
             )
 
         return Response(
             {
                 "message": "Production restored successfully.",
                 "production": ProductionSerializer(production).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ProductionPeopleView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_production(self, request, pk):
+
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
+
+        return get_object_or_404(
+            Production,
+            pk=pk,
+            organization=membership.organization,
+        )
+
+    def check_write_permission(self, request, production):
+
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
+
+        if membership.organization_id != production.organization_id:
+            raise PermissionDenied(
+                "You cannot access this production."
+            )
+
+        if membership.role not in ["OWNER", "MANAGER"]:
+            raise PermissionDenied(
+                "You do not have permission to modify Cast & Crew."
+            )
+
+        if production.status == Production.Status.ARCHIVED:
+            raise ValidationError(
+                "Archived productions cannot be modified."
+            )
+
+    def get(self, request, pk):
+
+        production = self.get_production(request, pk)
+
+        serializer = ProductionPersonSerializer(
+            production.people.all(),
+            many=True,
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request, pk):
+
+        production = self.get_production(request, pk)
+
+        self.check_write_permission(
+            request,
+            production,
+        )
+
+        serializer = ProductionPersonSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        serializer.save(production=production)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ProductionPersonDetailView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_objects(self, request, pk, person_id):
+
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
+
+        production = get_object_or_404(
+            Production,
+            pk=pk,
+            organization=membership.organization,
+        )
+
+        person = get_object_or_404(
+            ProductionPerson,
+            pk=person_id,
+            production=production,
+        )
+
+        return production, person
+
+    def check_write_permission(self, request, production):
+
+        membership = get_membership(request.user)
+
+        if membership is None:
+            raise PermissionDenied(
+                "A valid organization membership is required."
+            )
+
+        if membership.role not in ["OWNER", "MANAGER"]:
+            raise PermissionDenied(
+                "You do not have permission to modify Cast & Crew."
+            )
+
+        if production.status == Production.Status.ARCHIVED:
+            raise ValidationError(
+                "Archived productions cannot be modified."
+            )
+
+    def patch(self, request, pk, person_id):
+
+        production, person = self.get_objects(
+            request,
+            pk,
+            person_id,
+        )
+
+        self.check_write_permission(
+            request,
+            production,
+        )
+
+        serializer = ProductionPersonSerializer(
+            person,
+            data=request.data,
+            partial=True,
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        serializer.save()
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, pk, person_id):
+
+        production, person = self.get_objects(
+            request,
+            pk,
+            person_id,
+        )
+
+        self.check_write_permission(
+            request,
+            production,
+        )
+
+        person.delete()
+
+        return Response(
+            {
+                "message": "Person deleted successfully."
             },
             status=status.HTTP_200_OK,
         )

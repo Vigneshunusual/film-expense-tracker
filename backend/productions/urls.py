@@ -7,6 +7,9 @@ from .views import (
     ProductionRestoreView,
     ProductionActivateView,
     ProductionCompleteView,
+    ProductionPeopleView,
+    ProductionPersonDetailView,
+    
 )
 
 
@@ -20,12 +23,13 @@ urlpatterns = [
 
     # Lifecycle actions
     path("<int:pk>/activate/",ProductionActivateView.as_view(),name="production-activate",),
-
     path("<int:pk>/complete/",ProductionCompleteView.as_view(),name="production-complete",),
-
     path("<int:pk>/archive/",ProductionArchiveView.as_view(),name="production-archive",),
-
     path("<int:pk>/restore/",ProductionRestoreView.as_view(),name="production-restore",),
+
+     # Cast and Crew
+    path("<int:pk>/people/",ProductionPeopleView.as_view(),name="production-people",),
+    path("<int:pk>/people/<int:person_id>/",ProductionPersonDetailView.as_view(),name="production-person-detail",),
 
 ]
 

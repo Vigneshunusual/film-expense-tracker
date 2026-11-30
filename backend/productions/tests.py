@@ -1,13 +1,18 @@
 from datetime import date
+import base64
+
+from io import BytesIO
+from PIL import Image
 
 from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 
 from rest_framework.test import APITestCase
 from rest_framework import status
 
 from accounts.models import User, Organization, OrganizationMembership
-from .models import Production
+from .models import Production, ProductionPerson
 
 
 # ============================================================
@@ -777,3 +782,482 @@ class ProductionAPITests(APITestCase):
             response.status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
+
+# ============================================================
+# 3. PRODUCTION PROFILE API TESTS
+# ============================================================
+
+class ProductionProfileAPITests(APITestCase):
+
+    def setUp(self):
+        self.organization = Organization.objects.create(
+            name="Production Profile Test Organization"
+        )
+
+        self.owner = User.objects.create_user(
+            username="profileowner",
+            email="profileowner@test.com",
+            password="TestPassword123!",
+        )
+
+        self.manager = User.objects.create_user(
+            username="profilemanager",
+            email="profilemanager@test.com",
+            password="TestPassword123!",
+        )
+
+        self.accountant = User.objects.create_user(
+            username="profileaccountant",
+            email="profileaccountant@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=self.owner,
+            organization=self.organization,
+            role=OrganizationMembership.Role.OWNER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.manager,
+            organization=self.organization,
+            role=OrganizationMembership.Role.MANAGER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.accountant,
+            organization=self.organization,
+            role=OrganizationMembership.Role.ACCOUNTANT,
+        )
+
+        self.production = Production.objects.create(
+            organization=self.organization,
+            name="Profile Test Film",
+            code="PROFILE-001",
+            start_date="2026-01-01",
+        )
+        self.detail_url = f"/api/productions/{self.production.id}/"
+
+    def test_owner_can_update_production_profile_fields(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "director_name": "Lokesh Kanagaraj",
+                "producer_name": "Vignesh",
+                "total_budget": "100000000.00",
+                "description": "An action thriller film.",
+                "cast_members": "Actor One\\nActor Two",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.director_name, "Lokesh Kanagaraj")
+        self.assertEqual(self.production.producer_name, "Vignesh")
+        self.assertEqual(str(self.production.total_budget), "100000000.00")
+        self.assertEqual(self.production.description, "An action thriller film.")
+        self.assertEqual(self.production.cast_members, "Actor One\\nActor Two")
+
+    def test_manager_can_update_production_profile_fields(self):
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"director_name": "Updated Director"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_accountant_cannot_update_production_profile_fields(self):
+        self.client.force_authenticate(user=self.accountant)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"director_name": "Unauthorized Director"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_production_profile_fields_are_returned_in_detail_response(self):
+        self.production.director_name = "Lokesh Kanagaraj"
+        self.production.producer_name = "Vignesh"
+        self.production.total_budget = "100000000.00"
+        self.production.description = "An action thriller film."
+        self.production.cast_members = "Actor One\\nActor Two"
+        self.production.save()
+
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.get(self.detail_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["director_name"], "Lokesh Kanagaraj")
+        self.assertEqual(response.data["producer_name"], "Vignesh")
+        self.assertEqual(response.data["total_budget"], "100000000.00")
+        self.assertEqual(response.data["description"], "An action thriller film.")
+        self.assertEqual(response.data["cast_members"], "Actor One\\nActor Two")
+        self.assertIn("poster", response.data)
+
+    def test_negative_production_budget_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"total_budget": "-5000"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_zero_production_budget_is_allowed(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"total_budget": "0"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_decimal_production_budget_is_allowed(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"total_budget": "100000000.50"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_non_numeric_production_budget_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"total_budget": "abc"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_optional_profile_text_fields_can_be_empty(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "director_name": "",
+                "producer_name": "",
+                "description": "",
+                "cast_members": "",
+            },
+            format="json",
+        )
+       
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        
+
+    def test_owner_can_upload_production_poster(self):
+        self.client.force_authenticate(user=self.owner)
+
+        # Generate a valid PNG image for testing.
+        image_buffer = BytesIO()
+
+        image = Image.new("RGB", (100, 100), color="white")
+        image.save(image_buffer, format="PNG")
+
+        poster = SimpleUploadedFile(
+            "poster.png",
+            image_buffer.getvalue(),
+            content_type="image/png",
+        )
+
+        response = self.client.patch(
+            self.detail_url,
+            {"poster": poster},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            response.data,
+        )
+
+        self.production.refresh_from_db()
+        self.assertTrue(bool(self.production.poster))
+    
+
+
+# ============================================================
+# 4. PRODUCTION CAST AND CREW API TESTS
+# ============================================================
+
+class ProductionPeopleAPITests(APITestCase):
+
+    def setUp(self):
+        self.organization = Organization.objects.create(
+            name="Cast Crew Test Organization"
+        )
+
+        self.owner = User.objects.create_user(
+            username="castowner",
+            email="castowner@test.com",
+            password="TestPassword123!",
+        )
+        self.manager = User.objects.create_user(
+            username="castmanager",
+            email="castmanager@test.com",
+            password="TestPassword123!",
+        )
+        self.accountant = User.objects.create_user(
+            username="castaccountant",
+            email="castaccountant@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=self.owner,
+            organization=self.organization,
+            role=OrganizationMembership.Role.OWNER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.manager,
+            organization=self.organization,
+            role=OrganizationMembership.Role.MANAGER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.accountant,
+            organization=self.organization,
+            role=OrganizationMembership.Role.ACCOUNTANT,
+        )
+
+        self.production = Production.objects.create(
+            organization=self.organization,
+            name="Cast Crew Test Film",
+            code="CAST-001",
+            start_date="2026-01-01",
+        )
+        self.people_url = f"/api/productions/{self.production.id}/people/"
+
+    # Add and list
+    def test_owner_can_add_cast_member(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Hero", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(ProductionPerson.objects.filter(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        ).exists())
+
+    def test_owner_can_add_crew_member(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CREW", "role": "Music Director", "name": "Anirudh"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_custom_role_is_allowed(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Comedian", "name": "Yogi Babu"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["role"], "Comedian")
+
+    def test_owner_can_list_cast_and_crew(self):
+        ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.get(self.people_url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_manager_can_list_cast_and_crew(self):
+        self.client.force_authenticate(user=self.manager)
+        response = self.client.get(self.people_url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_accountant_can_list_cast_and_crew(self):
+        self.client.force_authenticate(user=self.accountant)
+        response = self.client.get(self.people_url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    # Edit and delete
+    def test_owner_can_edit_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Old Name"
+        )
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.patch(
+            f"{self.people_url}{person.id}/", {"name": "Updated Name"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        person.refresh_from_db()
+        self.assertEqual(person.name, "Updated Name")
+
+    def test_owner_can_delete_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.delete(f"{self.people_url}{person.id}/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(ProductionPerson.objects.filter(pk=person.pk).exists())
+
+    # Manager permissions
+    def test_manager_can_add_person(self):
+        self.client.force_authenticate(user=self.manager)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Heroine", "name": "Trisha"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_manager_can_edit_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.manager)
+        response = self.client.patch(
+            f"{self.people_url}{person.id}/", {"name": "Updated Vijay"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_manager_can_delete_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CREW", role="Editor", name="Editor One"
+        )
+        self.client.force_authenticate(user=self.manager)
+        response = self.client.delete(f"{self.people_url}{person.id}/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    # Accountant is read-only
+    def test_accountant_cannot_add_person(self):
+        self.client.force_authenticate(user=self.accountant)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Hero", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_accountant_cannot_edit_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.accountant)
+        response = self.client.patch(
+            f"{self.people_url}{person.id}/", {"name": "Changed"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_accountant_cannot_delete_person(self):
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.accountant)
+        response = self.client.delete(f"{self.people_url}{person.id}/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # Validation
+    def test_invalid_category_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "OTHER", "role": "Hero", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_empty_role_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_empty_name_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Hero", "name": ""},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    # Tenant isolation
+    def test_cannot_view_another_organizations_people(self):
+        other_org = Organization.objects.create(name="Another Cast Organization")
+        other_production = Production.objects.create(
+            organization=other_org,
+            name="Another Film",
+            code="OTHER-CAST",
+            start_date="2026-01-01",
+        )
+        ProductionPerson.objects.create(
+            production=other_production, category="CAST", role="Hero", name="Other Actor"
+        )
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.get(
+            f"/api/productions/{other_production.id}/people/"
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_cannot_edit_person_through_another_production_url(self):
+        other_production = Production.objects.create(
+            organization=self.organization,
+            name="Second Film",
+            code="CAST-002",
+            start_date="2026-02-01",
+        )
+        person = ProductionPerson.objects.create(
+            production=self.production, category="CAST", role="Hero", name="Vijay"
+        )
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.patch(
+            f"/api/productions/{other_production.id}/people/{person.id}/",
+            {"name": "Unauthorized Change"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    # Archived production and authentication
+    def test_archived_production_cannot_add_person(self):
+        self.production.status = Production.Status.ARCHIVED
+        self.production.save()
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Hero", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_unauthenticated_user_cannot_list_people(self):
+        response = self.client.get(self.people_url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_unauthenticated_user_cannot_add_person(self):
+        response = self.client.post(
+            self.people_url,
+            {"category": "CAST", "role": "Hero", "name": "Vijay"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
