@@ -40,6 +40,10 @@ class Production(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+        help_text=(
+        "Overall estimated budget for the entire production. "
+        "Department allocations, actual expenses, and payments "
+        "are tracked separately."),
     )
 
     # Legacy field retained temporarily.
@@ -79,25 +83,25 @@ class Production(models.Model):
         return f"{self.name} ({self.code})"
 
 
-class ProductionPerson(models.Model):
+class ProductionPerson(models.Model):   
 
-    class Category(models.TextChoices):
+    class Category(models.TextChoices): #
         CAST = "CAST", "Cast"
         CREW = "CREW", "Crew"
 
-    production = models.ForeignKey(
+    production = models.ForeignKey(    ##	Which film this person belongs to
         Production,
         on_delete=models.CASCADE,
         related_name="people",
     )
 
-    category = models.CharField(
+    category = models.CharField(           #CAST or CREW
         max_length=10,
         choices=Category.choices,
     )
 
-    role = models.CharField(max_length=100)
-    name = models.CharField(max_length=150)
+    role = models.CharField(max_length=100)  #	Hero, Heroine, Comedian, Music Director, etc.
+    name = models.CharField(max_length=150)  #	Person's name
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

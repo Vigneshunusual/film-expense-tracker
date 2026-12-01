@@ -29,6 +29,7 @@ class ProductionSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "status",
+            "cast_members",
             "created_at",
             "updated_at",
         ]
@@ -56,11 +57,9 @@ class ProductionSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
 
         if self.instance:
-
             organization_id = self.instance.organization_id
 
         else:
-
             membership = (
                 get_membership(request.user)
                 if request
@@ -112,6 +111,15 @@ class ProductionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
 
+        # Legacy Cast & Crew API writes are no longer allowed.
+        if "cast_members" in self.initial_data:
+            raise serializers.ValidationError({
+                "cast_members": (
+                    "This field is deprecated and read-only. "
+                    "Use the Cast & Crew section instead."
+                )
+            })
+
         if (
             self.instance
             and self.instance.status == Production.Status.ARCHIVED
@@ -120,12 +128,12 @@ class ProductionSerializer(serializers.ModelSerializer):
                 "Archived productions cannot be modified."
             )
 
-        # Status changes are only allowed through lifecycle APIs.
+        # Status changes must use lifecycle endpoints.
         if "status" in self.initial_data:
             raise serializers.ValidationError({
                 "status": (
                     "New productions always start as PLANNED. "
-                    "Use the lifecycle actions to change status."
+                    "Use lifecycle actions to change status."
                 )
             })
 
@@ -147,6 +155,41 @@ class ProductionSerializer(serializers.ModelSerializer):
             })
 
         return attrs
+
+    def update(self, instance, validated_data):
+
+        # Remember the previous poster before updating.
+        old_poster_name = (
+            instance.poster.name
+            if instance.poster
+            else None
+        )
+
+        old_poster_storage = (
+            instance.poster.storage
+            if instance.poster
+            else None
+        )
+
+        updated_instance = super().update(
+            instance,
+            validated_data,
+        )
+
+        new_poster_name = (
+            updated_instance.poster.name
+            if updated_instance.poster
+            else None
+        )
+
+        # Remove the previous file if replaced or cleared.
+        if (
+            old_poster_name
+            and old_poster_name != new_poster_name
+        ):
+            old_poster_storage.delete(old_poster_name)
+
+        return updated_instance
 
 
 class ProductionPersonSerializer(serializers.ModelSerializer):

@@ -846,18 +846,56 @@ class ProductionProfileAPITests(APITestCase):
                 "producer_name": "Vignesh",
                 "total_budget": "100000000.00",
                 "description": "An action thriller film.",
-                "cast_members": "Actor One\\nActor Two",
             },
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
         self.production.refresh_from_db()
-        self.assertEqual(self.production.director_name, "Lokesh Kanagaraj")
-        self.assertEqual(self.production.producer_name, "Vignesh")
-        self.assertEqual(str(self.production.total_budget), "100000000.00")
-        self.assertEqual(self.production.description, "An action thriller film.")
-        self.assertEqual(self.production.cast_members, "Actor One\\nActor Two")
+
+        self.assertEqual(
+            self.production.director_name,
+            "Lokesh Kanagaraj",
+        )
+        self.assertEqual(
+            self.production.producer_name,
+            "Vignesh",
+        )
+        self.assertEqual(
+            str(self.production.total_budget),
+            "100000000.00",
+        )
+        self.assertEqual(
+            self.production.description,
+            "An action thriller film.",
+        )
+
+    def test_legacy_cast_members_write_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "cast_members": "New Actor",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.production.refresh_from_db()
+
+        self.assertEqual(
+            self.production.cast_members,
+            "",
+        )
 
     def test_manager_can_update_production_profile_fields(self):
         self.client.force_authenticate(user=self.manager)
@@ -953,13 +991,11 @@ class ProductionProfileAPITests(APITestCase):
                 "director_name": "",
                 "producer_name": "",
                 "description": "",
-                "cast_members": "",
             },
             format="json",
         )
-       
+
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        
 
     def test_owner_can_upload_production_poster(self):
         self.client.force_authenticate(user=self.owner)
@@ -990,7 +1026,6 @@ class ProductionProfileAPITests(APITestCase):
 
         self.production.refresh_from_db()
         self.assertTrue(bool(self.production.poster))
-    
 
 
 # ============================================================
@@ -1056,6 +1091,50 @@ class ProductionPeopleAPITests(APITestCase):
         self.assertTrue(ProductionPerson.objects.filter(
             production=self.production, category="CAST", role="Hero", name="Vijay"
         ).exists())
+
+
+    def test_same_person_can_be_added_to_different_productions(self):
+        second_production = Production.objects.create(
+            organization=self.organization,
+            name="Second Film",
+            code="CAST-SECOND",
+            start_date="2026-02-01",
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        first_response = self.client.post(
+            self.people_url,
+            {
+                "category": "CAST",
+                "role": "Hero",
+                "name": "Vijay",
+            },
+            format="json",
+        )
+
+        second_response = self.client.post(
+            f"/api/productions/{second_production.pk}/people/",
+            {
+                "category": "CAST",
+                "role": "Hero",
+                "name": "Vijay",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+        self.assertEqual(
+            ProductionPerson.objects.filter(name="Vijay").count(),
+            2,
+        )
 
     def test_owner_can_add_crew_member(self):
         self.client.force_authenticate(user=self.owner)
