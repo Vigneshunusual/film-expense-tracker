@@ -1,3 +1,4 @@
+
 from django.db import models
 from django.db.models import F, Q
 
@@ -30,10 +31,27 @@ class Production(models.Model):
     start_date = models.DateField()
     end_date = models.DateField(null=True, blank=True)
 
-    # Production profile fields
     description = models.TextField(blank=True)
-    director_name = models.CharField(max_length=150, blank=True)
-    producer_name = models.CharField(max_length=150, blank=True)
+
+    director_name = models.CharField(
+        max_length=150,
+        blank=True,
+    )
+
+    producer_name = models.CharField(
+        max_length=150,
+        blank=True,
+    )
+
+    cast = models.TextField(
+        blank=True,
+        help_text="Cast names separated by commas.",
+    )
+
+    crew = models.TextField(
+        blank=True,
+        help_text="Crew names separated by commas.",
+    )
 
     total_budget = models.DecimalField(
         max_digits=18,
@@ -41,16 +59,10 @@ class Production(models.Model):
         null=True,
         blank=True,
         help_text=(
-        "Overall estimated budget for the entire production. "
-        "Department allocations, actual expenses, and payments "
-        "are tracked separately."),
-    )
-
-    # Legacy field retained temporarily.
-    # New Cast & Crew records use ProductionPerson.
-    cast_members = models.TextField(
-        blank=True,
-        help_text="Legacy field. Use the Cast & Crew section instead.",
+            "Overall estimated budget for the entire production. "
+            "Department allocations, actual expenses, and payments "
+            "are tracked separately."
+        ),
     )
 
     poster = models.ImageField(
@@ -81,40 +93,3 @@ class Production(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.code})"
-
-
-class ProductionPerson(models.Model):   
-
-    class Category(models.TextChoices): #
-        CAST = "CAST", "Cast"
-        CREW = "CREW", "Crew"
-
-    production = models.ForeignKey(    ##	Which film this person belongs to
-        Production,
-        on_delete=models.CASCADE,
-        related_name="people",
-    )
-
-    category = models.CharField(           #CAST or CREW
-        max_length=10,
-        choices=Category.choices,
-    )
-
-    role = models.CharField(max_length=100)  #	Hero, Heroine, Comedian, Music Director, etc.
-    name = models.CharField(max_length=150)  #	Person's name
-
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["category", "role", "name"]
-
-        indexes = [
-            models.Index(
-                fields=["production", "category"],
-                name="prod_person_category_idx",
-            ),
-        ]
-
-    def __str__(self):
-        return f"{self.role}: {self.name}"

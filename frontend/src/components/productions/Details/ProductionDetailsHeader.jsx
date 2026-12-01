@@ -24,6 +24,9 @@ export default function ProductionDetailsHeader({
 }) {
   return (
     <section className="production-detail-header">
+
+      {/* BACK NAVIGATION */}
+
       <button
         type="button"
         className="production-back-button"
@@ -33,21 +36,37 @@ export default function ProductionDetailsHeader({
         Back to Productions
       </button>
 
+      {/* TITLE AND ACTIONS */}
+
       <div className="production-detail-heading">
+
+        {/* LEFT: PRODUCTION NAME AND CODE */}
+
         <div className="production-detail-title-area">
+
           <div className="production-detail-title-row">
+
             <h1>{production.name}</h1>
 
-            <ProductionStatusBadge status={production.status} />
+            <ProductionStatusBadge
+              status={production.status}
+            />
+
           </div>
 
           <p>
             Production Code:
             <strong>{production.code}</strong>
           </p>
+
         </div>
 
+        {/* RIGHT: ALL ACTION BUTTONS */}
+
         <div className="production-detail-actions">
+
+          {/* EDIT */}
+
           {canEdit && production.status !== "ARCHIVED" && (
             <button
               type="button"
@@ -60,6 +79,8 @@ export default function ProductionDetailsHeader({
             </button>
           )}
 
+          {/* ACTIVATE */}
+
           {isOwner && production.status === "PLANNED" && (
             <button
               type="button"
@@ -68,13 +89,19 @@ export default function ProductionDetailsHeader({
               disabled={isProcessing}
             >
               {isProcessing ? (
-                <RefreshCw size={16} className="production-spin" />
+                <RefreshCw
+                  size={16}
+                  className="production-spin"
+                />
               ) : (
                 <Play size={16} />
               )}
+
               Activate
             </button>
           )}
+
+          {/* COMPLETE */}
 
           {isOwner && production.status === "ACTIVE" && (
             <button
@@ -84,13 +111,19 @@ export default function ProductionDetailsHeader({
               disabled={isProcessing}
             >
               {isProcessing ? (
-                <RefreshCw size={16} className="production-spin" />
+                <RefreshCw
+                  size={16}
+                  className="production-spin"
+                />
               ) : (
                 <CheckCircle2 size={16} />
               )}
+
               Complete Production
             </button>
           )}
+
+          {/* ARCHIVE */}
 
           {isOwner && production.status !== "ARCHIVED" && (
             <button
@@ -104,6 +137,8 @@ export default function ProductionDetailsHeader({
             </button>
           )}
 
+          {/* RESTORE */}
+
           {isOwner && production.status === "ARCHIVED" && (
             <button
               type="button"
@@ -112,15 +147,22 @@ export default function ProductionDetailsHeader({
               disabled={isProcessing}
             >
               {isProcessing ? (
-                <RefreshCw size={16} className="production-spin" />
+                <RefreshCw
+                  size={16}
+                  className="production-spin"
+                />
               ) : (
                 <RotateCcw size={16} />
               )}
+
               Restore Production
             </button>
           )}
+
         </div>
+
       </div>
+
     </section>
   );
 }

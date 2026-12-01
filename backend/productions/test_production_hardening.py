@@ -1,7 +1,8 @@
+
 from datetime import date
 
-from django.test import TestCase
 from django.db import IntegrityError, transaction
+from django.test import TestCase
 
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -12,23 +13,19 @@ from accounts.models import (
     OrganizationMembership,
 )
 
-from .models import Production, ProductionPerson
+from .models import Production
 
 
 class ProductionHardeningModelTests(TestCase):
 
     def setUp(self):
-
         self.organization = Organization.objects.create(
             name="Hardening Test Organization"
         )
 
     def test_database_rejects_end_date_before_start_date(self):
-
         with self.assertRaises(IntegrityError):
-
             with transaction.atomic():
-
                 Production.objects.create(
                     organization=self.organization,
                     name="Invalid Date Film",
@@ -38,7 +35,6 @@ class ProductionHardeningModelTests(TestCase):
                 )
 
     def test_database_accepts_valid_date_range(self):
-
         production = Production.objects.create(
             organization=self.organization,
             name="Valid Date Film",
@@ -53,7 +49,6 @@ class ProductionHardeningModelTests(TestCase):
         )
 
     def test_database_allows_null_end_date(self):
-
         production = Production.objects.create(
             organization=self.organization,
             name="Ongoing Film",
@@ -64,11 +59,25 @@ class ProductionHardeningModelTests(TestCase):
 
         self.assertIsNone(production.end_date)
 
+    def test_database_stores_cast_and_crew(self):
+        production = Production.objects.create(
+            organization=self.organization,
+            name="Cast Crew Film",
+            code="CAST-CREW-001",
+            start_date=date(2026, 1, 1),
+            cast="Vijay, Trisha",
+            crew="Sandy, GVM",
+        )
+
+        production.refresh_from_db()
+
+        self.assertEqual(production.cast, "Vijay, Trisha")
+        self.assertEqual(production.crew, "Sandy, GVM")
+
 
 class ProductionHardeningAPITests(APITestCase):
 
     def setUp(self):
-
         self.organization = Organization.objects.create(
             name="Hardening API Organization"
         )
@@ -123,24 +132,14 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
         self.list_url = "/api/productions/"
-
-        self.detail_url = (
-            f"/api/productions/{self.production.pk}/"
-        )
-
-        self.people_url = (
-            f"/api/productions/{self.production.pk}/people/"
-        )
+        self.detail_url = f"/api/productions/{self.production.pk}/"
 
     # --------------------------------------------------
     # PRODUCTION CREATION
     # --------------------------------------------------
 
     def test_new_production_always_starts_as_planned(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -168,10 +167,7 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     def test_active_status_cannot_be_submitted_during_creation(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -190,10 +186,7 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     def test_completed_status_cannot_be_submitted_during_creation(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -216,10 +209,7 @@ class ProductionHardeningAPITests(APITestCase):
     # --------------------------------------------------
 
     def test_whitespace_only_name_is_rejected(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -237,10 +227,7 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     def test_whitespace_only_code_is_rejected(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -258,10 +245,7 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     def test_production_code_is_saved_in_uppercase(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.list_url,
@@ -290,27 +274,20 @@ class ProductionHardeningAPITests(APITestCase):
     # --------------------------------------------------
 
     def test_user_without_membership_gets_empty_production_list(self):
-
         self.client.force_authenticate(
             user=self.no_membership_user
         )
 
-        response = self.client.get(
-            self.list_url
-        )
+        response = self.client.get(self.list_url)
 
         self.assertEqual(
             response.status_code,
             status.HTTP_200_OK,
         )
 
-        self.assertEqual(
-            response.data,
-            [],
-        )
+        self.assertEqual(response.data, [])
 
     def test_user_without_membership_cannot_create_production(self):
-
         self.client.force_authenticate(
             user=self.no_membership_user
         )
@@ -331,14 +308,11 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     def test_user_without_membership_cannot_view_production_detail(self):
-
         self.client.force_authenticate(
             user=self.no_membership_user
         )
 
-        response = self.client.get(
-            self.detail_url
-        )
+        response = self.client.get(self.detail_url)
 
         self.assertEqual(
             response.status_code,
@@ -350,10 +324,7 @@ class ProductionHardeningAPITests(APITestCase):
     # --------------------------------------------------
 
     def test_owner_cannot_restore_non_archived_production(self):
-
-        self.client.force_authenticate(
-            user=self.owner
-        )
+        self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             f"{self.detail_url}restore/"
@@ -365,17 +336,19 @@ class ProductionHardeningAPITests(APITestCase):
         )
 
     # --------------------------------------------------
-    # CAST AND CREW
+    # CAST AND CREW TEXT FIELD VALIDATION
     # --------------------------------------------------
 
-    def test_empty_cast_crew_list_returns_empty_array(self):
+    def test_owner_can_update_cast_and_crew(self):
+        self.client.force_authenticate(user=self.owner)
 
-        self.client.force_authenticate(
-            user=self.owner
-        )
-
-        response = self.client.get(
-            self.people_url
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "cast": "Vijay, Trisha",
+                "crew": "Sandy, GVM",
+            },
+            format="json",
         )
 
         self.assertEqual(
@@ -383,107 +356,94 @@ class ProductionHardeningAPITests(APITestCase):
             status.HTTP_200_OK,
         )
 
-        self.assertEqual(
-            response.data,
-            [],
-        )
+        self.production.refresh_from_db()
 
-    def test_manager_cannot_add_person_to_archived_production(self):
+        self.assertEqual(self.production.cast, "Vijay, Trisha")
+        self.assertEqual(self.production.crew, "Sandy, GVM")
 
-        self.production.status = Production.Status.ARCHIVED
-        self.production.save()
-
-        self.client.force_authenticate(
-            user=self.manager
-        )
-
-        response = self.client.post(
-            self.people_url,
-            {
-                "category": "CAST",
-                "role": "Hero",
-                "name": "Test Actor",
-            },
-            format="json",
-        )
-
-        self.assertEqual(
-            response.status_code,
-            status.HTTP_400_BAD_REQUEST,
-        )
-
-    def test_manager_cannot_edit_person_in_archived_production(self):
-
-        person = ProductionPerson.objects.create(
-            production=self.production,
-            category="CAST",
-            role="Hero",
-            name="Test Actor",
-        )
-
-        self.production.status = Production.Status.ARCHIVED
-        self.production.save()
-
-        self.client.force_authenticate(
-            user=self.manager
-        )
+    def test_manager_can_update_cast_and_crew(self):
+        self.client.force_authenticate(user=self.manager)
 
         response = self.client.patch(
-            f"{self.people_url}{person.pk}/",
+            self.detail_url,
             {
-                "name": "Updated Actor",
+                "cast": "Vijay",
+                "crew": "Sandy",
             },
             format="json",
         )
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_200_OK,
         )
 
-    def test_manager_cannot_delete_person_in_archived_production(self):
+    def test_accountant_cannot_update_cast_and_crew(self):
+        self.client.force_authenticate(user=self.accountant)
 
-        person = ProductionPerson.objects.create(
-            production=self.production,
-            category="CREW",
-            role="Editor",
-            name="Test Editor",
-        )
-
-        self.production.status = Production.Status.ARCHIVED
-        self.production.save()
-
-        self.client.force_authenticate(
-            user=self.manager
-        )
-
-        response = self.client.delete(
-            f"{self.people_url}{person.pk}/"
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "cast": "Unauthorized Actor",
+                "crew": "Unauthorized Crew",
+            },
+            format="json",
         )
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_403_FORBIDDEN,
         )
 
-        self.assertTrue(
-            ProductionPerson.objects.filter(
-                pk=person.pk
-            ).exists()
+    def test_cast_and_crew_are_returned_in_production_detail(self):
+        self.production.cast = "Vijay, Trisha"
+        self.production.crew = "Sandy, GVM"
+        self.production.save()
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(self.detail_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
         )
 
-    
-   
+        self.assertEqual(response.data["cast"], "Vijay, Trisha")
+        self.assertEqual(response.data["crew"], "Sandy, GVM")
+
+    def test_cast_and_crew_can_be_cleared(self):
+        self.production.cast = "Vijay, Trisha"
+        self.production.crew = "Sandy, GVM"
+        self.production.save()
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "cast": "",
+                "crew": "",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.production.refresh_from_db()
+
+        self.assertEqual(self.production.cast, "")
+        self.assertEqual(self.production.crew, "")
 
     # --------------------------------------------------
     # AUTHENTICATION
     # --------------------------------------------------
 
     def test_unauthenticated_user_cannot_access_productions(self):
-
-        response = self.client.get(
-            self.list_url
-        )
+        response = self.client.get(self.list_url)
 
         self.assertEqual(
             response.status_code,

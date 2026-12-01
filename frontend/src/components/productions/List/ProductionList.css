@@ -279,7 +279,7 @@
 }
 
 /* =========================================
-   PRODUCTION CARDS
+   PRODUCTION GRID
 ========================================= */
 
 .production-grid {
@@ -288,15 +288,25 @@
   gap: 18px;
 }
 
+/* =========================================
+   PRODUCTION CARD
+========================================= */
+
 .production-card {
   min-width: 0;
   display: flex;
   flex-direction: column;
+
+  overflow: hidden;
+
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 13px;
-  overflow: hidden;
-  transition: 0.2s ease;
+
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .production-card:hover {
@@ -305,45 +315,102 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.05);
 }
 
-.production-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 19px 19px 10px;
+/* =========================================
+   POSTER IMAGE
+========================================= */
+
+.production-card-poster {
+  position: relative;
+
+  width: 100%;
+  height: 190px;
+
+  overflow: hidden;
+
+  background: var(--muted);
 }
 
-.production-card-icon {
-  width: 43px;
-  height: 43px;
+.production-card-poster-image {
+  display: block;
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: cover;
+
+  transition: transform 0.35s ease;
+}
+
+.production-card:hover .production-card-poster-image {
+  transform: scale(1.035);
+}
+
+/* =========================================
+   NO POSTER PLACEHOLDER
+========================================= */
+
+.production-card-poster-placeholder {
+  width: 100%;
+  height: 100%;
+
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  border-radius: 11px;
-  background: var(--muted);
-  color: var(--foreground);
+
+  gap: 10px;
+
+  color: var(--muted-foreground);
+  font-size: 12px;
 }
 
-.production-status-badge {
-  padding: 6px 10px;
+/* =========================================
+   STATUS BADGE
+========================================= */
+
+.production-card-poster .production-status-badge {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+
+  padding: 7px 11px;
+
   border-radius: 20px;
+
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.3px;
+
+  backdrop-filter: blur(8px);
+}
+
+.production-status-dot {
+  width: 6px;
+  height: 6px;
+
+  flex-shrink: 0;
+
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .production-status-badge.planned {
   color: #c47b0b;
-  background: rgba(234, 179, 8, 0.13);
+  background: rgba(234, 179, 8, 0.15);
 }
 
 .production-status-badge.active {
   color: #16a34a;
-  background: rgba(22, 163, 74, 0.13);
+  background: rgba(22, 163, 74, 0.15);
 }
 
 .production-status-badge.completed {
   color: #2563eb;
-  background: rgba(37, 99, 235, 0.13);
+  background: rgba(37, 99, 235, 0.15);
 }
 
 .production-status-badge.archived {
@@ -356,23 +423,31 @@
   background: var(--muted);
 }
 
+/* =========================================
+   PRODUCTION INFORMATION
+========================================= */
+
 .production-card-body {
-  padding: 10px 19px 20px;
   flex: 1;
+  padding: 17px 15px 16px;
 }
 
 .production-card-code {
   margin: 0 0 7px;
+
   color: var(--muted-foreground);
+
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.8px;
 }
 
 .production-card-body h3 {
-  margin: 0 0 17px;
+  margin: 0 0 15px;
+
   font-size: 17px;
   font-weight: 650;
+
   overflow-wrap: anywhere;
 }
 
@@ -380,6 +455,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+
   color: var(--muted-foreground);
   font-size: 12px;
 }
@@ -388,26 +464,36 @@
   flex-shrink: 0;
 }
 
+/* =========================================
+   VIEW DETAILS FOOTER
+========================================= */
+
 .production-card-footer {
-  padding: 13px 19px;
+  padding: 13px 15px;
   border-top: 1px solid var(--border);
 }
 
 .production-view-button {
   width: 100%;
+
   display: flex;
   align-items: center;
   justify-content: space-between;
+
   border: none;
   background: transparent;
-  color: var(--primary);
+
+  color: var(--foreground);
+
   font-size: 13px;
   font-weight: 600;
+
   cursor: pointer;
+  transition: color 0.2s ease;
 }
 
 .production-view-button:hover {
-  opacity: 0.75;
+  color: var(--primary);
 }
 
 /* =========================================
@@ -459,12 +545,14 @@
   height: 230px;
   border-radius: 13px;
   border: 1px solid var(--border);
+
   background: linear-gradient(
     90deg,
     var(--muted) 25%,
     var(--card) 50%,
     var(--muted) 75%
   );
+
   background-size: 200% 100%;
   animation: production-skeleton 1.5s infinite;
 }
@@ -483,10 +571,13 @@
   position: fixed;
   inset: 0;
   z-index: 1000;
+
   display: flex;
   align-items: center;
   justify-content: center;
+
   padding: 18px;
+
   background: rgba(0, 0, 0, 0.55);
 }
 
@@ -494,11 +585,15 @@
   width: 100%;
   max-width: 510px;
   max-height: 90vh;
+
   overflow-y: auto;
+
   background: var(--card);
   color: var(--foreground);
+
   border: 1px solid var(--border);
   border-radius: 15px;
+
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
 }
 
@@ -506,7 +601,9 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+
   padding: 22px 23px;
+
   border-bottom: 1px solid var(--border);
 }
 
@@ -524,13 +621,17 @@
 .production-modal-close {
   width: 34px;
   height: 34px;
+
   display: flex;
   align-items: center;
   justify-content: center;
+
   border: none;
   border-radius: 8px;
+
   background: var(--muted);
   color: var(--foreground);
+
   cursor: pointer;
 }
 
@@ -552,12 +653,16 @@
 .production-form-group input {
   width: 100%;
   min-height: 42px;
+
   padding: 0 12px;
+
   border: 1px solid var(--border);
   border-radius: 8px;
   outline: none;
+
   background: var(--background);
   color: var(--foreground);
+
   font-size: 13px;
 }
 
@@ -600,7 +705,7 @@
 }
 
 /* =========================================
-   RESPONSIVE
+   RESPONSIVE - TABLET
 ========================================= */
 
 @media (max-width: 1100px) {
@@ -612,6 +717,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* =========================================
+   RESPONSIVE - MOBILE
+========================================= */
 
 @media (max-width: 700px) {
   .production-page {
@@ -681,7 +790,15 @@
     width: 100%;
     margin-left: 0;
   }
+
+  .production-card-poster {
+    height: 190px;
+  }
 }
+
+/* =========================================
+   RESPONSIVE - SMALL MOBILE
+========================================= */
 
 @media (max-width: 420px) {
   .production-form-row {
@@ -693,5 +810,9 @@
   .production-modal-form {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .production-card-poster {
+    height: 180px;
   }
 }

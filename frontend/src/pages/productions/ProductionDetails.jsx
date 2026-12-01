@@ -129,7 +129,21 @@ export default function ProductionDetails() {
   }, [fetchProduction]);
 
   // =========================================
-  // REFRESH SHARED PRODUCTION SELECTOR
+  // SUCCESS MESSAGE - HIDE AFTER 10 SECONDS
+  // =========================================
+
+  useEffect(() => {
+    if (!successMessage) return;
+
+    const timer = setTimeout(() => {
+      setSuccessMessage("");
+    }, 10000);
+
+    return () => clearTimeout(timer);
+  }, [successMessage]);
+
+  // =========================================
+  // REFRESH PRODUCTION DATA
   // =========================================
 
   const refreshAfterLifecycleAction = async () => {
@@ -191,9 +205,7 @@ export default function ProductionDetails() {
 
     try {
       setIsProcessing(true);
-
       setError("");
-
       setSuccessMessage("");
 
       await activateProduction(id);
@@ -228,9 +240,7 @@ export default function ProductionDetails() {
 
     try {
       setIsProcessing(true);
-
       setError("");
-
       setSuccessMessage("");
 
       await completeProduction(id);
@@ -265,9 +275,7 @@ export default function ProductionDetails() {
 
     try {
       setIsProcessing(true);
-
       setError("");
-
       setSuccessMessage("");
 
       await archiveProduction(id);
@@ -306,9 +314,7 @@ export default function ProductionDetails() {
 
     try {
       setIsProcessing(true);
-
       setError("");
-
       setSuccessMessage("");
 
       await restoreProduction(id);
@@ -331,7 +337,7 @@ export default function ProductionDetails() {
   };
 
   // =========================================
-  // LOADING STATE
+  // LOADING
   // =========================================
 
   if (loading) {
@@ -346,12 +352,13 @@ export default function ProductionDetails() {
   }
 
   // =========================================
-  // ERROR STATE
+  // ERROR
   // =========================================
 
   if (error && !production) {
     return (
       <div className="production-details-page">
+
         <button
           type="button"
           className="production-back-button"
@@ -361,6 +368,7 @@ export default function ProductionDetails() {
         </button>
 
         <div className="production-details-error-card">
+
           <h2>Unable to load production</h2>
 
           <p>{error}</p>
@@ -372,7 +380,9 @@ export default function ProductionDetails() {
           >
             Try Again
           </button>
+
         </div>
+
       </div>
     );
   }
@@ -380,11 +390,13 @@ export default function ProductionDetails() {
   if (!production) return null;
 
   // =========================================
-  // PAGE
+  // MAIN PAGE
   // =========================================
 
   return (
     <div className="production-details-page">
+
+      {/* TOP HEADER */}
 
       <ProductionDetailsHeader
         production={production}
@@ -402,7 +414,7 @@ export default function ProductionDetails() {
         onRestore={handleRestore}
       />
 
-      {/* Success Message */}
+      {/* SUCCESS MESSAGE */}
 
       {successMessage && (
         <div
@@ -414,7 +426,7 @@ export default function ProductionDetails() {
         </div>
       )}
 
-      {/* Error Message */}
+      {/* ERROR MESSAGE */}
 
       {error && (
         <div
@@ -425,13 +437,14 @@ export default function ProductionDetails() {
         </div>
       )}
 
-      {/* Production Overview */}
+      {/* POSTER + PRODUCTION DETAILS */}
 
       <ProductionOverview production={production} />
 
-      {/* Future Financial Workspace */}
+      {/* PRODUCTION WORKSPACE */}
 
       <section className="production-workspace-card">
+
         <div className="production-workspace-icon">
           <Clapperboard size={20} />
         </div>
@@ -446,9 +459,10 @@ export default function ProductionDetails() {
             developed here in the upcoming modules.
           </p>
         </div>
+
       </section>
 
-      {/* Edit Production Modal */}
+      {/* EDIT PRODUCTION MODAL */}
 
       <EditProductionModal
         isOpen={isEditModalOpen}
