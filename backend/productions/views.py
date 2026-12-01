@@ -1,4 +1,5 @@
-from django.db import transaction
+
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 
 from rest_framework import generics, status
@@ -30,6 +31,41 @@ from .permissions import (
     CanEditProduction,
     CanRestoreProduction,
 )
+
+
+def save_production_safely(serializer, **kwargs):
+    """
+    Save a production while handling concurrent duplicate-code requests.
+
+    The database unique constraint remains the final protection
+    against duplicate production codes.
+    """
+
+    try:
+        with transaction.atomic():
+            return serializer.save(**kwargs)
+
+    except IntegrityError as exc:
+        cause = exc.__cause__
+        diagnostic = getattr(cause, "diag", None)
+        constraint_name = getattr(
+            diagnostic,
+            "constraint_name",
+            None,
+        )
+
+        if (
+            constraint_name
+            == "unique_production_code_per_organization"
+        ):
+            raise ValidationError({
+                "code": (
+                    "A production with this code already exists "
+                    "in this organization."
+                )
+            }) from exc
+
+        raise
 
 
 class ProductionListCreateView(generics.ListCreateAPIView):
@@ -74,7 +110,8 @@ class ProductionListCreateView(generics.ListCreateAPIView):
                 "A valid organization membership is required."
             )
 
-        serializer.save(
+        save_production_safely(
+            serializer,
             organization=membership.organization,
             status=Production.Status.PLANNED,
         )
@@ -114,6 +151,10 @@ class ProductionDetailView(generics.RetrieveUpdateAPIView):
         return Production.objects.filter(
             organization=membership.organization
         )
+
+    def perform_update(self, serializer):
+
+        save_production_safely(serializer)
 
 
 class ProductionLifecycleView(APIView):
