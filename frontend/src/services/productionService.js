@@ -1,25 +1,47 @@
 import api from "./api";
 
-// Fetch all productions accessible to the logged-in user.
+// =========================================
+// GET ALL PRODUCTIONS
+// =========================================
+
 export const getProductions = async () => {
   const response = await api.get("/productions/");
   return response.data;
 };
 
-// Fetch one production using its ID.
+// =========================================
+// GET SINGLE PRODUCTION
+// =========================================
+
 export const getProduction = async (productionId) => {
-  const response = await api.get(`/productions/${productionId}/`);
+  const response = await api.get(
+    `/productions/${productionId}/`
+  );
+
   return response.data;
 };
 
-// Create a new production.
+// =========================================
+// CREATE PRODUCTION
+// =========================================
+
 export const createProduction = async (productionData) => {
-  const response = await api.post("/productions/", productionData);
+  const response = await api.post(
+    "/productions/",
+    productionData
+  );
+
   return response.data;
 };
 
-// Update an existing production.
-export const updateProduction = async (productionId, productionData) => {
+// =========================================
+// UPDATE PRODUCTION
+// =========================================
+
+export const updateProduction = async (
+  productionId,
+  productionData
+) => {
   const response = await api.patch(
     `/productions/${productionId}/`,
     productionData
@@ -28,7 +50,10 @@ export const updateProduction = async (productionId, productionData) => {
   return response.data;
 };
 
-// Activate a planned production.
+// =========================================
+// ACTIVATE PRODUCTION
+// =========================================
+
 export const activateProduction = async (productionId) => {
   const response = await api.post(
     `/productions/${productionId}/activate/`
@@ -37,7 +62,10 @@ export const activateProduction = async (productionId) => {
   return response.data;
 };
 
-// Complete an active production.
+// =========================================
+// COMPLETE PRODUCTION
+// =========================================
+
 export const completeProduction = async (productionId) => {
   const response = await api.post(
     `/productions/${productionId}/complete/`
@@ -46,7 +74,10 @@ export const completeProduction = async (productionId) => {
   return response.data;
 };
 
-// Archive a completed production.
+// =========================================
+// ARCHIVE PRODUCTION
+// =========================================
+
 export const archiveProduction = async (productionId) => {
   const response = await api.post(
     `/productions/${productionId}/archive/`
@@ -55,75 +86,13 @@ export const archiveProduction = async (productionId) => {
   return response.data;
 };
 
-// Restore an archived production.
+// =========================================
+// RESTORE PRODUCTION
+// =========================================
+
 export const restoreProduction = async (productionId) => {
   const response = await api.post(
     `/productions/${productionId}/restore/`
-  );
-
-  return response.data;
-};
-
-// Assign a production member.
-export const assignProductionMember = async (
-  productionId,
-  memberData
-) => {
-  const response = await api.post(
-    `/productions/${productionId}/members/`,
-    memberData
-  );
-
-  return response.data;
-};
-
-// =========================================
-// CAST & CREW
-// =========================================
-
-// Get all people attached to a production.
-export const getProductionPeople = async (productionId) => {
-  const response = await api.get(
-    `/productions/${productionId}/people/`
-  );
-
-  return response.data;
-};
-
-// Add a cast or crew member.
-export const addProductionPerson = async (
-  productionId,
-  personData
-) => {
-  const response = await api.post(
-    `/productions/${productionId}/people/`,
-    personData
-  );
-
-  return response.data;
-};
-
-// Update a cast or crew member.
-export const updateProductionPerson = async (
-  productionId,
-  personId,
-  personData
-) => {
-  const response = await api.patch(
-    `/productions/${productionId}/people/${personId}/`,
-    personData
-  );
-
-  return response.data;
-};
-
-// Delete a cast or crew member.
-export const deleteProductionPerson = async (
-  productionId,
-  personId
-) => {
-  const response = await api.delete(
-    `/productions/${productionId}/people/${personId}/`
   );
 
   return response.data;

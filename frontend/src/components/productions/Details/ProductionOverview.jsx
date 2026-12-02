@@ -1,286 +1,178 @@
 import { useState } from "react";
-
 import {
-  Clapperboard,
   CalendarDays,
+  Clapperboard,
   Clock,
-  Hash,
-  User,
-  IndianRupee,
   FileText,
   Image as ImageIcon,
+  IndianRupee,
+  User,
+  Users,
 } from "lucide-react";
 
-import ProductionStatusBadge from "./ProductionStatusBadge";
-
-// =========================================
-// DATE FORMATTING
-// =========================================
-
-function formatDate(dateString) {
-  if (!dateString) return "Not specified";
-
-  const date = new Date(`${dateString}T00:00:00`);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Not available";
-  }
-
-  return date.toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-function formatUpdatedAt(dateString) {
-  if (!dateString) return "Not available";
-
-  const date = new Date(dateString);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Not available";
-  }
-
-  return date.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-// =========================================
-// BUDGET FORMATTING
-// =========================================
-
-function formatBudget(value) {
-  if (value === null || value === undefined || value === "") {
-    return "Not specified";
-  }
-
-  return Number(value).toLocaleString("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  });
-}
-
-// =========================================
-// POSTER URL
-// =========================================
-
-function getPosterUrl(poster) {
-  if (!poster) return "";
-
-  if (poster.startsWith("http")) {
-    return poster;
-  }
-
-  return `http://localhost:8000${
-    poster.startsWith("/") ? "" : "/"
-  }${poster}`;
-}
-
-// =========================================
-// DETAIL ITEM
-// =========================================
+import { getMediaUrl } from "../../../services/api";
+import {
+  formatProductionBudget,
+  formatProductionDate,
+  formatProductionDateTime,
+  parseCommaSeparatedList,
+} from "../../../utils/productionUtils";
 
 function OverviewItem({ icon: Icon, label, children }) {
   return (
     <div className="production-overview-item">
-
       <div className="production-overview-label">
-        <Icon size={16} />
+        <Icon size={15} aria-hidden="true" />
         <span>{label}</span>
       </div>
 
-      <div className="production-overview-value">
-        {children}
-      </div>
-
+      <div className="production-overview-value">{children}</div>
     </div>
   );
 }
 
-// =========================================
-// MAIN COMPONENT
-// =========================================
+function CreditList({ value }) {
+  const items = parseCommaSeparatedList(value);
+
+  if (items.length === 0) {
+    return (
+      <span className="production-overview-value muted">Not specified</span>
+    );
+  }
+
+  return (
+    <div className="production-credit-chips">
+      {items.map((person, index) => (
+        <span key={`${person}-${index}`} className="production-credit-chip">
+          {person}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 export default function ProductionOverview({ production }) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [failedPosterUrl, setFailedPosterUrl] = useState("");
 
-  const posterUrl = getPosterUrl(production.poster);
+  const posterUrl = getMediaUrl(production.poster);
+  const hasPoster = Boolean(posterUrl && failedPosterUrl !== posterUrl);
+  const hasDescription = Boolean(
+    production.description && production.description.trim()
+  );
 
   return (
     <section
-      className={`production-overview-card ${
-        isOpen ? "overview-open" : ""
-      }`}
-      onMouseLeave={() => setIsOpen(false)}
+      className="production-overview-layout overview-open"
+      aria-label="Production profile details"
     >
-
-      {/* =================================
-          LEFT SIDE
-      ================================= */}
-
+      {/* POSTER */}
       <div className="production-overview-main">
-
-        {/* POSTER */}
-
-        <div
-          className="production-overview-poster"
-          onMouseEnter={() => setIsOpen(true)}
-          onClick={() => setIsOpen((previous) => !previous)}
-          role="button"
-          tabIndex={0}
-          aria-label="Show production details"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              setIsOpen((previous) => !previous);
-            }
-          }}
-        >
-
-          {posterUrl ? (
+        <div className="production-overview-poster cursor-default">
+          {hasPoster ? (
             <img
               src={posterUrl}
-              alt={`${production.name} poster`}
+              alt={`${production.name || "Production"} poster`}
+              onError={() => setFailedPosterUrl(posterUrl)}
             />
           ) : (
             <div className="production-overview-poster-placeholder">
-              <ImageIcon size={32} />
+              <ImageIcon size={32} aria-hidden="true" />
               <span>No Poster</span>
             </div>
           )}
-
         </div>
-
-        {/* BASIC INFORMATION */}
-
-        <div className="production-overview-main-content">
-
-          <span className="production-overview-eyebrow">
-            PRODUCTION
-          </span>
-
-          <h2>
-            {production.name || "Untitled Production"}
-          </h2>
-
-          <div className="production-overview-main-meta">
-
-            <span>
-              <Hash size={14} />
-              {production.code || "NO CODE"}
-            </span>
-
-            <ProductionStatusBadge
-              status={production.status}
-            />
-
-          </div>
-
-          <p className="production-overview-hint">
-            Hover over poster to explore details
-          </p>
-
-        </div>
-
       </div>
 
-      {/* =================================
-          RIGHT SIDE
-      ================================= */}
-
-      <div
-        className="production-overview-floating-panel"
-        aria-hidden={!isOpen}
-      >
-
-        {/* HEADING */}
-
+      {/* PRODUCTION DETAILS */}
+      <div className="production-overview-details">
         <div className="production-overview-floating-heading">
-
           <div>
             <span>PRODUCTION DETAILS</span>
-
-            <h3>
-              {production.name || "Untitled Production"}
-            </h3>
+            <h3>{production.name || "Untitled Production"}</h3>
           </div>
 
-          <Clapperboard size={23} />
-
+          <Clapperboard size={22} aria-hidden="true" />
         </div>
-
-        {/* DETAILS GRID */}
 
         <div className="production-overview-grid">
-
-          <OverviewItem
-            icon={User}
-            label="Director"
-          >
-            {production.director_name || "Not specified"}
+          <OverviewItem icon={User} label="Director">
+            {production.director_name ? (
+              production.director_name
+            ) : (
+              <span className="production-overview-value muted">
+                Not specified
+              </span>
+            )}
           </OverviewItem>
 
-          <OverviewItem
-            icon={User}
-            label="Producer"
-          >
-            {production.producer_name || "Not specified"}
+          <OverviewItem icon={User} label="Producer">
+            {production.producer_name ? (
+              production.producer_name
+            ) : (
+              <span className="production-overview-value muted">
+                Not specified
+              </span>
+            )}
           </OverviewItem>
 
-          <OverviewItem
-            icon={IndianRupee}
-            label="Total Budget"
-          >
-            {formatBudget(production.total_budget)}
+          <OverviewItem icon={IndianRupee} label="Total Budget">
+            {production.total_budget !== null &&
+            production.total_budget !== undefined &&
+            production.total_budget !== "" ? (
+              formatProductionBudget(production.total_budget)
+            ) : (
+              <span className="production-overview-value muted">
+                Not specified
+              </span>
+            )}
           </OverviewItem>
 
-          <OverviewItem
-            icon={CalendarDays}
-            label="Start Date"
-          >
-            {formatDate(production.start_date)}
+          <OverviewItem icon={CalendarDays} label="Start Date">
+            {formatProductionDate(production.start_date)}
           </OverviewItem>
 
-          <OverviewItem
-            icon={CalendarDays}
-            label="Expected End Date"
-          >
-            {formatDate(production.end_date)}
+          <OverviewItem icon={CalendarDays} label="Expected End Date">
+            {production.end_date ? (
+              formatProductionDate(production.end_date)
+            ) : (
+              <span className="production-overview-value muted">
+                Not specified
+              </span>
+            )}
           </OverviewItem>
 
-          <OverviewItem
-            icon={Clock}
-            label="Last Updated"
-          >
-            {formatUpdatedAt(production.updated_at)}
+          <OverviewItem icon={Clock} label="Last Updated">
+            {formatProductionDateTime(production.updated_at)}
           </OverviewItem>
-
         </div>
 
-        {/* DESCRIPTION */}
+        <div className="production-overview-people">
+          <OverviewItem icon={Users} label="Cast">
+            <CreditList value={production.cast} />
+          </OverviewItem>
+
+          <OverviewItem icon={Users} label="Crew">
+            <CreditList value={production.crew} />
+          </OverviewItem>
+        </div>
 
         <div className="production-overview-description">
-
           <div className="production-overview-label">
-            <FileText size={16} />
+            <FileText size={15} aria-hidden="true" />
             <span>Description</span>
           </div>
 
-          <p>
-            {production.description || "No description added yet."}
-          </p>
-
+          {hasDescription ? (
+            <p className="production-overview-value production-overview-description-text">
+              {production.description}
+            </p>
+          ) : (
+            <p className="production-overview-value muted production-overview-description-text">
+              No description added yet.
+            </p>
+          )}
         </div>
-
       </div>
-
     </section>
   );
 }

@@ -1,5 +1,7 @@
-import { Search, Filter, X } from "lucide-react";
 
+import { Filter, Search, X } from "lucide-react";
+
+// Displays the production search field, status filter and results count.
 export default function ProductionFilters({
   searchQuery,
   onSearchChange,
@@ -8,18 +10,26 @@ export default function ProductionFilters({
   totalCount,
   filteredCount,
 }) {
+  // Use the singular form when there is exactly one production.
+  const productionWord = totalCount === 1 ? "production" : "productions";
+
   return (
     <div className="production-filters">
+
+      {/* Search field for finding productions by name or code. */}
       <div className="production-search-wrapper">
-        <Search size={18} />
+        {/* Decorative search icon; hidden from screen readers. */}
+        <Search size={17} aria-hidden="true" />
 
         <input
           type="text"
           placeholder="Search by production name or code..."
+          aria-label="Search productions by name or code"
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
         />
 
+        {/* Show the clear button only when the search field has text. */}
         {searchQuery && (
           <button
             type="button"
@@ -27,13 +37,15 @@ export default function ProductionFilters({
             onClick={() => onSearchChange("")}
             aria-label="Clear search"
           >
-            <X size={16} />
+            <X size={15} aria-hidden="true" />
           </button>
         )}
       </div>
 
+      {/* Dropdown for filtering productions by their current status. */}
       <div className="production-filter-wrapper">
-        <Filter size={17} />
+        {/* Decorative filter icon. */}
+        <Filter size={16} aria-hidden="true" />
 
         <select
           value={selectedStatus}
@@ -48,9 +60,10 @@ export default function ProductionFilters({
         </select>
       </div>
 
+      {/* Displays how many productions match the current filters. */}
       <div className="production-results-count">
         Showing <strong>{filteredCount}</strong> of{" "}
-        <strong>{totalCount}</strong> productions
+        <strong>{totalCount}</strong> {productionWord}
       </div>
     </div>
   );

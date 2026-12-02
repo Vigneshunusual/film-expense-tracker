@@ -1,11 +1,12 @@
+
 import {
+  Archive,
   ArrowLeft,
+  CheckCircle2,
   Edit,
   Play,
-  CheckCircle2,
-  Archive,
-  RotateCcw,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 
 import ProductionStatusBadge from "./ProductionStatusBadge";
@@ -15,6 +16,11 @@ export default function ProductionDetailsHeader({
   canEdit,
   isOwner,
   isProcessing,
+
+  // Identifies which lifecycle action is currently being processed.
+  // Defaults to null to remain compatible with existing parent components.
+  processingAction = null,
+
   onBack,
   onEdit,
   onActivate,
@@ -22,51 +28,54 @@ export default function ProductionDetailsHeader({
   onArchive,
   onRestore,
 }) {
+  // Show the spinner only for the action currently being processed.
+  // When processingAction is null, retain the previous isProcessing behavior
+  // for Activate, Complete, and Restore.
+  const isActivating =
+    isProcessing && (!processingAction || processingAction === "activate");
+
+  const isCompleting =
+    isProcessing && (!processingAction || processingAction === "complete");
+
+  const isArchiving =
+    isProcessing && processingAction === "archive";
+
+  const isRestoring =
+    isProcessing && (!processingAction || processingAction === "restore");
+
   return (
-    <section className="production-detail-header">
-
-      {/* BACK NAVIGATION */}
-
+    // Semantic header identifies this section as the production page header.
+    <header className="production-details-header">
       <button
         type="button"
         className="production-back-button"
         onClick={onBack}
       >
-        <ArrowLeft size={17} />
-        Back to Productions
+        {/* Decorative icon is hidden from screen readers. */}
+        <ArrowLeft size={16} aria-hidden="true" />
+        <span>Back to Productions</span>
       </button>
 
-      {/* TITLE AND ACTIONS */}
-
-      <div className="production-detail-heading">
-
-        {/* LEFT: PRODUCTION NAME AND CODE */}
-
+      <div className="production-detail-toolbar">
         <div className="production-detail-title-area">
-
           <div className="production-detail-title-row">
-
             <h1>{production.name}</h1>
 
-            <ProductionStatusBadge
-              status={production.status}
-            />
-
+            {/* Desktop production status badge. */}
+            <div className="production-status-desktop">
+              <ProductionStatusBadge status={production.status} />
+            </div>
           </div>
 
           <p>
             Production Code:
             <strong>{production.code}</strong>
           </p>
-
         </div>
 
-        {/* RIGHT: ALL ACTION BUTTONS */}
-
         <div className="production-detail-actions">
-
-          {/* EDIT */}
-
+          {/* Managers and owners who can edit can use this button.
+              Archived productions cannot be edited here. */}
           {canEdit && production.status !== "ARCHIVED" && (
             <button
               type="button"
@@ -74,95 +83,106 @@ export default function ProductionDetailsHeader({
               onClick={onEdit}
               disabled={isProcessing}
             >
-              <Edit size={16} />
-              Edit Production
+              <Edit size={15} aria-hidden="true" />
+              <span>Edit Production</span>
             </button>
           )}
 
-          {/* ACTIVATE */}
-
+          {/* Only the owner can activate a planned production. */}
           {isOwner && production.status === "PLANNED" && (
             <button
               type="button"
               className="production-detail-button success"
               onClick={onActivate}
               disabled={isProcessing}
+              aria-busy={isActivating}
             >
-              {isProcessing ? (
+              {isActivating ? (
                 <RefreshCw
-                  size={16}
+                  size={15}
                   className="production-spin"
+                  aria-hidden="true"
                 />
               ) : (
-                <Play size={16} />
+                <Play size={15} aria-hidden="true" />
               )}
-
-              Activate
+              <span>
+                {isActivating ? "Activating..." : "Activate Production"}
+              </span>
             </button>
           )}
 
-          {/* COMPLETE */}
-
+          {/* Only the owner can complete an active production. */}
           {isOwner && production.status === "ACTIVE" && (
             <button
               type="button"
               className="production-detail-button primary"
               onClick={onComplete}
               disabled={isProcessing}
+              aria-busy={isCompleting}
             >
-              {isProcessing ? (
+              {isCompleting ? (
                 <RefreshCw
-                  size={16}
+                  size={15}
                   className="production-spin"
+                  aria-hidden="true"
                 />
               ) : (
-                <CheckCircle2 size={16} />
+                <CheckCircle2 size={15} aria-hidden="true" />
               )}
-
-              Complete Production
+              <span>
+                {isCompleting ? "Completing..." : "Complete Production"}
+              </span>
             </button>
           )}
 
-          {/* ARCHIVE */}
-
+          {/* Only the owner can archive a non-archived production. */}
           {isOwner && production.status !== "ARCHIVED" && (
             <button
               type="button"
               className="production-detail-button warning"
               onClick={onArchive}
               disabled={isProcessing}
+              aria-busy={isArchiving}
             >
-              <Archive size={16} />
-              Archive
+              {isArchiving ? (
+                <RefreshCw
+                  size={15}
+                  className="production-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Archive size={15} aria-hidden="true" />
+              )}
+              <span>{isArchiving ? "Archiving..." : "Archive"}</span>
             </button>
           )}
 
-          {/* RESTORE */}
-
+          {/* Only the owner can restore an archived production. */}
           {isOwner && production.status === "ARCHIVED" && (
             <button
               type="button"
               className="production-detail-button success"
               onClick={onRestore}
               disabled={isProcessing}
+              aria-busy={isRestoring}
             >
-              {isProcessing ? (
+              {isRestoring ? (
                 <RefreshCw
-                  size={16}
+                  size={15}
                   className="production-spin"
+                  aria-hidden="true"
                 />
               ) : (
-                <RotateCcw size={16} />
+                <RotateCcw size={15} aria-hidden="true" />
               )}
-
-              Restore Production
+              <span>
+                {isRestoring ? "Restoring..." : "Restore Production"}
+              </span>
             </button>
           )}
-
         </div>
-
       </div>
-
-    </section>
+    </header>
   );
 }
