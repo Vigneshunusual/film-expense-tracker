@@ -113,7 +113,7 @@ export default function ProductionDetails() {
     };
   }, [id]);
 
-  // Auto-hide success message after 10 seconds.
+  // Auto-hide success message after 4 seconds.
   useEffect(() => {
     if (!successMessage) {
       return undefined;
@@ -121,7 +121,7 @@ export default function ProductionDetails() {
 
     const timer = window.setTimeout(() => {
       setSuccessMessage("");
-    }, 10000);
+    }, 2000);
 
     return () => window.clearTimeout(timer);
   }, [successMessage]);

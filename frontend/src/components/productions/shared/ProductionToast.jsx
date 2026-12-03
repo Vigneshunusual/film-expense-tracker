@@ -69,12 +69,12 @@ const TOAST_STYLES = {
 // onDismiss   → Function to close the notification.
 // duration    → How long the notification stays visible.
 //
-// Default duration is 5000 milliseconds (5 seconds).
+// Default duration is 2000 milliseconds (2 seconds).
 
 export default function ProductionToast({
   toast,
   onDismiss,
-  duration = 5000,
+  duration = 2000,
 }) {
 
 

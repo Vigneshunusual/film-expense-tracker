@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 
@@ -79,10 +78,14 @@ function CreateProductionDialog({
   function handleChange(event) {
     const { name, value } = event.target;
 
-    // Automatically capitalize the first letter of Production Name.
-    // Other fields keep their original input values.
-    const nextValue =
-      name === "name" ? capitalizeFirstLetter(value) : value;
+    // Automatically capitalize the first letter of Production Name
+    // and format Production Code in uppercase as the user types.
+    let nextValue = value;
+    if (name === "name") {
+      nextValue = capitalizeFirstLetter(value);
+    } else if (name === "code") {
+      nextValue = value.toUpperCase();
+    }
 
     // Update only the field that the user changed.
     setFormData((previous) => ({

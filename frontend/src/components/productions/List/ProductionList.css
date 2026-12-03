@@ -393,8 +393,9 @@
     var(--card);
 }
 
-/* SaaS project card styling for productions without a poster (used once ProductionCard.jsx updates) */
+/* SaaS project card styling for productions without a poster */
 .production-project-card {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -408,6 +409,34 @@
       transparent 58%
     ),
     var(--card);
+}
+
+/* Smooth dark bottom-half fade on hover matching poster cards */
+.production-project-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.84) 55%,
+    rgba(0, 0, 0, 0.62) 74%,
+    transparent 94%
+  );
+  transition: opacity 0.24s ease;
+}
+
+.production-project-card > * {
+  position: relative;
+  z-index: 2;
+}
+
+.production-card:hover .production-project-card::before,
+.production-card:focus-within .production-project-card::before {
+  opacity: 1;
 }
 
 .production-project-top {
@@ -450,6 +479,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background-color 0.22s ease, color 0.22s ease;
 }
 
 .production-project-title {
@@ -464,6 +494,7 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+  transition: color 0.22s ease;
 }
 
 .production-project-submeta {
@@ -474,6 +505,7 @@
   color: var(--muted-foreground);
   font-size: 12px;
   flex-wrap: wrap;
+  transition: color 0.22s ease;
 }
 
 .production-project-date {
@@ -504,7 +536,10 @@
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
 }
 
 .production-project-cta-btn:hover {
@@ -515,6 +550,36 @@
 .production-project-cta-btn:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+.production-card:hover .production-project-code,
+.production-card:focus-within .production-project-code {
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.production-card:hover .production-project-title,
+.production-card:focus-within .production-project-title {
+  color: #ffffff;
+}
+
+.production-card:hover .production-project-submeta,
+.production-card:focus-within .production-project-submeta {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.production-card:hover .production-project-cta-btn,
+.production-card:focus-within .production-project-cta-btn {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  backdrop-filter: blur(6px);
+}
+
+.production-card:hover .production-project-cta-btn:hover,
+.production-card:focus-within .production-project-cta-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.48);
 }
 
 /* Status badge slot on poster (always above overlay) */

@@ -7,6 +7,30 @@ import ConfirmDialog from "./shared/ConfirmDialog";
 const MAX_BUDGET_INTEGER_DIGITS = 12;
 const MAX_BUDGET_VALUE = 999999999999.99;
 
+const CONFIRM_DIALOG_CONTENT = {
+  "remove-poster": {
+    title: "Remove production poster?",
+    description:
+      "The current poster will be deleted once you click Save Changes.",
+    confirmLabel: "Remove Poster",
+    variant: "danger",
+  },
+  "replace-poster": {
+    title: "Replace current poster?",
+    description:
+      "The selected image will replace the current production poster.",
+    confirmLabel: "Replace Poster",
+    variant: "default",
+  },
+  "discard-changes": {
+    title: "Discard unsaved changes?",
+    description:
+      "You have unsaved edits on this production. Closing now will discard them.",
+    confirmLabel: "Discard Changes",
+    variant: "danger",
+  },
+};
+
 function capitalizeFirstLetter(value) {
   if (!value) {
     return "";
@@ -184,6 +208,37 @@ function buildInitialForm(production) {
   };
 }
 
+function hasFormChanged(formData, initialForm, poster, removePoster) {
+  if (poster || removePoster) {
+    return true;
+  }
+
+  if (
+    capitalizeFirstLetter(formData.name.trim()) !==
+      capitalizeFirstLetter(initialForm.name.trim()) ||
+    formData.code.trim().toUpperCase() !==
+      initialForm.code.trim().toUpperCase() ||
+    formData.start_date !== initialForm.start_date ||
+    formData.end_date !== initialForm.end_date ||
+    formData.director_name.trim() !== initialForm.director_name.trim() ||
+    formData.producer_name.trim() !== initialForm.producer_name.trim() ||
+    formData.cast.trim() !== initialForm.cast.trim() ||
+    formData.crew.trim() !== initialForm.crew.trim() ||
+    formData.description.trim() !== initialForm.description.trim()
+  ) {
+    return true;
+  }
+
+  const currentBudgetParsed = parseBudgetInput(formData.total_budget);
+  const initialBudgetParsed = parseBudgetInput(initialForm.total_budget);
+
+  if (currentBudgetParsed.isValid && initialBudgetParsed.isValid) {
+    return currentBudgetParsed.numeric !== initialBudgetParsed.numeric;
+  }
+
+  return formData.total_budget.trim() !== initialForm.total_budget.trim();
+}
+
 function EditProductionDialog({
   onClose,
   onSubmit,
@@ -193,6 +248,7 @@ function EditProductionDialog({
   fieldErrors = {},
 }) {
   const originalPosterUrl = getMediaUrl(production.poster);
+  const initialForm = buildInitialForm(production);
 
   const [formData, setFormData] = useState(() =>
     buildInitialForm(production)
@@ -215,6 +271,13 @@ function EditProductionDialog({
   const crewRef = useRef(null);
   const descriptionRef = useRef(null);
   const previewUrlRef = useRef("");
+
+  const hasChanges = hasFormChanged(
+    formData,
+    initialForm,
+    poster,
+    removePoster
+  );
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -239,18 +302,22 @@ function EditProductionDialog({
 
   useEffect(() => {
     function handleEscape(event) {
-      if (confirmState.type) {
+      if (confirmState.type || submitting) {
         return;
       }
 
-      if (event.key === "Escape" && !submitting) {
-        onClose();
+      if (event.key === "Escape") {
+        if (hasChanges) {
+          setConfirmState({ type: "discard-changes", pendingFile: null });
+        } else {
+          onClose();
+        }
       }
     }
 
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [confirmState.type, submitting, onClose]);
+  }, [confirmState.type, hasChanges, submitting, onClose]);
 
   const mergedFieldErrors = {
     ...fieldErrors,
@@ -271,8 +338,13 @@ function EditProductionDialog({
 
   function handleChange(event) {
     const { name, value } = event.target;
-    const nextValue =
-      name === "name" ? capitalizeFirstLetter(value) : value;
+
+    let nextValue = value;
+    if (name === "name") {
+      nextValue = capitalizeFirstLetter(value);
+    } else if (name === "code") {
+      nextValue = value.toUpperCase();
+    }
 
     setFormData((previous) => ({
       ...previous,
@@ -372,7 +444,13 @@ function EditProductionDialog({
     });
   }
 
-  function handleConfirmPosterAction() {
+  function handleConfirmDialogAction() {
+    if (confirmState.type === "discard-changes") {
+      setConfirmState({ type: null, pendingFile: null });
+      onClose();
+      return;
+    }
+
     if (confirmState.type === "replace-poster" && confirmState.pendingFile) {
       applySelectedPoster(confirmState.pendingFile);
     } else if (confirmState.type === "remove-poster") {
@@ -403,8 +481,25 @@ function EditProductionDialog({
     setFormError("");
   }
 
+  function handleRequestCloseByDismiss() {
+    if (submitting || confirmState.type) {
+      return;
+    }
+
+    if (hasChanges) {
+      setConfirmState({ type: "discard-changes", pendingFile: null });
+      return;
+    }
+
+    onClose();
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
+
+    if (!hasChanges || submitting) {
+      return;
+    }
 
     const validationErrors = {};
     const trimmedName = capitalizeFirstLetter(formData.name.trim());
@@ -491,17 +586,15 @@ function EditProductionDialog({
     posterStatusText = "Current poster is active.";
   }
 
+  const dialogContent = CONFIRM_DIALOG_CONTENT[confirmState.type] || null;
+
   return (
     <>
       <div
         className="production-modal-overlay"
         onMouseDown={(event) => {
-          if (
-            event.target === event.currentTarget &&
-            !submitting &&
-            !confirmState.type
-          ) {
-            onClose();
+          if (event.target === event.currentTarget) {
+            handleRequestCloseByDismiss();
           }
         }}
       >
@@ -899,7 +992,12 @@ function EditProductionDialog({
               <button
                 type="submit"
                 className="production-button production-button-primary"
-                disabled={submitting}
+                disabled={submitting || !hasChanges}
+                title={
+                  !hasChanges
+                    ? "Make at least one change to save"
+                    : undefined
+                }
               >
                 {submitting && (
                   <Loader2 size={15} className="animate-spin" />
@@ -912,24 +1010,12 @@ function EditProductionDialog({
       </div>
 
       <ConfirmDialog
-        isOpen={Boolean(confirmState.type)}
-        title={
-          confirmState.type === "remove-poster"
-            ? "Remove production poster?"
-            : "Replace current poster?"
-        }
-        description={
-          confirmState.type === "remove-poster"
-            ? "The current poster will be deleted once you click Save Changes."
-            : "The selected image will replace the current production poster."
-        }
-        confirmLabel={
-          confirmState.type === "remove-poster"
-            ? "Remove Poster"
-            : "Replace Poster"
-        }
-        variant={confirmState.type === "remove-poster" ? "danger" : "default"}
-        onConfirm={handleConfirmPosterAction}
+        isOpen={Boolean(dialogContent)}
+        title={dialogContent?.title || ""}
+        description={dialogContent?.description || ""}
+        confirmLabel={dialogContent?.confirmLabel || "Confirm"}
+        variant={dialogContent?.variant || "default"}
+        onConfirm={handleConfirmDialogAction}
         onCancel={() =>
           setConfirmState({ type: null, pendingFile: null })
         }

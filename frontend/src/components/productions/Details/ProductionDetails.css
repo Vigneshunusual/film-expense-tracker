@@ -568,11 +568,14 @@
 }
 
 .production-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   padding: 20px 22px;
 }
 
 .production-modal-error {
-  margin-bottom: 16px;
+  margin-bottom: 0;
   padding: 11px 13px;
   border: 1px solid rgba(220, 38, 38, 0.25);
   border-radius: 9px;
@@ -582,7 +585,8 @@
 }
 
 .production-form-group {
-  margin-bottom: 16px;
+  margin-bottom: 0;
+  min-width: 0;
 }
 
 .production-form-group label {
@@ -640,16 +644,16 @@
 .production-form-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  gap: 16px 14px;
 }
 
 .production-modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding-top: 12px;
+  padding-top: 16px;
   border-top: 1px solid var(--border);
-  margin-top: 8px;
+  margin-top: 4px;
 }
 
 .production-button {
@@ -692,10 +696,16 @@
   flex-direction: column;
   gap: 10px;
   padding: 16px;
-  margin-bottom: 18px;
+  margin-bottom: 0;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: color-mix(in oklab, var(--muted) 35%, transparent);
+}
+
+.edit-production-poster-section > label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
 }
 
 .edit-production-poster-row {
@@ -842,6 +852,10 @@
 
   .production-overview-value {
     font-size: 12.5px;
+  }
+
+  .production-modal-form {
+    gap: 14px;
   }
 
   .production-form-row {
