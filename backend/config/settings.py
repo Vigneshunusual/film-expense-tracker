@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'accounts',
     'productions',
+    'budgets',
     'rest_framework_simplejwt.token_blacklist',  #JWT access tokens are stateless. Simply logging out on the React side doesn't invalidate an already-issued token.
 ]
 
