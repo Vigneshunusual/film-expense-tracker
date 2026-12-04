@@ -43,6 +43,20 @@ function capitalizeFirstLetter(value) {
   );
 }
 
+// Capitalizes the first letter of the string and the first letter
+// after every comma (e.g. "vijay, trisha" → "Vijay, Trisha").
+function capitalizeCommaItems(value) {
+  if (!value) {
+    return "";
+  }
+
+  return value.replace(
+    /(^|,\s*)(\s*[a-z])/g,
+    (_, separator, charSegment) =>
+      `${separator}${capitalizeFirstLetter(charSegment)}`
+  );
+}
+
 function countWords(text) {
   const trimmed = (text || "").trim();
 
@@ -368,10 +382,11 @@ function EditProductionDialog({
 
   function handleAutoResizeChange(event) {
     const { name, value } = event.target;
+    const nextValue = capitalizeCommaItems(value);
 
     setFormData((previous) => ({
       ...previous,
-      [name]: value,
+      [name]: nextValue,
     }));
 
     autoResize(event.target);
@@ -380,7 +395,7 @@ function EditProductionDialog({
   }
 
   function handleDescriptionChange(event) {
-    const value = event.target.value;
+    const value = capitalizeFirstLetter(event.target.value);
 
     setFormData((previous) => ({
       ...previous,
@@ -551,12 +566,12 @@ function EditProductionDialog({
     data.append("code", trimmedCode);
     data.append("start_date", formData.start_date);
     data.append("end_date", formData.end_date || "");
-    data.append("director_name", formData.director_name.trim());
-    data.append("producer_name", formData.producer_name.trim());
-    data.append("cast", formData.cast.trim());
-    data.append("crew", formData.crew.trim());
+    data.append("director_name", capitalizeCommaItems(formData.director_name.trim()));
+    data.append("producer_name", capitalizeCommaItems(formData.producer_name.trim()));
+    data.append("cast", capitalizeCommaItems(formData.cast.trim()));
+    data.append("crew", capitalizeCommaItems(formData.crew.trim()));
     data.append("total_budget", parsedBudget.normalized);
-    data.append("description", formData.description.trim());
+    data.append("description", capitalizeFirstLetter(formData.description.trim()));
 
     if (poster) {
       data.append("poster", poster);

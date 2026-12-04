@@ -1,11 +1,14 @@
-
 from datetime import date
+from io import BytesIO
 
+from PIL import Image
+
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import (
     User,
@@ -73,6 +76,18 @@ class ProductionHardeningModelTests(TestCase):
 
         self.assertEqual(production.cast, "Vijay, Trisha")
         self.assertEqual(production.crew, "Sandy, GVM")
+
+    def test_database_rejects_negative_total_budget(self):
+        # Verifies the PostgreSQL CheckConstraint directly via ORM.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Production.objects.create(
+                    organization=self.organization,
+                    name="Negative Budget Film",
+                    code="NEG-BUDGET-001",
+                    start_date=date(2026, 1, 1),
+                    total_budget="-100.00",
+                )
 
 
 class ProductionHardeningAPITests(APITestCase):
@@ -269,6 +284,121 @@ class ProductionHardeningAPITests(APITestCase):
             ).exists()
         )
 
+    def test_patch_duplicate_code_in_same_organization_rejected(self):
+        second_production = Production.objects.create(
+            organization=self.organization,
+            name="Second Hardening Film",
+            code="HARD-002",
+            start_date="2026-02-01",
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            f"/api/productions/{second_production.pk}/",
+            {"code": "HARD-001"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("code", response.data)
+
+        second_production.refresh_from_db()
+        self.assertEqual(second_production.code, "HARD-002")
+
+    def test_patch_keeping_same_code_is_allowed(self):
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.detail_url,
+            {
+                "name": "Renamed Hardening Film",
+                "code": "HARD-001",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.name, "Renamed Hardening Film")
+        self.assertEqual(self.production.code, "HARD-001")
+
+    # --------------------------------------------------
+    # DESCRIPTION LIMITS & ARCHIVED RESTRICTIONS
+    # --------------------------------------------------
+
+    def test_description_over_100_words_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+
+        over_limit_description = " ".join(["scene"] * 101)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"description": over_limit_description},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("description", response.data)
+
+    def test_description_over_1000_characters_is_rejected(self):
+        self.client.force_authenticate(user=self.owner)
+
+        long_description = "x" * 1001
+
+        response = self.client.patch(
+            self.detail_url,
+            {"description": long_description},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("description", response.data)
+
+    def test_manager_cannot_edit_archived_production(self):
+        self.production.status = Production.Status.ARCHIVED
+        self.production.save()
+
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.patch(
+            self.detail_url,
+            {"name": "Manager Attempted Update"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.production.refresh_from_db()
+        self.assertEqual(self.production.name, "Hardening Test Film")
+
+    def test_archived_production_poster_cannot_be_modified(self):
+        self.production.status = Production.Status.ARCHIVED
+        self.production.save()
+
+        self.client.force_authenticate(user=self.owner)
+
+        buffer = BytesIO()
+        image = Image.new("RGB", (50, 50), color="red")
+        image.save(buffer, format="PNG")
+        poster = SimpleUploadedFile(
+            "archived.png",
+            buffer.getvalue(),
+            content_type="image/png",
+        )
+
+        response = self.client.patch(
+            self.detail_url,
+            {"poster": poster},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.production.refresh_from_db()
+        self.assertFalse(bool(self.production.poster))
+
     # --------------------------------------------------
     # MEMBERSHIP HANDLING
     # --------------------------------------------------
@@ -448,4 +578,114 @@ class ProductionHardeningAPITests(APITestCase):
         self.assertEqual(
             response.status_code,
             status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+class ProductionCookieCSRFAuthTests(APITestCase):
+    """
+    End-to-end integration tests verifying CookieJWTAuthentication
+    plus Django CSRF enforcement without force_authenticate().
+    """
+
+    def setUp(self):
+        self.organization = Organization.objects.create(
+            name="Cookie CSRF Test Organization"
+        )
+
+        self.owner = User.objects.create_user(
+            username="csrfowner@test.com",
+            email="csrfowner@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=self.owner,
+            organization=self.organization,
+            role=OrganizationMembership.Role.OWNER,
+        )
+
+        self.production = Production.objects.create(
+            organization=self.organization,
+            name="Cookie Auth Film",
+            code="CSRF-001",
+            start_date="2026-01-01",
+        )
+
+        self.csrf_client = APIClient(enforce_csrf_checks=True)
+        self.csrf_token = self._login_with_cookies()
+
+    def _login_with_cookies(self):
+        csrf_response = self.csrf_client.get("/api/auth/csrf/")
+        self.assertEqual(csrf_response.status_code, status.HTTP_200_OK)
+
+        csrf_token = self.csrf_client.cookies["csrftoken"].value
+
+        login_response = self.csrf_client.post(
+            "/api/auth/login/",
+            {
+                "email": "csrfowner@test.com",
+                "password": "TestPassword123!",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(login_response.status_code, status.HTTP_200_OK)
+        self.assertIn("access_token", self.csrf_client.cookies)
+
+        return csrf_token
+
+    def test_cookie_auth_get_productions_succeeds(self):
+        response = self.csrf_client.get("/api/productions/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_cookie_auth_post_without_csrf_token_is_rejected(self):
+        # Unsafe requests using HttpOnly cookie auth must fail without X-CSRFToken.
+        response = self.csrf_client.post(
+            "/api/productions/",
+            {
+                "name": "Missing CSRF Film",
+                "code": "CSRF-002",
+                "start_date": "2026-02-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_cookie_auth_post_with_csrf_token_succeeds(self):
+        response = self.csrf_client.post(
+            "/api/productions/",
+            {
+                "name": "Valid CSRF Film",
+                "code": "CSRF-003",
+                "start_date": "2026-02-01",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=self.csrf_token,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            Production.objects.filter(
+                organization=self.organization,
+                code="CSRF-003",
+            ).exists()
+        )
+
+    def test_cookie_auth_patch_with_csrf_token_succeeds(self):
+        response = self.csrf_client.patch(
+            f"/api/productions/{self.production.pk}/",
+            {"director_name": "Cookie Verified Director"},
+            format="json",
+            HTTP_X_CSRFTOKEN=self.csrf_token,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.production.refresh_from_db()
+        self.assertEqual(
+            self.production.director_name,
+            "Cookie Verified Director",
         )

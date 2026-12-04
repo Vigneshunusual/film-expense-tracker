@@ -80,12 +80,23 @@ class Production(models.Model):
                 fields=["organization", "code"],
                 name="unique_production_code_per_organization",
             ),
+            
             models.CheckConstraint(
                 condition=(
                     Q(end_date__isnull=True)
                     | Q(end_date__gte=F("start_date"))
                 ),
                 name="production_end_date_after_start_date",
+            ),
+            # Enforce non-negative budgets at the database level so direct ORM
+            # or Django Admin writes cannot save a negative total_budget.
+            # NULL remains allowed because total_budget is optional.
+            models.CheckConstraint(
+                condition=(
+                    Q(total_budget__isnull=True)
+                    | Q(total_budget__gte=0)
+                ),
+                name="production_total_budget_non_negative",
             ),
         ]
 

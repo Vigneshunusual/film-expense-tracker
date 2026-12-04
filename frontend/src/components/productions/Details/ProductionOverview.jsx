@@ -41,13 +41,9 @@ function CreditList({ value }) {
   }
 
   return (
-    <div className="production-credit-chips">
-      {items.map((person, index) => (
-        <span key={`${person}-${index}`} className="production-credit-chip">
-          {person}
-        </span>
-      ))}
-    </div>
+    <span className="production-overview-people-value">
+      {items.join(", ")}
+    </span>
   );
 }
 

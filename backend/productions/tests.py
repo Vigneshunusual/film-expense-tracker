@@ -1,4 +1,3 @@
-
 from datetime import date
 import os
 import tempfile
@@ -444,6 +443,42 @@ class ProductionAPITests(APITestCase):
             Production.Status.COMPLETED,
         )
 
+    def test_manager_cannot_complete_production(self):
+        self.production1.status = Production.Status.ACTIVE
+        self.production1.save()
+
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.post(
+            f"{self.production_url}{self.production1.id}/complete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.production1.refresh_from_db()
+        self.assertEqual(self.production1.status, Production.Status.ACTIVE)
+
+    def test_accountant_cannot_complete_production(self):
+        self.production1.status = Production.Status.ACTIVE
+        self.production1.save()
+
+        self.client.force_authenticate(user=self.accountant)
+
+        response = self.client.post(
+            f"{self.production_url}{self.production1.id}/complete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.production1.refresh_from_db()
+        self.assertEqual(self.production1.status, Production.Status.ACTIVE)
+
     def test_owner_cannot_complete_planned_production(self):
         self.client.force_authenticate(user=self.owner)
 
@@ -455,6 +490,78 @@ class ProductionAPITests(APITestCase):
             response.status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+    def test_owner_cannot_activate_non_planned_production(self):
+        self.client.force_authenticate(user=self.owner)
+
+        for non_planned_status in [
+            Production.Status.ACTIVE,
+            Production.Status.COMPLETED,
+            Production.Status.ARCHIVED,
+        ]:
+            self.production1.status = non_planned_status
+            self.production1.save()
+
+            response = self.client.post(
+                f"{self.production_url}{self.production1.id}/activate/"
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("detail", response.data)
+
+    def test_owner_cannot_complete_completed_or_archived_production(self):
+        self.client.force_authenticate(user=self.owner)
+
+        for invalid_status in [
+            Production.Status.COMPLETED,
+            Production.Status.ARCHIVED,
+        ]:
+            self.production1.status = invalid_status
+            self.production1.save()
+
+            response = self.client.post(
+                f"{self.production_url}{self.production1.id}/complete/"
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("detail", response.data)
+
+    def test_lifecycle_response_includes_absolute_poster_url(self):
+        # Verify Activate, Complete, Archive, and Restore views all pass
+        # request context so poster returns a full http://testserver/ URL.
+        with tempfile.TemporaryDirectory() as media_dir:
+            with self.settings(MEDIA_ROOT=media_dir):
+                self.client.force_authenticate(user=self.owner)
+
+                buffer = BytesIO()
+                Image.new("RGB", (50, 50), color="red").save(buffer, format="PNG")
+                poster = SimpleUploadedFile(
+                    "lifecycle.png",
+                    buffer.getvalue(),
+                    content_type="image/png",
+                )
+
+                patch_response = self.client.patch(
+                    f"{self.production_url}{self.production1.id}/",
+                    {"poster": poster},
+                    format="multipart",
+                )
+                self.assertEqual(patch_response.status_code, status.HTTP_200_OK)
+
+                # Valid sequential transitions covering all 4 lifecycle actions:
+                # PLANNED -> activate -> ACTIVE -> complete -> COMPLETED
+                # -> archive -> ARCHIVED -> restore -> PLANNED.
+                for action in ["activate", "complete", "archive", "restore"]:
+                    response = self.client.post(
+                        f"{self.production_url}{self.production1.id}/{action}/"
+                    )
+
+                    self.assertEqual(response.status_code, status.HTTP_200_OK)
+                    self.assertIn("production", response.data)
+
+                    poster_url = response.data["production"].get("poster")
+                    self.assertTrue(bool(poster_url))
+                    self.assertTrue(poster_url.startswith("http://testserver/"))
 
     # --------------------------------------------------------
     # ARCHIVE AND RESTORE
@@ -473,6 +580,22 @@ class ProductionAPITests(APITestCase):
         self.assertEqual(
             self.production1.status,
             Production.Status.ARCHIVED,
+        )
+
+    def test_owner_cannot_archive_already_archived_production(self):
+        self.production1.status = Production.Status.ARCHIVED
+        self.production1.save()
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            f"{self.production_url}{self.production1.id}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data.get("detail"),
+            "Production is already archived.",
         )
 
     def test_manager_cannot_archive_production(self):
@@ -516,6 +639,22 @@ class ProductionAPITests(APITestCase):
             self.production1.status,
             Production.Status.PLANNED,
         )
+
+    def test_owner_cannot_restore_active_or_completed_production(self):
+        self.client.force_authenticate(user=self.owner)
+
+        for non_archived_status in [
+            Production.Status.ACTIVE,
+            Production.Status.COMPLETED,
+        ]:
+            self.production1.status = non_archived_status
+            self.production1.save()
+
+            response = self.client.post(
+                f"{self.production_url}{self.production1.id}/restore/"
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_manager_cannot_restore_production(self):
         self.production1.status = Production.Status.ARCHIVED
@@ -657,6 +796,85 @@ class ProductionAPITests(APITestCase):
             response.status_code,
             status.HTTP_404_NOT_FOUND,
         )
+
+    def test_user_cannot_patch_another_organization_production(self):
+        another_organization = Organization.objects.create(
+            name="Foreign Patch Organization"
+        )
+
+        another_owner = User.objects.create_user(
+            username="foreignpatchowner",
+            email="foreignpatchowner@test.com",
+            password="TestPassword123!",
+        )
+
+        another_manager = User.objects.create_user(
+            username="foreignpatchmanager",
+            email="foreignpatchmanager@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=another_owner,
+            organization=another_organization,
+            role=OrganizationMembership.Role.OWNER,
+        )
+
+        OrganizationMembership.objects.create(
+            user=another_manager,
+            organization=another_organization,
+            role=OrganizationMembership.Role.MANAGER,
+        )
+
+        for foreign_user in [another_owner, another_manager]:
+            self.client.force_authenticate(user=foreign_user)
+
+            response = self.client.patch(
+                f"{self.production_url}{self.production1.id}/",
+                {"name": "Cross Tenant Tamper"},
+                format="json",
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.production1.refresh_from_db()
+        self.assertEqual(self.production1.name, "API Test Film One")
+
+    def test_user_cannot_trigger_lifecycle_actions_on_another_organization_production(self):
+        another_organization = Organization.objects.create(
+            name="Foreign Lifecycle Organization"
+        )
+
+        another_owner = User.objects.create_user(
+            username="foreignlifecycleowner",
+            email="foreignlifecycleowner@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=another_owner,
+            organization=another_organization,
+            role=OrganizationMembership.Role.OWNER,
+        )
+
+        self.client.force_authenticate(user=another_owner)
+
+        for action, target_status in [
+            ("activate", Production.Status.PLANNED),
+            ("complete", Production.Status.ACTIVE),
+            ("archive", Production.Status.ACTIVE),
+            ("restore", Production.Status.ARCHIVED),
+        ]:
+            self.production1.status = target_status
+            self.production1.save()
+
+            response = self.client.post(
+                f"{self.production_url}{self.production1.id}/{action}/"
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+            self.production1.refresh_from_db()
+            self.assertEqual(self.production1.status, target_status)
 
     def test_production_list_only_contains_own_organization(self):
         another_organization = Organization.objects.create(
@@ -957,20 +1175,22 @@ class ProductionProfileAPITests(APITestCase):
             content_type="image/png",
         )
 
-        response = self.client.patch(
-            self.detail_url,
-            {"poster": poster},
-            format="multipart",
-        )
+        with tempfile.TemporaryDirectory() as media_dir:
+            with self.settings(MEDIA_ROOT=media_dir):
+                response = self.client.patch(
+                    self.detail_url,
+                    {"poster": poster},
+                    format="multipart",
+                )
 
-        self.assertEqual(
-            response.status_code,
-            status.HTTP_200_OK,
-            response.data,
-        )
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                    response.data,
+                )
 
-        self.production.refresh_from_db()
-        self.assertTrue(bool(self.production.poster))
+                self.production.refresh_from_db()
+                self.assertTrue(bool(self.production.poster))
 
 
 # ============================================================
@@ -1113,11 +1333,14 @@ class ProductionProfileValidationTests(APITestCase):
 
         self.assertTrue(os.path.exists(old_path))
 
-        second_response = self.client.patch(
-            self.detail_url,
-            {"poster": self.create_test_image("second.png", "blue")},
-            format="multipart",
-        )
+        # Execute transaction.on_commit() callbacks inside APITestCase
+        # to simulate database commit cleanup.
+        with self.captureOnCommitCallbacks(execute=True):
+            second_response = self.client.patch(
+                self.detail_url,
+                {"poster": self.create_test_image("second.png", "blue")},
+                format="multipart",
+            )
 
         self.assertEqual(
             second_response.status_code,
@@ -1148,11 +1371,12 @@ class ProductionProfileValidationTests(APITestCase):
 
         self.assertTrue(os.path.exists(old_path))
 
-        remove_response = self.client.patch(
-            self.detail_url,
-            {"poster": None},
-            format="json",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            remove_response = self.client.patch(
+                self.detail_url,
+                {"poster": None},
+                format="json",
+            )
 
         self.assertEqual(
             remove_response.status_code,

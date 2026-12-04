@@ -1,4 +1,3 @@
-
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 
@@ -184,7 +183,11 @@ class ProductionLifecycleView(APIView):
         return Response(
             {
                 "message": self.success_message,
-                "production": ProductionSerializer(production).data,
+                # Pass request context so poster returns a full URL consistently.
+                "production": ProductionSerializer(
+                    production,
+                    context={"request": request},
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -227,9 +230,9 @@ class ProductionArchiveView(APIView):
             )
 
             if production.status == Production.Status.ARCHIVED:
-                raise ValidationError(
-                    "Production is already archived."
-                )
+                raise ValidationError({
+                    "detail": "Production is already archived."
+                })
 
             production.status = Production.Status.ARCHIVED
             production.save(
@@ -239,7 +242,11 @@ class ProductionArchiveView(APIView):
         return Response(
             {
                 "message": "Production archived successfully.",
-                "production": ProductionSerializer(production).data,
+                # Pass request context so poster returns a full URL consistently.
+                "production": ProductionSerializer(
+                    production,
+                    context={"request": request},
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -276,7 +283,11 @@ class ProductionRestoreView(APIView):
         return Response(
             {
                 "message": "Production restored successfully.",
-                "production": ProductionSerializer(production).data,
+                # Pass request context so poster returns a full URL consistently.
+                "production": ProductionSerializer(
+                    production,
+                    context={"request": request},
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
