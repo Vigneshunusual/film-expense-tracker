@@ -1,3 +1,54 @@
+# services.py is the business logic layer of your Film Tracker application.
+
+# Think of your Budget Module as having four main layers:
+# File	Responsibility
+# models.py	Defines database tables and relationships.
+# serializers.py	Validates incoming API data and formats responses.
+# views.py	Handles HTTP requests (GET, POST, PATCH, DELETE).
+# services.py	Executes business rules and database operations.
+
+# Example: Allocating a camera budget
+# Suppose your production has a total budget of ₹50,00,000.
+
+# You allocate:
+# - Camera: ₹10,00,000
+# - Food: ₹5,00,000
+# - Travel: ₹3,00,000
+# When the frontend sends a PATCH request:
+# 1. views.py
+# Receives the PATCH request and calls the service.
+
+# 2. serializers.py
+# Validates that the amount is a valid, non-negative decimal.
+
+# 3. services.py
+# Checks:
+# - Is the production valid?
+# - Is it archived?
+# - Is the production budget configured?
+# - Will this allocation exceed ₹50,00,000?
+# - Are there duplicate subcategories?
+# - Should an existing subcategory be updated or a new one created?
+# If everything is valid, it saves the changes inside a database transaction.
+
+# 4. models.py
+# Defines how the records are stored in PostgreSQL.
+
+# Why is services.py important?
+# Imagine putting all these financial rules directly inside views.py.
+
+
+# As your SaaS grows, views become extremely complicated. You might also need the same budget validation when:
+# - Updating a department.
+# - Adding a subcategory.
+# - Restoring a deleted department.
+# - Reducing the production budget.
+# With services.py, all these operations can reuse the same business logic.
+
+# views.py = What happens when an API request arrives.
+
+# services.py = Whether the requested business operation is allowed and how it is performed.
+
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
@@ -481,7 +532,6 @@ def get_department_budget_detail(
 # ============================================================
 # DEPARTMENT BUDGET MUTATIONS (ALL LOCK PRODUCTION FIRST)
 # ============================================================
-
 @transaction.atomic
 def add_or_create_department_budget(
     production_id,
@@ -491,12 +541,19 @@ def add_or_create_department_budget(
     name="",
     sort_order=None,
     reuse_existing_active=False,
+    return_created=False,
 ):
     """
     Add a built-in department template OR create a production-only custom
     department. Never modifies the global template library.
     """
     production = _lock_writable_production(production_id, organization)
+
+    def _finish(dept_obj, created):
+        annotated = _annotated_department_queryset(production).get(pk=dept_obj.pk)
+        if return_created:
+            return annotated, created
+        return annotated
 
     if department_template_id is not None:
         template = DepartmentTemplate.objects.filter(
@@ -518,9 +575,7 @@ def add_or_create_department_budget(
         if existing is not None:
             if existing.is_active:
                 if reuse_existing_active:
-                    return _annotated_department_queryset(production).get(
-                        pk=existing.pk
-                    )
+                    return _finish(existing, False)
                 raise _validation_error(
                     f'"{template.name}" is already added to this production.',
                     code="DUPLICATE_DEPARTMENT",
@@ -528,7 +583,8 @@ def add_or_create_department_budget(
                 )
 
             # Restore previously soft-removed row for the same built-in template.
-            return _reactivate_department_instance(production, existing)
+            restored = _reactivate_department_instance(production, existing)
+            return (restored, False) if return_created else restored
 
         target_name = template.name.strip()
         if DepartmentBudget.objects.filter(
@@ -563,7 +619,7 @@ def add_or_create_department_budget(
             _create_builtin,
             constraint_name="unique_dept_budget_code_ci",
         )
-        return _annotated_department_queryset(production).get(pk=dept.pk)
+        return _finish(dept, True)
 
     # Custom department path (department_template is NULL).
     cleaned_name = (name or "").strip()
@@ -608,7 +664,7 @@ def add_or_create_department_budget(
         _create_custom,
         constraint_name="unique_dept_budget_code_ci",
     )
-    return _annotated_department_queryset(production).get(pk=dept.pk)
+    return _finish(dept, True)
 
 
 def _reactivate_department_instance(production, dept):
@@ -1116,11 +1172,18 @@ def save_department_subcategories(
     department_budget_id,
     organization,
     *,
-    items,
+    items=None,
+    name=None,
+    sort_order=None,
 ):
     """
-    Atomically update existing active subcategory names/amounts in one batch
-    when the user clicks "Save Budget" on the Department Details screen.
+    Atomically update custom department fields and/or subcategory allocations
+    in one batch when the user saves changes on Screen 2 (Department Details).
+
+    Supports items referencing:
+    - an existing active SubcategoryBudget (`id`)
+    - an untouched/inactive built-in template (`subcategory_template_id`)
+    - a new custom subcategory (`name` without `id` or `subcategory_template_id`)
     """
     production = _lock_writable_production(production_id, organization)
     dept = DepartmentBudget.objects.filter(
@@ -1135,23 +1198,138 @@ def save_department_subcategories(
             code="INACTIVE_DEPARTMENT",
         )
 
-    existing_subs = {
-        sub.id: sub
-        for sub in SubcategoryBudget.objects.filter(
-            department_budget=dept,
-            is_active=True,
+    dept_update_fields = ["updated_at"]
+    if name is not None:
+        cleaned_dept_name = name.strip()
+        if not cleaned_dept_name:
+            raise _validation_error(
+                "Department name cannot be empty.",
+                code="NAME_REQUIRED",
+                field="name",
+            )
+        if (
+            dept.department_template_id is not None
+            and cleaned_dept_name != dept.name
+        ):
+            raise _validation_error(
+                "Built-in department names cannot be renamed.",
+                code="BUILTIN_DEPARTMENT_RENAME_FORBIDDEN",
+                field="name",
+            )
+        if cleaned_dept_name != dept.name:
+            if (
+                DepartmentBudget.objects.filter(
+                    production=production,
+                    is_active=True,
+                    name__iexact=cleaned_dept_name,
+                )
+                .exclude(pk=dept.pk)
+                .exists()
+            ):
+                raise _validation_error(
+                    f'An active department named "{cleaned_dept_name}" already '
+                    f"exists in this production.",
+                    code="DUPLICATE_DEPARTMENT_NAME",
+                    field="name",
+                )
+            dept.name = cleaned_dept_name
+            dept_update_fields.append("name")
+
+    if sort_order is not None:
+        dept.sort_order = sort_order
+        dept_update_fields.append("sort_order")
+
+    if len(dept_update_fields) > 1:
+        dept.save(update_fields=dept_update_fields)
+
+    if items is None:
+        return get_department_budget_detail(
+            production.id,
+            dept.id,
+            organization,
         )
+
+    all_subs = list(
+        SubcategoryBudget.objects.filter(department_budget=dept).select_related(
+            "subcategory_template"
+        )
+    )
+    existing_subs = {sub.id: sub for sub in all_subs if sub.is_active}
+    by_template_id = {
+        sub.subcategory_template_id: sub
+        for sub in all_subs
+        if sub.subcategory_template_id is not None
     }
 
     updates_by_id = {}
+    reactivations = {}
+    new_builtin_entries = []
+    new_custom_entries = []
+    seen_template_ids = set()
+
     for entry in items:
         sub_id = entry.get("id")
-        if sub_id not in existing_subs:
+        tmpl_id = entry.get("subcategory_template_id")
+
+        if sub_id is not None and tmpl_id is not None:
             raise _validation_error(
-                f"Subcategory #{sub_id} is not an active item in this department.",
-                code="SUBCATEGORY_NOT_FOUND",
+                "Provide either id or subcategory_template_id for an item, "
+                "not both.",
+                code="INVALID_SUBCATEGORY_ITEM",
             )
-        updates_by_id[sub_id] = entry
+
+        if sub_id is not None:
+            if sub_id not in existing_subs:
+                raise _validation_error(
+                    f"Subcategory #{sub_id} is not an active item in this "
+                    f"department.",
+                    code="SUBCATEGORY_NOT_FOUND",
+                )
+            if sub_id in updates_by_id:
+                raise _validation_error(
+                    f"Duplicate subcategory id {sub_id} in save payload.",
+                    code="DUPLICATE_SUBCATEGORY_ID",
+                )
+            updates_by_id[sub_id] = entry
+            continue
+
+        if tmpl_id is not None:
+            if tmpl_id in seen_template_ids:
+                raise _validation_error(
+                    f"Duplicate subcategory_template_id {tmpl_id} in save "
+                    f"payload.",
+                    code="DUPLICATE_SUBCATEGORY_TEMPLATE_ID",
+                )
+            seen_template_ids.add(tmpl_id)
+
+            sub_template = _validate_subcategory_template_for_department(
+                dept,
+                tmpl_id,
+            )
+            matched = by_template_id.get(tmpl_id)
+            if matched is not None:
+                if matched.is_active:
+                    if matched.id in updates_by_id:
+                        raise _validation_error(
+                            f'Subcategory "{sub_template.name}" appears multiple '
+                            f"times in save payload.",
+                            code="DUPLICATE_SUBCATEGORY",
+                        )
+                    updates_by_id[matched.id] = entry
+                else:
+                    reactivations[matched.id] = (matched, entry)
+            else:
+                new_builtin_entries.append((sub_template, entry))
+            continue
+
+        cleaned_custom_name = (entry.get("name") or "").strip()
+        if not cleaned_custom_name:
+            raise _validation_error(
+                "Subcategory name is required when creating a custom subcategory.",
+                code="NAME_REQUIRED",
+                field="name",
+            )
+        new_custom_entries.append((cleaned_custom_name, entry))
 
     # Validate final post-edit state before writing so partial batches never leak.
     final_names_seen = set()
@@ -1196,6 +1374,84 @@ def save_department_subcategories(
             _to_non_negative_decimal(patch["allocated_amount"])
             if "allocated_amount" in patch
             else sub.allocated_amount
+        )
+        projected_dept_total += candidate_amount
+
+    for matched, entry in reactivations.values():
+        if entry.get("name") is not None:
+            cleaned_name = entry["name"].strip()
+            if not cleaned_name:
+                raise _validation_error(
+                    "Subcategory name cannot be empty.",
+                    code="NAME_REQUIRED",
+                    field="name",
+                )
+            if cleaned_name != matched.name:
+                raise _validation_error(
+                    "Built-in subcategory names cannot be renamed.",
+                    code="BUILTIN_SUBCATEGORY_RENAME_FORBIDDEN",
+                    field="name",
+                )
+
+        lowered = matched.name.strip().lower()
+        if lowered in final_names_seen:
+            raise _validation_error(
+                f'Duplicate subcategory name "{matched.name}" in "{dept.name}".',
+                code="DUPLICATE_SUBCATEGORY_NAME",
+                field="name",
+            )
+        final_names_seen.add(lowered)
+
+        candidate_amount = (
+            _to_non_negative_decimal(entry["allocated_amount"])
+            if "allocated_amount" in entry
+            else matched.allocated_amount
+        )
+        projected_dept_total += candidate_amount
+
+    for sub_template, entry in new_builtin_entries:
+        if entry.get("name") is not None:
+            cleaned_name = entry["name"].strip()
+            if not cleaned_name:
+                raise _validation_error(
+                    "Subcategory name cannot be empty.",
+                    code="NAME_REQUIRED",
+                    field="name",
+                )
+            if cleaned_name != sub_template.name.strip():
+                raise _validation_error(
+                    "Built-in subcategory names cannot be renamed.",
+                    code="BUILTIN_SUBCATEGORY_RENAME_FORBIDDEN",
+                    field="name",
+                )
+
+        target_name = sub_template.name.strip()
+        lowered = target_name.lower()
+        if lowered in final_names_seen:
+            raise _validation_error(
+                f'Duplicate subcategory name "{target_name}" in "{dept.name}".',
+                code="DUPLICATE_SUBCATEGORY_NAME",
+                field="name",
+            )
+        final_names_seen.add(lowered)
+
+        candidate_amount = _to_non_negative_decimal(
+            entry.get("allocated_amount", ZERO)
+        )
+        projected_dept_total += candidate_amount
+
+    for custom_name, entry in new_custom_entries:
+        lowered = custom_name.lower()
+        if lowered in final_names_seen:
+            raise _validation_error(
+                f'Duplicate subcategory name "{custom_name}" in "{dept.name}".',
+                code="DUPLICATE_SUBCATEGORY_NAME",
+                field="name",
+            )
+        final_names_seen.add(lowered)
+
+        candidate_amount = _to_non_negative_decimal(
+            entry.get("allocated_amount", ZERO)
         )
         projected_dept_total += candidate_amount
 
@@ -1253,12 +1509,96 @@ def save_department_subcategories(
         if len(update_fields) > 1:
             sub.save(update_fields=update_fields)
 
+    for matched, entry in reactivations.values():
+        matched.allocated_amount = (
+            _to_non_negative_decimal(entry["allocated_amount"])
+            if "allocated_amount" in entry
+            else matched.allocated_amount
+        )
+        if entry.get("sort_order") is not None:
+            matched.sort_order = entry["sort_order"]
+        matched.is_active = True
+        matched.save(
+            update_fields=[
+                "allocated_amount",
+                "sort_order",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+    for sub_template, entry in new_builtin_entries:
+        resolved_amount = _to_non_negative_decimal(
+            entry.get("allocated_amount", ZERO)
+        )
+        resolved_sort = (
+            entry["sort_order"]
+            if entry.get("sort_order") is not None
+            else sub_template.sort_order
+        )
+        target_name = sub_template.name.strip()
+
+        def _create_builtin_sub(
+            tmpl=sub_template,
+            t_name=target_name,
+            amt=resolved_amount,
+            s_order=resolved_sort,
+        ):
+            obj = SubcategoryBudget(
+                department_budget=dept,
+                subcategory_template=tmpl,
+                name=t_name,
+                code="",
+                allocated_amount=amt,
+                is_active=True,
+                sort_order=s_order,
+            )
+            obj.save()
+            return obj
+
+        _save_with_code_retry(
+            _create_builtin_sub,
+            constraint_name="unique_subcat_budget_code_ci",
+        )
+
+    next_custom_sort = _next_subcategory_sort_order(dept)
+    for custom_name, entry in new_custom_entries:
+        resolved_amount = _to_non_negative_decimal(
+            entry.get("allocated_amount", ZERO)
+        )
+        if entry.get("sort_order") is not None:
+            resolved_sort = entry["sort_order"]
+        else:
+            resolved_sort = next_custom_sort
+            next_custom_sort += 10
+
+        def _create_custom_sub(
+            c_name=custom_name,
+            amt=resolved_amount,
+            s_order=resolved_sort,
+        ):
+            obj = SubcategoryBudget(
+                department_budget=dept,
+                subcategory_template=None,
+                name=c_name,
+                code="",
+                allocated_amount=amt,
+                is_active=True,
+                sort_order=s_order,
+            )
+            obj.save()
+            return obj
+
+        _save_with_code_retry(
+            _create_custom_sub,
+            constraint_name="unique_subcat_budget_code_ci",
+        )
+
     return get_department_budget_detail(
         production.id,
         dept.id,
         organization,
     )
-
 
 @transaction.atomic
 def soft_remove_subcategory_budget(
@@ -1335,4 +1675,4 @@ def restore_subcategory_budget(
             code="ALREADY_ACTIVE",
         )
 
-    return _reactivate_subcategory_instance(production, dept, sub)
+    return _reactivate_subcategory_instance(production, dept, sub) 

@@ -4,6 +4,8 @@ from django.db import transaction
 
 from rest_framework import serializers
 
+from budgets.services import validate_production_total_budget_update
+
 from .models import Production
 from .permissions import get_membership
 
@@ -309,55 +311,75 @@ class ProductionSerializer(serializers.ModelSerializer):
         if remove_poster and not new_poster_uploaded:
             validated_data["poster"] = None
 
-        # Keep the old poster's file information so we can safely delete
-        # the old file AFTER the database transaction commits.
-        old_poster_name = (
-            instance.poster.name
-            if instance.poster
-            else None
-        )
-
-        old_poster_storage = (
-            instance.poster.storage
-            if instance.poster
-            else None
-        )
-
-        try:
-            updated_instance = super().update(
-                instance,
-                validated_data,
+        with transaction.atomic():
+            # Lock the Production row so total_budget reductions/clearing
+            # serialize cleanly with concurrent department budget allocations.
+            locked_instance = Production.objects.select_for_update().get(
+                pk=instance.pk
             )
-        except Exception:
-            # Clean up a newly written upload if DB update rolls back,
-            # while leaving any pre-existing poster untouched.
+
+            if locked_instance.status == Production.Status.ARCHIVED:
+                raise serializers.ValidationError(
+                    "Archived productions cannot be modified."
+                )
+
+            if "total_budget" in validated_data:
+                validate_production_total_budget_update(
+                    locked_instance,
+                    validated_data["total_budget"],
+                )
+
+            # Keep the old poster's file information so we can safely delete
+            # the old file AFTER the database transaction commits.
+            old_poster_name = (
+                locked_instance.poster.name
+                if locked_instance.poster
+                else None
+            )
+
+            old_poster_storage = (
+                locked_instance.poster.storage
+                if locked_instance.poster
+                else None
+            )
+
+            try:
+                updated_instance = super().update(
+                    locked_instance,
+                    validated_data,
+                )
+            except Exception:
+                # Clean up a newly written upload if DB update rolls back,
+                # while leaving any pre-existing poster untouched.
+                if (
+                    new_poster_uploaded
+                    and locked_instance.poster
+                    and locked_instance.poster.name
+                    and locked_instance.poster.name != old_poster_name
+                    and getattr(locked_instance.poster, "_committed", False)
+                ):
+                    locked_instance.poster.storage.delete(
+                        locked_instance.poster.name
+                    )
+                raise
+
+            # Get the poster filename after the update.
+            new_poster_name = (
+                updated_instance.poster.name
+                if updated_instance.poster
+                else None
+            )
+
+            # Schedule old poster deletion only after the transaction commits.
+            # This guarantees a failed or rolled-back transaction never leaves
+            # a production record pointing to a deleted file.
             if (
-                new_poster_uploaded
-                and instance.poster
-                and instance.poster.name
-                and instance.poster.name != old_poster_name
-                and getattr(instance.poster, "_committed", False)
+                old_poster_name
+                and old_poster_name != new_poster_name
             ):
-                instance.poster.storage.delete(instance.poster.name)
-            raise
+                def delete_old_poster():
+                    old_poster_storage.delete(old_poster_name)
 
-        # Get the poster filename after the update.
-        new_poster_name = (
-            updated_instance.poster.name
-            if updated_instance.poster
-            else None
-        )
+                transaction.on_commit(delete_old_poster)
 
-        # Schedule old poster deletion only after the transaction commits.
-        # This guarantees a failed or rolled-back transaction never leaves
-        # a production record pointing to a deleted file.
-        if (
-            old_poster_name
-            and old_poster_name != new_poster_name
-        ):
-            def delete_old_poster():
-                old_poster_storage.delete(old_poster_name)
-
-            transaction.on_commit(delete_old_poster)
-
-        return updated_instance
+            return updated_instance
