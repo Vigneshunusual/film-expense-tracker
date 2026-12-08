@@ -7,11 +7,7 @@ from rest_framework.test import APITestCase
 from accounts.models import Organization, OrganizationMembership, User
 from productions.models import Production
 
-from .models import (
-    DepartmentBudget,
-    DepartmentSubcategoryTemplate,
-    DepartmentTemplate,
-)
+from .models import DepartmentBudget, DepartmentTemplate
 from .services import NOT_CONFIGURED_MESSAGE
 
 
@@ -102,430 +98,73 @@ class BudgetModuleAPITestBase(APITestCase):
         self.movie_archived = Production.objects.create(
             organization=self.org,
             name="Movie Archived",
-            code="MVX-001",
+            code="MVA-ARC",
             status=Production.Status.ARCHIVED,
-            start_date=date(2025, 1, 1),
+            start_date=date(2026, 1, 1),
             total_budget=Decimal("1000000.00"),
+        )
+        self.other_movie = Production.objects.create(
+            organization=self.other_org,
+            name="Rival Film",
+            code="RIV-001",
+            status=Production.Status.ACTIVE,
+            start_date=date(2026, 5, 1),
+            total_budget=Decimal("4000000.00"),
         )
 
         self.camera_tmpl = DepartmentTemplate.objects.get(code="CAMERA")
         self.food_tmpl = DepartmentTemplate.objects.get(code="FOOD")
-        self.camera_hire_tmpl = DepartmentSubcategoryTemplate.objects.get(
-            department_template=self.camera_tmpl,
-            code="CAMERA_CAMERA_HIRE",
-        )
-        self.camera_batta_tmpl = DepartmentSubcategoryTemplate.objects.get(
-            department_template=self.camera_tmpl,
-            code="CAMERA_CAMERA_BATTA",
-        )
-        self.food_lunch_tmpl = DepartmentSubcategoryTemplate.objects.get(
-            department_template=self.food_tmpl,
-            code="FOOD_LUNCH",
-        )
+        self.lighting_tmpl = DepartmentTemplate.objects.get(code="LIGHTING")
 
 
-class BudgetRESTWorkflowTests(BudgetModuleAPITestBase):
-    def test_agreed_four_step_workflow_get_post_get_patch_and_filters(self):
-        self.client.force_authenticate(user=self.owner)
-
-        # 1. GET Budget Overview (Screen 1)
+class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
+    def test_unauthenticated_and_no_org_access_blocked(self):
         overview_url = f"/api/productions/{self.movie_a.id}/budgets/"
-        overview_resp = self.client.get(overview_url)
-        self.assertEqual(overview_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            overview_resp.data["summary"]["total_budget"], "5000000.00"
-        )
-        self.assertEqual(
-            overview_resp.data["summary"]["total_allocated"], "0.00"
-        )
-        self.assertEqual(
-            overview_resp.data["summary"]["unallocated"], "5000000.00"
-        )
-        self.assertGreaterEqual(len(overview_resp.data["departments"]), 19)
-
-        # 2. POST Select Camera (creates once, second click returns same ID)
-        departments_url = (
-            f"/api/productions/{self.movie_a.id}/budgets/departments/"
-        )
-        first_select = self.client.post(
-            departments_url,
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        self.assertEqual(first_select.status_code, status.HTTP_201_CREATED)
-        dept_id = first_select.data["id"]
-        self.assertEqual(first_select.data["code"], "CAMERA")
-
-        second_select = self.client.post(
-            departments_url,
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        self.assertEqual(second_select.status_code, status.HTTP_200_OK)
-        self.assertEqual(second_select.data["id"], dept_id)
-        self.assertEqual(
-            DepartmentBudget.objects.filter(
-                production=self.movie_a,
-                department_template=self.camera_tmpl,
-            ).count(),
-            1,
-        )
-
-        # 3. GET Camera Details (Screen 2)
-        detail_url = f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/"
-        detail_resp = self.client.get(detail_url)
-        self.assertEqual(detail_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(detail_resp.data["department"]["id"], dept_id)
-        self.assertEqual(detail_resp.data["subcategories"], [])
-        self.assertGreaterEqual(
-            len(detail_resp.data["available_subcategory_templates"]), 3
-        )
-
-        # 4. PATCH Save Changes (allocates built-in templates + custom item)
-        patch_resp = self.client.patch(
-            detail_url,
-            {
-                "items": [
-                    {
-                        "subcategory_template_id": self.camera_hire_tmpl.id,
-                        "allocated_amount": "100000.00",
-                    },
-                    {
-                        "subcategory_template_id": self.camera_batta_tmpl.id,
-                        "allocated_amount": "20000.00",
-                    },
-                    {
-                        "name": "Special Rig Maintenance",
-                        "allocated_amount": "10000.00",
-                    },
-                ]
-            },
-            format="json",
-        )
-        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            patch_resp.data["department"]["allocated_amount"], "130000.00"
-        )
-        self.assertEqual(
-            patch_resp.data["summary"]["total_allocated"], "130000.00"
-        )
-        self.assertEqual(
-            patch_resp.data["summary"]["unallocated"], "4870000.00"
-        )
-        self.assertEqual(len(patch_resp.data["subcategories"]), 3)
-
-        # Screen 1 Search & Filter checks
-        allocated_resp = self.client.get(f"{overview_url}?filter=allocated")
-        self.assertEqual(allocated_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(allocated_resp.data["departments"]), 1)
-        self.assertEqual(
-            allocated_resp.data["departments"][0]["allocated_amount"],
-            "130000.00",
-        )
-
-        search_resp = self.client.get(f"{overview_url}?search=cam")
-        self.assertEqual(len(search_resp.data["departments"]), 1)
-        self.assertEqual(search_resp.data["departments"][0]["name"], "Camera")
-
-        unallocated_resp = self.client.get(
-            f"{overview_url}?filter=not_allocated"
-        )
-        unallocated_names = {
-            item["name"] for item in unallocated_resp.data["departments"]
-        }
-        self.assertNotIn("Camera", unallocated_names)
-        self.assertIn("Food", unallocated_names)
-
-    def test_custom_department_workflow_and_isolation_across_productions(self):
-        self.client.force_authenticate(user=self.manager)
-
-        depts_a_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
-        create_resp = self.client.post(
-            depts_a_url,
-            {"name": "Underwater Unit"},
-            format="json",
-        )
-        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
-        self.assertTrue(create_resp.data["is_custom"])
-        self.assertEqual(create_resp.data["code"], "UNDERWATER_UNIT")
-        self.assertEqual(create_resp.data["allocated_amount"], "0.00")
-
-        # Case-insensitive duplicate custom department blocked in Movie A.
-        dup_resp = self.client.post(
-            depts_a_url,
-            {"name": "underwater unit"},
-            format="json",
-        )
-        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Same custom name is completely independent in Movie B.
-        overview_b = self.client.get(
-            f"/api/productions/{self.movie_b.id}/budgets/"
-        )
-        self.assertNotIn(
-            "Underwater Unit",
-            {d["name"] for d in overview_b.data["departments"]},
-        )
-        create_b = self.client.post(
-            f"/api/productions/{self.movie_b.id}/budgets/departments/",
-            {"name": "Underwater Unit"},
-            format="json",
-        )
-        self.assertEqual(create_b.status_code, status.HTTP_201_CREATED)
-        self.assertNotEqual(create_b.data["id"], create_resp.data["id"])
-
-    def test_validation_guards_on_patch_and_subcategories(self):
-        self.client.force_authenticate(user=self.owner)
-
-        # Unconfigured total_budget blocks > 0.00 allocation via PATCH.
-        unconf_depts_url = (
-            f"/api/productions/{self.movie_unconfigured.id}/budgets/departments/"
-        )
-        unconf_cam = self.client.post(
-            unconf_depts_url,
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        unconf_detail_url = (
-            f"/api/productions/{self.movie_unconfigured.id}/budgets/"
-            f"{unconf_cam.data['id']}/"
-        )
-        unconf_patch = self.client.patch(
-            unconf_detail_url,
-            {
-                "items": [
-                    {
-                        "subcategory_template_id": self.camera_hire_tmpl.id,
-                        "allocated_amount": "5000.00",
-                    }
-                ]
-            },
-            format="json",
-        )
-        self.assertEqual(unconf_patch.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn(NOT_CONFIGURED_MESSAGE, str(unconf_patch.data))
-
-        # Movie A guards: built-in rename, mismatched template, over-budget, decimals
-        cam = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        cam_id = cam.data["id"]
-        cam_detail_url = f"/api/productions/{self.movie_a.id}/budgets/{cam_id}/"
-
-        # Cannot rename built-in department.
-        rename_resp = self.client.patch(
-            cam_detail_url,
-            {"name": "Camera Dept Renamed"},
-            format="json",
-        )
-        self.assertEqual(rename_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Cannot attach Food template subcategory to Camera department.
-        mismatch_resp = self.client.patch(
-            cam_detail_url,
-            {
-                "items": [
-                    {
-                        "subcategory_template_id": self.food_lunch_tmpl.id,
-                        "allocated_amount": "1000.00",
-                    }
-                ]
-            },
-            format="json",
-        )
-        self.assertEqual(mismatch_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Cannot attach built-in template subcategory to a custom department.
-        custom = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"name": "Drone Unit"},
-            format="json",
-        )
-        custom_sub_url = (
-            f"/api/productions/{self.movie_a.id}/budgets/"
-            f"{custom.data['id']}/subcategories/"
-        )
-        custom_builtin_sub = self.client.post(
-            custom_sub_url,
-            {
-                "subcategory_template_id": self.camera_hire_tmpl.id,
-                "allocated_amount": "1000.00",
-            },
-            format="json",
-        )
-        self.assertEqual(
-            custom_builtin_sub.status_code, status.HTTP_400_BAD_REQUEST
-        )
-
-        # Over production limit / negative / max digits / >2 decimals rejected.
-        for bad_amount in (
-            "5000000.01",
-            "-1.00",
-            "10000000000000000.00",
-            "10.123",
-        ):
-            bad_resp = self.client.patch(
-                cam_detail_url,
-                {
-                    "items": [
-                        {
-                            "subcategory_template_id": self.camera_hire_tmpl.id,
-                            "allocated_amount": bad_amount,
-                        }
-                    ]
-                },
-                format="json",
-            )
-            self.assertEqual(bad_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-    def test_soft_delete_and_restore_api_endpoints(self):
-        self.client.force_authenticate(user=self.owner)
-        dept = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"name": "Stunt Unit"},
-            format="json",
-        )
-        dept_id = dept.data["id"]
-
-        sub = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/subcategories/",
-            {"name": "Safety Gear", "allocated_amount": "50000.00"},
-            format="json",
-        )
-        self.assertEqual(sub.status_code, status.HTTP_201_CREATED)
-        sub_id = sub.data["id"]
-
-        dept_url = f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/"
-        sub_url = (
-            f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/"
-            f"subcategories/{sub_id}/"
-        )
-
-        # Cannot remove with active > 0 allocation.
-        self.assertEqual(
-            self.client.delete(sub_url).status_code,
-            status.HTTP_400_BAD_REQUEST,
-        )
-        self.assertEqual(
-            self.client.delete(dept_url).status_code,
-            status.HTTP_400_BAD_REQUEST,
-        )
-
-        # Zero out -> soft delete subcategory & department -> restore both.
-        zero_resp = self.client.patch(
-            sub_url,
-            {"allocated_amount": "0.00"},
-            format="json",
-        )
-        self.assertEqual(zero_resp.status_code, status.HTTP_200_OK)
+        depts_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
 
         self.assertEqual(
-            self.client.delete(sub_url).status_code, status.HTTP_200_OK
-        )
-        self.assertEqual(
-            self.client.delete(dept_url).status_code, status.HTTP_200_OK
-        )
-
-        restore_dept_resp = self.client.post(f"{dept_url}restore/")
-        self.assertEqual(restore_dept_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            restore_dept_resp.data["department"]["code"], "STUNT_UNIT"
-        )
-
-        restore_sub_resp = self.client.post(f"{sub_url}restore/")
-        self.assertEqual(restore_sub_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            restore_sub_resp.data["subcategory"]["code"], "SAFETY_GEAR"
-        )
-
-
-class BudgetPermissionsLifecycleAndSyncTests(BudgetModuleAPITestBase):
-    def test_role_permissions_and_accountant_read_only(self):
-        # Owner and Manager can manage budgets (including COMPLETED).
-        self.client.force_authenticate(user=self.manager)
-        create_resp = self.client.post(
-            f"/api/productions/{self.movie_completed.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
-        dept_id = create_resp.data["id"]
-
-        # Accountant can GET overview & details, but cannot write.
-        self.client.force_authenticate(user=self.accountant)
-        self.assertEqual(
-            self.client.get(
-                f"/api/productions/{self.movie_completed.id}/budgets/"
-            ).status_code,
-            status.HTTP_200_OK,
-        )
-        self.assertEqual(
-            self.client.get(
-                f"/api/productions/{self.movie_completed.id}/budgets/{dept_id}/"
-            ).status_code,
-            status.HTTP_200_OK,
-        )
-
-        self.assertEqual(
-            self.client.post(
-                f"/api/productions/{self.movie_completed.id}/budgets/departments/",
-                {"name": "Blocked Custom"},
-                format="json",
-            ).status_code,
-            status.HTTP_403_FORBIDDEN,
+            self.client.get(overview_url).status_code,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
             self.client.patch(
-                f"/api/productions/{self.movie_completed.id}/budgets/{dept_id}/",
+                overview_url,
                 {
-                    "items": [
+                    "departments": [
                         {
-                            "subcategory_template_id": self.camera_hire_tmpl.id,
+                            "department_template_id": self.camera_tmpl.id,
                             "allocated_amount": "1000.00",
                         }
                     ]
                 },
                 format="json",
             ).status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
-            self.client.delete(
-                f"/api/productions/{self.movie_completed.id}/budgets/{dept_id}/"
+            self.client.post(
+                depts_url,
+                {"department_template_id": self.camera_tmpl.id},
+                format="json",
             ).status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_401_UNAUTHORIZED,
         )
 
-        # User without organization membership is denied.
         self.client.force_authenticate(user=self.no_org_user)
         self.assertEqual(
-            self.client.get(
-                f"/api/productions/{self.movie_completed.id}/budgets/"
-            ).status_code,
+            self.client.get(overview_url).status_code,
             status.HTTP_403_FORBIDDEN,
         )
-
-        # Unauthenticated requests are rejected.
-        self.client.force_authenticate(user=None)
-        unauth_resp = self.client.get(
-            f"/api/productions/{self.movie_completed.id}/budgets/"
-        )
-        self.assertIn(
-            unauth_resp.status_code,
-            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        self.assertEqual(
+            self.client.post(
+                depts_url,
+                {"department_template_id": self.camera_tmpl.id},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
         )
 
     def test_cross_organization_isolation(self):
-        self.client.force_authenticate(user=self.owner)
-        dept = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        dept_id = dept.data["id"]
-
         self.client.force_authenticate(user=self.outsider)
         self.assertEqual(
             self.client.get(
@@ -536,34 +175,386 @@ class BudgetPermissionsLifecycleAndSyncTests(BudgetModuleAPITestBase):
         self.assertEqual(
             self.client.post(
                 f"/api/productions/{self.movie_a.id}/budgets/departments/",
-                {"name": "Hack"},
+                {"department_template_id": self.camera_tmpl.id},
                 format="json",
             ).status_code,
             status.HTTP_404_NOT_FOUND,
         )
         self.assertEqual(
             self.client.patch(
-                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/",
-                {"items": [{"name": "Hack", "allocated_amount": "100.00"}]},
+                f"/api/productions/{self.movie_a.id}/budgets/",
+                {
+                    "departments": [
+                        {
+                            "department_template_id": self.camera_tmpl.id,
+                            "allocated_amount": "1000.00",
+                        }
+                    ]
+                },
                 format="json",
             ).status_code,
             status.HTTP_404_NOT_FOUND,
         )
 
-    def test_archived_production_budgets_are_read_only(self):
-        self.client.force_authenticate(user=self.owner)
-        overview = self.client.get(
-            f"/api/productions/{self.movie_archived.id}/budgets/"
-        )
-        self.assertEqual(overview.status_code, status.HTTP_200_OK)
-        self.assertTrue(overview.data["summary"]["is_read_only"])
+    def test_accountant_is_strictly_read_only_and_manager_can_edit(self):
+        overview_url = f"/api/productions/{self.movie_a.id}/budgets/"
+        depts_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
 
-        blocked_create = self.client.post(
-            f"/api/productions/{self.movie_archived.id}/budgets/departments/",
+        self.client.force_authenticate(user=self.accountant)
+        get_resp = self.client.get(overview_url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+
+        post_resp = self.client.post(
+            depts_url,
             {"department_template_id": self.camera_tmpl.id},
             format="json",
         )
-        self.assertEqual(blocked_create.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(post_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        patch_resp = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "100000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        # MANAGER can view and manage ACTIVE & PLANNED productions.
+        self.client.force_authenticate(user=self.manager)
+        mgr_create = self.client.post(
+            f"/api/productions/{self.movie_b.id}/budgets/departments/",
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(mgr_create.status_code, status.HTTP_201_CREATED)
+
+        mgr_patch = self.client.patch(
+            f"/api/productions/{self.movie_b.id}/budgets/",
+            {
+                "departments": [
+                    {
+                        "id": mgr_create.data["id"],
+                        "allocated_amount": "250000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(mgr_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(mgr_patch.data["summary"]["total_allocated"], "250000.00")
+
+    def test_removed_legacy_detail_restore_and_subcategory_urls_return_404(self):
+        self.client.force_authenticate(user=self.owner)
+        created = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        dept_id = created.data["id"]
+
+        self.assertEqual(
+            self.client.get(
+                f"/api/productions/{self.movie_a.id}/budgets/departments/"
+            ).status_code,
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/",
+                {"allocated_amount": "100.00"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/restore/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/productions/{self.movie_a.id}/budgets/{dept_id}/subcategories/",
+                {"name": "Sub"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+
+class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
+    def test_overview_and_department_selection_and_custom_isolation(self):
+        self.client.force_authenticate(user=self.owner)
+
+        initial = self.client.get(f"/api/productions/{self.movie_a.id}/budgets/")
+        self.assertEqual(initial.status_code, status.HTTP_200_OK)
+        self.assertEqual(initial.data["summary"]["total_budget"], "5000000.00")
+        self.assertEqual(initial.data["summary"]["total_allocated"], "0.00")
+        self.assertEqual(initial.data["summary"]["unallocated"], "5000000.00")
+        self.assertEqual(initial.data["summary"]["department_count"], 0)
+        self.assertEqual(
+            initial.data["summary"]["allocation_status"], "NOT_ALLOCATED"
+        )
+        self.assertFalse(initial.data["summary"]["is_read_only"])
+        self.assertGreaterEqual(len(initial.data["departments"]), 19)
+
+        # Select Camera built-in (201), then re-select idempotently (200).
+        select_1 = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(select_1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(select_1.data["allocated_amount"], "0.00")
+        self.assertFalse(select_1.data["is_custom"])
+
+        select_2 = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(select_2.status_code, status.HTTP_200_OK)
+        self.assertEqual(select_2.data["id"], select_1.data["id"])
+
+        # Create custom department strictly for Movie A.
+        custom = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"name": "Drone Unit"},
+            format="json",
+        )
+        self.assertEqual(custom.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(custom.data["is_custom"])
+        self.assertEqual(custom.data["code"], "DRONE_UNIT")
+        self.assertEqual(custom.data["allocated_amount"], "0.00")
+
+        # Movie B must NOT see Movie A's custom department.
+        movie_b_overview = self.client.get(
+            f"/api/productions/{self.movie_b.id}/budgets/"
+        )
+        self.assertEqual(movie_b_overview.status_code, status.HTTP_200_OK)
+        movie_b_names = {d["name"] for d in movie_b_overview.data["departments"]}
+        self.assertNotIn("Drone Unit", movie_b_names)
+
+        # Bulk PATCH saving existing Camera, custom Drone Unit, and untouched Food.
+        save_resp = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {"id": select_1.data["id"], "allocated_amount": "500000.00"},
+                    {"id": custom.data["id"], "allocated_amount": "100000.00"},
+                    {
+                        "department_template_id": self.food_tmpl.id,
+                        "allocated_amount": "400000.00",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(save_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(save_resp.data["summary"]["total_allocated"], "1000000.00")
+        self.assertEqual(save_resp.data["summary"]["unallocated"], "4000000.00")
+        self.assertEqual(save_resp.data["summary"]["department_count"], 3)
+        self.assertEqual(
+            save_resp.data["summary"]["allocation_status"], "UNDER_ALLOCATED"
+        )
+
+        # Filter allocated vs unallocated + search.
+        filtered_alloc = self.client.get(
+            f"/api/productions/{self.movie_a.id}/budgets/?filter=allocated"
+        )
+        self.assertEqual(len(filtered_alloc.data["departments"]), 3)
+
+        filtered_search = self.client.get(
+            f"/api/productions/{self.movie_a.id}/budgets/?search=drone"
+        )
+        self.assertEqual(len(filtered_search.data["departments"]), 1)
+        self.assertEqual(filtered_search.data["departments"][0]["name"], "Drone Unit")
+
+        # Clearing an allocation via bulk PATCH by setting it to 0.00.
+        clear_one = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {"id": custom.data["id"], "allocated_amount": "0.00"},
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(clear_one.status_code, status.HTTP_200_OK)
+        self.assertEqual(clear_one.data["summary"]["total_allocated"], "900000.00")
+
+    def test_bulk_patch_validation_atomicity_and_cross_reference_duplicates(self):
+        other_dept = DepartmentBudget.objects.create(
+            production=self.other_movie,
+            name="Rival Unit",
+        )
+
+        self.client.force_authenticate(user=self.owner)
+        cam = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        cam_id = cam.data["id"]
+
+        # Reject empty departments list, negative, > 2 decimals, foreign ID.
+        for bad_payload in (
+            {"departments": []},
+            {"departments": [{"id": cam_id, "allocated_amount": "-10.00"}]},
+            {"departments": [{"id": cam_id, "allocated_amount": "10.123"}]},
+            {
+                "departments": [
+                    {"id": other_dept.id, "allocated_amount": "1000.00"}
+                ]
+            },
+            # Cross-reference duplicate: id then department_template_id
+            {
+                "departments": [
+                    {"id": cam_id, "allocated_amount": "100.00"},
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "200.00",
+                    },
+                ]
+            },
+            # Cross-reference duplicate: department_template_id then id
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "200.00",
+                    },
+                    {"id": cam_id, "allocated_amount": "100.00"},
+                ]
+            },
+        ):
+            resp = self.client.patch(
+                f"/api/productions/{self.movie_a.id}/budgets/",
+                bad_payload,
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Over-budget batch rolls back completely.
+        over = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {"id": cam_id, "allocated_amount": "2000000.00"},
+                    {
+                        "department_template_id": self.food_tmpl.id,
+                        "allocated_amount": "3500000.00",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(over.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            DepartmentBudget.objects.get(pk=cam_id).allocated_amount,
+            Decimal("0.00"),
+        )
+        self.assertFalse(
+            DepartmentBudget.objects.filter(
+                production=self.movie_a,
+                department_template=self.food_tmpl,
+            ).exists()
+        )
+
+    def test_unconfigured_null_total_budget_rules(self):
+        self.client.force_authenticate(user=self.owner)
+        unconf_overview = f"/api/productions/{self.movie_unconfigured.id}/budgets/"
+        unconf_depts = (
+            f"/api/productions/{self.movie_unconfigured.id}/budgets/departments/"
+        )
+
+        # Selecting/creating a 0.00 department is allowed before total_budget is set.
+        created = self.client.post(
+            unconf_depts,
+            {"department_template_id": self.camera_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+
+        # Saving 0.00 via PATCH succeeds; positive allocation is blocked.
+        save_zero = self.client.patch(
+            unconf_overview,
+            {
+                "departments": [
+                    {"id": created.data["id"], "allocated_amount": "0.00"},
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(save_zero.status_code, status.HTTP_200_OK)
+
+        save_positive = self.client.patch(
+            unconf_overview,
+            {
+                "departments": [
+                    {"id": created.data["id"], "allocated_amount": "5000.00"},
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(save_positive.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(NOT_CONFIGURED_MESSAGE, str(save_positive.data))
+
+    def test_completed_and_archived_productions_are_read_only_for_everyone(self):
+        for prod in (self.movie_completed, self.movie_archived):
+            overview_url = f"/api/productions/{prod.id}/budgets/"
+            depts_url = f"/api/productions/{prod.id}/budgets/departments/"
+
+            for user in (self.owner, self.manager, self.accountant):
+                self.client.force_authenticate(user=user)
+                get_resp = self.client.get(overview_url)
+                self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+                self.assertTrue(get_resp.data["summary"]["is_read_only"])
+
+            for writer in (self.owner, self.manager):
+                self.client.force_authenticate(user=writer)
+                blocked_create = self.client.post(
+                    depts_url,
+                    {"department_template_id": self.camera_tmpl.id},
+                    format="json",
+                )
+                self.assertEqual(
+                    blocked_create.status_code, status.HTTP_400_BAD_REQUEST
+                )
+
+                blocked_patch = self.client.patch(
+                    overview_url,
+                    {
+                        "departments": [
+                            {
+                                "department_template_id": self.camera_tmpl.id,
+                                "allocated_amount": "1000.00",
+                            }
+                        ]
+                    },
+                    format="json",
+                )
+                self.assertEqual(
+                    blocked_patch.status_code, status.HTTP_400_BAD_REQUEST
+                )
 
     def test_production_budget_reduction_and_clearing_blocked_when_below_allocated(
         self,
@@ -571,44 +562,27 @@ class BudgetPermissionsLifecycleAndSyncTests(BudgetModuleAPITestBase):
         self.client.force_authenticate(user=self.owner)
 
         # Allocate 10,00,000 in Camera + 8,00,000 in Food = 18,00,000 total.
-        cam = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
-        )
-        food = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.food_tmpl.id},
-            format="json",
-        )
-        self.client.patch(
-            f"/api/productions/{self.movie_a.id}/budgets/{cam.data['id']}/",
+        save_resp = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
             {
-                "items": [
+                "departments": [
                     {
-                        "subcategory_template_id": self.camera_hire_tmpl.id,
+                        "department_template_id": self.camera_tmpl.id,
                         "allocated_amount": "1000000.00",
-                    }
-                ]
-            },
-            format="json",
-        )
-        self.client.patch(
-            f"/api/productions/{self.movie_a.id}/budgets/{food.data['id']}/",
-            {
-                "items": [
+                    },
                     {
-                        "subcategory_template_id": self.food_lunch_tmpl.id,
+                        "department_template_id": self.food_tmpl.id,
                         "allocated_amount": "800000.00",
-                    }
+                    },
                 ]
             },
             format="json",
         )
+        self.assertEqual(save_resp.status_code, status.HTTP_200_OK)
 
         production_url = f"/api/productions/{self.movie_a.id}/"
 
-        # Scenario 2: Reject lowering below 18,00,000 or clearing to null.
+        # Reject lowering below 18,00,000 or clearing to null.
         reject_lower = self.client.patch(
             production_url,
             {"total_budget": "1700000.00"},
@@ -626,7 +600,7 @@ class BudgetPermissionsLifecycleAndSyncTests(BudgetModuleAPITestBase):
         self.movie_a.refresh_from_db()
         self.assertEqual(self.movie_a.total_budget, Decimal("5000000.00"))
 
-        # Scenario 1: Allow reducing exactly to 18,00,000 (unallocated = 0.00).
+        # Allow reducing exactly to 18,00,000 (unallocated = 0.00).
         allow_equal = self.client.patch(
             production_url,
             {"total_budget": "1800000.00"},
@@ -639,6 +613,8 @@ class BudgetPermissionsLifecycleAndSyncTests(BudgetModuleAPITestBase):
         overview_after = self.client.get(
             f"/api/productions/{self.movie_a.id}/budgets/"
         )
+        self.assertEqual(overview_after.data["summary"]["unallocated"], "0.00")
         self.assertEqual(
-            overview_after.data["summary"]["unallocated"], "0.00"
+            overview_after.data["summary"]["allocation_status"],
+            "FULLY_ALLOCATED",
         )
