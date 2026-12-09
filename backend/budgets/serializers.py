@@ -61,6 +61,7 @@ class ProductionBudgetOverviewSerializer(serializers.Serializer):
 class DepartmentBudgetSerializer(serializers.ModelSerializer):
     production_id = serializers.IntegerField(read_only=True)
     department_template_id = serializers.IntegerField(read_only=True, allow_null=True)
+    description = serializers.SerializerMethodField()
     is_custom = serializers.SerializerMethodField()
     allocated_amount = serializers.DecimalField(
         max_digits=18,
@@ -76,6 +77,7 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
             "department_template_id",
             "name",
             "code",
+            "description",
             "is_custom",
             "allocated_amount",
             "is_active",
@@ -84,6 +86,11 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def get_description(self, obj):
+        if obj.department_template_id is not None and obj.department_template:
+            return obj.department_template.description or ""
+        return obj.description or ""
 
     def get_is_custom(self, obj):
         return obj.department_template_id is None
@@ -100,6 +107,13 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=150,
     )
+    description = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default="",
+        max_length=1000,
+    )
     sort_order = serializers.IntegerField(
         required=False,
         allow_null=True,
@@ -109,6 +123,7 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
     def validate(self, attrs):
         template_id = attrs.get("department_template_id")
         cleaned_name = (attrs.get("name") or "").strip()
+        cleaned_description = (attrs.get("description") or "").strip()
 
         if template_id is not None and cleaned_name:
             raise serializers.ValidationError(
@@ -118,8 +133,17 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Provide either department_template_id or a custom department name."
             )
+        if template_id is not None and cleaned_description:
+            raise serializers.ValidationError(
+                {
+                    "description": (
+                        "Description can only be provided for custom departments."
+                    )
+                }
+            )
 
         attrs["name"] = cleaned_name
+        attrs["description"] = cleaned_description
         return attrs
 
 

@@ -33,6 +33,7 @@ class DepartmentBudgetAdmin(admin.ModelAdmin):
     search_fields = (
         "name",
         "code",
+        "description",
         "production__name",
         "production__code",
     )

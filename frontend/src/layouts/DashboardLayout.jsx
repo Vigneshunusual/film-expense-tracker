@@ -32,9 +32,28 @@ import {
   PanelLeftOpen,
 } from "lucide-react"
 
+import ProductionStatusBadge from "../components/productions/Details/ProductionStatusBadge"
 import { useAuth } from "../context/AuthContext"
 import { logoutUser } from "../services/authService"
 import { getProductions } from "../services/productionService"
+
+const PRODUCTION_STATUS_ORDER = {
+  ACTIVE: 1,
+  PLANNED: 2,
+  COMPLETED: 3,
+  ARCHIVED: 4,
+}
+
+function sortProductionsByPriority(list) {
+  return [...list].sort((a, b) => {
+    const rankA = PRODUCTION_STATUS_ORDER[a.status] ?? 99
+    const rankB = PRODUCTION_STATUS_ORDER[b.status] ?? 99
+    if (rankA !== rankB) {
+      return rankA - rankB
+    }
+    return 0
+  })
+}
 
 function DashboardLayout() {
   const [isDarkMode, setIsDarkMode] = useState(
@@ -101,22 +120,25 @@ function DashboardLayout() {
 
       setProductions(productionList)
 
-      const activeProductions = productionList.filter(
-        (production) => production.status === "ACTIVE"
+      const selectableProductions = sortProductionsByPriority(
+        productionList.filter(
+          (production) =>
+            PRODUCTION_STATUS_ORDER[production.status] !== undefined
+        )
       )
 
       const savedId = localStorage.getItem(
         "film_tracker_selected_production"
       )
 
-      const savedProduction = activeProductions.find(
+      const savedProduction = selectableProductions.find(
         (production) => String(production.id) === savedId
       )
 
       if (savedProduction) {
         setSelectedProductionState(savedProduction)
-      } else if (activeProductions.length > 0) {
-        setSelectedProduction(activeProductions[0])
+      } else if (selectableProductions.length > 0) {
+        setSelectedProduction(selectableProductions[0])
       } else {
         setSelectedProduction(null)
       }
@@ -132,16 +154,19 @@ function DashboardLayout() {
     fetchActiveProductions()
   }, [fetchActiveProductions])
 
+  // Preserved unchanged for existing Outlet context consumers.
   const activeProductions = productions.filter(
     (production) => production.status === "ACTIVE"
   )
 
-  const plannedProductions = productions.filter(
-    (production) => production.status === "PLANNED"
+  const selectableProductions = sortProductionsByPriority(
+    productions.filter(
+      (production) => PRODUCTION_STATUS_ORDER[production.status] !== undefined
+    )
   )
 
-  const filteredProductions = activeProductions.filter((production) =>
-    `${production.name} ${production.code}`
+  const filteredProductions = selectableProductions.filter((production) =>
+    `${production.name} ${production.code} ${production.status}`
       .toLowerCase()
       .includes(productionSearch.toLowerCase())
   )
@@ -321,7 +346,7 @@ function DashboardLayout() {
     }
   }
 
-  // Select an active production.
+  // Select a production.
   const handleSelectProduction = (production) => {
     setSelectedProduction(production)
 
@@ -353,16 +378,11 @@ function DashboardLayout() {
     location.pathname !== "/productions" &&
     !location.pathname.startsWith("/productions/")
 
-  const showNoActiveProductionNotice =
+  const showNoProductionNotice =
     isProductionMenuOpen &&
     !isLoadingProductions &&
     !productionError &&
-    activeProductions.length === 0
-
-  const noActiveProductionMessage =
-    plannedProductions.length > 0
-      ? "Activate a planned production to access financial management."
-      : "No productions available yet. Create your production to get started."
+    selectableProductions.length === 0
 
   return (
     <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-background text-foreground">
@@ -619,7 +639,7 @@ function DashboardLayout() {
                 </div>
               ))}
 
-              {/* Active Production Selector */}
+              {/* Project Switcher (All Statuses) */}
               {showProductionSelector && (
                 <div
                   ref={productionMenuRef}
@@ -631,7 +651,7 @@ function DashboardLayout() {
                     onClick={handleProductionMenuToggle}
                     aria-expanded={isProductionMenuOpen}
                     aria-haspopup="true"
-                    className="inline-flex max-w-[150px] items-center gap-2 rounded-lg border border-border bg-background px-2 py-2 text-xs font-medium transition-colors hover:bg-accent sm:max-w-[240px] sm:px-3 sm:text-sm"
+                    className="inline-flex max-w-[175px] items-center gap-2 rounded-lg border border-border bg-background px-2 py-2 text-xs font-medium transition-colors hover:bg-accent sm:max-w-[290px] sm:px-3 sm:text-sm"
                   >
                     <Clapperboard
                       size={16}
@@ -642,6 +662,13 @@ function DashboardLayout() {
                       {selectedProduction?.name || "Select Production"}
                     </span>
 
+                    {selectedProduction?.status && (
+                      <ProductionStatusBadge
+                        status={selectedProduction.status}
+                        className="hidden px-2 py-0.5 text-[10px] sm:inline-flex"
+                      />
+                    )}
+
                     <ChevronDown
                       size={15}
                       className={`shrink-0 transition-transform ${
@@ -650,8 +677,8 @@ function DashboardLayout() {
                     />
                   </button>
 
-                  {/* No Active Production Notification */}
-                  {showNoActiveProductionNotice && (
+                  {/* No Production Notification */}
+                  {showNoProductionNotice && (
                     <div
                       role="status"
                       className="absolute left-0 top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950 shadow-xl"
@@ -666,11 +693,11 @@ function DashboardLayout() {
 
                         <div className="min-w-0">
                           <p className="text-sm font-semibold">
-                            No active production
+                            No productions available
                           </p>
 
                           <p className="mt-1 text-xs leading-5 text-amber-800">
-                            {noActiveProductionMessage}
+                            No productions available yet. Create your production to get started.
                           </p>
 
                           <button
@@ -688,8 +715,8 @@ function DashboardLayout() {
 
                   {/* Production Dropdown */}
                   {isProductionMenuOpen &&
-                    !showNoActiveProductionNotice && (
-                      <div className="absolute left-0 top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl">
+                    !showNoProductionNotice && (
+                      <div className="absolute left-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl">
 
                         <div className="border-b border-border p-3">
                           <div className="flex items-center gap-2 rounded-lg border border-input px-3">
@@ -702,7 +729,7 @@ function DashboardLayout() {
                             <input
                               type="text"
                               autoFocus
-                              placeholder="Find active production..."
+                              placeholder="Find production..."
                               value={productionSearch}
                               onChange={(event) =>
                                 setProductionSearch(event.target.value)
@@ -723,19 +750,25 @@ function DashboardLayout() {
                                 onClick={() =>
                                   handleSelectProduction(production)
                                 }
-                                className={`flex w-full items-center justify-between rounded-lg px-3 py-3 text-left transition-colors hover:bg-accent ${
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-accent ${
                                   selectedProduction?.id === production.id
                                     ? "bg-accent"
                                     : ""
                                 }`}
                               >
 
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium">
-                                    {production.name}
-                                  </p>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <p className="truncate text-sm font-medium">
+                                      {production.name}
+                                    </p>
+                                    <ProductionStatusBadge
+                                      status={production.status}
+                                      className="px-2 py-0.5 text-[10px]"
+                                    />
+                                  </div>
 
-                                  <p className="mt-1 text-xs text-muted-foreground">
+                                  <p className="mt-0.5 text-xs text-muted-foreground">
                                     {production.code}
                                   </p>
                                 </div>
@@ -751,7 +784,7 @@ function DashboardLayout() {
                             ))
                           ) : (
                             <p className="p-4 text-center text-sm text-muted-foreground">
-                              No matching active productions found.
+                              No matching productions found.
                             </p>
                           )}
 

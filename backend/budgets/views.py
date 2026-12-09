@@ -85,6 +85,7 @@ class DepartmentBudgetListCreateView(APIView):
             organization,
             department_template_id=template_id,
             name=serializer.validated_data.get("name", ""),
+            description=serializer.validated_data.get("description", ""),
             sort_order=serializer.validated_data.get("sort_order"),
             reuse_existing_active=template_id is not None,
             return_created=True,

@@ -618,3 +618,98 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             overview_after.data["summary"]["allocation_status"],
             "FULLY_ALLOCATED",
         )
+
+
+    def test_custom_department_description_persistence_and_permissions(self):
+        # Legacy custom department with empty description keeps returning "".
+        legacy_custom = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            name="Legacy Custom",
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        # Create custom department with description (leading/trailing spaces trimmed).
+        misc_resp = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {
+                "name": "Misc",
+                "description": "  General production expenses not covered by predefined departments.  ",
+            },
+            format="json",
+        )
+        self.assertEqual(misc_resp.status_code, status.HTTP_201_CREATED)
+        expected_desc = (
+            "General production expenses not covered by predefined departments."
+        )
+        self.assertEqual(misc_resp.data["description"], expected_desc)
+        self.assertEqual(
+            DepartmentBudget.objects.get(pk=misc_resp.data["id"]).description,
+            expected_desc,
+        )
+
+        # Custom department without description defaults cleanly to "".
+        no_desc_resp = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"name": "Helicopter Unit"},
+            format="json",
+        )
+        self.assertEqual(no_desc_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(no_desc_resp.data["description"], "")
+
+        # Verify overview returns custom, legacy empty, and unchanged built-in descriptions.
+        overview_resp = self.client.get(
+            f"/api/productions/{self.movie_a.id}/budgets/"
+        )
+        self.assertEqual(overview_resp.status_code, status.HTTP_200_OK)
+        by_name = {
+            item["name"]: item for item in overview_resp.data["departments"]
+        }
+        self.assertEqual(by_name["Misc"]["description"], expected_desc)
+        self.assertEqual(by_name["Helicopter Unit"]["description"], "")
+        self.assertEqual(by_name[legacy_custom.name]["description"], "")
+        self.assertEqual(
+            by_name["Camera"]["description"], self.camera_tmpl.description
+        )
+
+        # Reject > 1000-character custom description.
+        too_long = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"name": "Long Desc Unit", "description": "x" * 1001},
+            format="json",
+        )
+        self.assertEqual(too_long.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Reject non-empty description when selecting a built-in template.
+        original_camera_description = self.camera_tmpl.description
+        builtin_desc = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {
+                "department_template_id": self.camera_tmpl.id,
+                "description": "Custom override attempt",
+            },
+            format="json",
+        )
+        self.assertEqual(builtin_desc.status_code, status.HTTP_400_BAD_REQUEST)
+        self.camera_tmpl.refresh_from_db()
+        self.assertEqual(
+            self.camera_tmpl.description,
+            original_camera_description,
+        )
+
+        # ACCOUNTANT cannot create custom departments with description; outsider gets 404.
+        self.client.force_authenticate(user=self.accountant)
+        acct_resp = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"name": "Acct Dept", "description": "Denied"},
+            format="json",
+        )
+        self.assertEqual(acct_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.outsider)
+        outsider_resp = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {"name": "Outsider Dept", "description": "Isolated"},
+            format="json",
+        )
+        self.assertEqual(outsider_resp.status_code, status.HTTP_404_NOT_FOUND)   

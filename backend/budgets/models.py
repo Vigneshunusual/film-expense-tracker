@@ -161,6 +161,7 @@ class DepartmentBudget(models.Model):
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
+    description = models.TextField(blank=True, default="")
     allocated_amount = models.DecimalField(
         max_digits=18,
         decimal_places=2,
@@ -207,6 +208,7 @@ class DepartmentBudget(models.Model):
     def _normalize_fields(self):
         if self.name:
             self.name = self.name.strip()
+        self.description = (self.description or "").strip()
 
         # Generate code only once on initial creation; keep it stable across renames.
         if self.code:

@@ -22,6 +22,7 @@ from .models import DepartmentBudget, DepartmentTemplate
 
 ZERO = Decimal("0.00")
 MAX_ALLOCATED_AMOUNT = Decimal("9999999999999999.99")
+MAX_CUSTOM_DESCRIPTION_LENGTH = 1000
 
 NOT_CONFIGURED_MESSAGE = (
     "Production budget has not been configured. "
@@ -345,7 +346,7 @@ def get_production_budget_overview(
                 "description": (
                     row.department_template.description
                     if row.department_template_id is not None
-                    else ""
+                    else (row.description or "")
                 ),
                 "is_custom": row.department_template_id is None,
                 "is_selected": True,
@@ -467,6 +468,7 @@ def add_or_create_department_budget(
     *,
     department_template_id=None,
     name="",
+    description="",
     sort_order=None,
     reuse_existing_active=False,
     return_created=False,
@@ -474,7 +476,7 @@ def add_or_create_department_budget(
     """
     Select a built-in DepartmentTemplate (idempotently creating at 0.00 or
     reusing existing active record) OR create a production-only custom
-    DepartmentBudget (starting at 0.00).
+    DepartmentBudget (starting at 0.00, with optional description).
     """
     production = _lock_writable_production(production_id, organization)
 
@@ -486,7 +488,16 @@ def add_or_create_department_budget(
             return loaded, created
         return loaded
 
+    cleaned_description = (description or "").strip()
+
     if department_template_id is not None:
+        if cleaned_description:
+            raise _validation_error(
+                "Description can only be provided for custom departments.",
+                code="BUILTIN_DESCRIPTION_FORBIDDEN",
+                field="description",
+            )
+
         template = DepartmentTemplate.objects.filter(
             pk=department_template_id,
             is_active=True,
@@ -565,6 +576,13 @@ def add_or_create_department_budget(
             field="name",
         )
 
+    if len(cleaned_description) > MAX_CUSTOM_DESCRIPTION_LENGTH:
+        raise _validation_error(
+            f"Department description cannot exceed {MAX_CUSTOM_DESCRIPTION_LENGTH} characters.",
+            code="DESCRIPTION_TOO_LARGE",
+            field="description",
+        )
+
     if DepartmentBudget.objects.filter(
         production=production,
         is_active=True,
@@ -589,6 +607,7 @@ def add_or_create_department_budget(
             department_template=None,
             name=cleaned_name,
             code="",
+            description=cleaned_description,
             allocated_amount=ZERO,
             is_active=True,
             sort_order=resolved_sort,
