@@ -22,7 +22,7 @@ export default function BudgetActionBar({
   }
 
   return (
-    <div className="sticky bottom-3 z-20 rounded-2xl border border-border bg-card/95 px-4 py-3 shadow-lg backdrop-blur-sm sm:px-5">
+    <div className="mt-2 rounded-[14px] border border-border bg-card px-4 py-4 shadow-xs sm:px-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="text-xs text-muted-foreground">
           {hasInputErrors ? (

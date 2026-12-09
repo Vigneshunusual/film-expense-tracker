@@ -10,68 +10,108 @@ export default function BudgetSummaryCards({
   liveUnallocatedPaise,
   isOverBudget,
 }) {
+  const hasConfiguredBudget =
+    Boolean(isBudgetConfigured) && totalBudgetPaise !== null;
+  const allocatedPaise = liveTotalAllocatedPaise ?? 0n;
+  const hasUnallocated =
+    hasConfiguredBudget && liveUnallocatedPaise !== null;
+  const isNegativeUnallocated =
+    hasUnallocated && (isOverBudget || liveUnallocatedPaise < 0n);
+
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+    <section
+      aria-label="Budget summary"
+      className="grid grid-cols-1 gap-4 md:grid-cols-3"
+    >
       {/* Card 1: Total Production Budget */}
-      <div className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
-        <p className="text-xs font-medium text-muted-foreground">Total Budget</p>
-        <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums">
-          {isBudgetConfigured
-            ? formatAbbreviatedInrFromPaise(totalBudgetPaise)
-            : "Not Configured"}
+      <div className="rounded-[14px] border border-border bg-card px-5 py-4 shadow-xs">
+        <p className="text-[13px] font-normal text-muted-foreground">
+          Total Production Budget
         </p>
-        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-          {isBudgetConfigured
-            ? formatInrFromPaise(totalBudgetPaise)
-            : "Set total Production budget first"}
-        </p>
+        {hasConfiguredBudget ? (
+          <>
+            <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+              {formatInrFromPaise(totalBudgetPaise, "Not Configured", {
+                includeSymbol: false,
+              })}
+            </p>
+            <p className="mt-1 text-xs font-normal tabular-nums text-muted-foreground">
+              ({formatAbbreviatedInrFromPaise(totalBudgetPaise)})
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mt-2 text-xl font-medium text-muted-foreground">
+              Not Configured
+            </p>
+            <p className="mt-1 text-xs font-normal text-muted-foreground">
+              Set total budget in Production settings
+            </p>
+          </>
+        )}
       </div>
 
       {/* Card 2: Total Allocated */}
-      <div className="rounded-2xl border border-border bg-card p-5 shadow-2xs">
-        <p className="text-xs font-medium text-muted-foreground">Total Allocated</p>
-        <p
-          className={`mt-2 text-2xl font-bold tracking-tight tabular-nums ${
-            isOverBudget
-              ? "text-destructive"
-              : liveTotalAllocatedPaise > 0n
-              ? "text-emerald-600 dark:text-emerald-400"
-              : "text-foreground"
-          }`}
-        >
-          {formatAbbreviatedInrFromPaise(liveTotalAllocatedPaise)}
+      <div className="rounded-[14px] border border-border bg-card px-5 py-4 shadow-xs">
+        <p className="text-[13px] font-normal text-muted-foreground">
+          Total Allocated
         </p>
-        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-          {formatInrFromPaise(liveTotalAllocatedPaise)}
+        <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-blue-600 dark:text-blue-400">
+          {formatInrFromPaise(allocatedPaise, "Not Configured", {
+            includeSymbol: false,
+          })}
+        </p>
+        <p className="mt-1 text-xs font-normal tabular-nums text-muted-foreground">
+          ({formatAbbreviatedInrFromPaise(allocatedPaise)})
         </p>
       </div>
 
       {/* Card 3: Unallocated */}
       <div
-        className={`rounded-2xl border bg-card p-5 shadow-2xs ${
-          isOverBudget ? "border-destructive/50" : "border-border"
+        className={`rounded-[14px] border bg-card px-5 py-4 shadow-xs ${
+          isNegativeUnallocated
+            ? "border-destructive/40"
+            : "border-border"
         }`}
       >
-        <p className="text-xs font-medium text-muted-foreground">Unallocated</p>
-        <p
-          className={`mt-2 text-2xl font-bold tracking-tight tabular-nums ${
-            isOverBudget
-              ? "text-destructive"
-              : !isBudgetConfigured
-              ? "text-amber-600 dark:text-amber-400"
-              : "text-foreground"
-          }`}
-        >
-          {isBudgetConfigured
-            ? formatAbbreviatedInrFromPaise(liveUnallocatedPaise)
-            : "Not Configured"}
+        <p className="text-[13px] font-normal text-muted-foreground">
+          Unallocated
         </p>
-        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-          {isBudgetConfigured
-            ? formatInrFromPaise(liveUnallocatedPaise)
-            : "Awaiting production budget"}
-        </p>
+        {hasUnallocated ? (
+          <>
+            <p
+              className={`mt-2 text-2xl font-semibold tracking-tight tabular-nums ${
+                isNegativeUnallocated
+                  ? "text-destructive"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              {formatInrFromPaise(liveUnallocatedPaise, "Not Configured", {
+                includeSymbol: false,
+              })}
+            </p>
+            <p
+              className={`mt-1 text-xs font-normal tabular-nums ${
+                isNegativeUnallocated
+                  ? "text-destructive"
+                  : "text-muted-foreground"
+              }`}
+            >
+              ({formatAbbreviatedInrFromPaise(liveUnallocatedPaise)})
+              {isNegativeUnallocated ? " — Over budget" : ""}
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mt-2 text-xl font-medium text-muted-foreground">
+              Not Configured
+            </p>
+            <p className="mt-1 text-xs font-normal text-muted-foreground">
+              Requires a configured production budget
+            </p>
+          </>
+        )}
       </div>
-    </div>
+    </section>
   );
 }

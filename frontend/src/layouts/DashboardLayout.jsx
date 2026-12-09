@@ -374,9 +374,12 @@ function DashboardLayout() {
     setProductionSearch("")
   }
 
+  const normalizedPath = location.pathname.replace(/\/+$/, "") || "/";
+
   const showProductionSelector =
-    location.pathname !== "/productions" &&
-    !location.pathname.startsWith("/productions/")
+    normalizedPath !== "/productions" &&
+    !normalizedPath.startsWith("/productions/") &&
+    normalizedPath !== "/budgets";
 
   const showNoProductionNotice =
     isProductionMenuOpen &&

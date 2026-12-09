@@ -1,10 +1,12 @@
+
 import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
-
 import {
   extractApiErrorMessage,
   extractApiFieldErrors,
 } from "../../utils/productionUtils";
+
+const MAX_DESCRIPTION_LENGTH = 1000;
 
 function AddCustomDepartmentDialog({
   productionName = "",
@@ -14,22 +16,25 @@ function AddCustomDepartmentDialog({
 }) {
   const titleId = useId();
   const inputId = useId();
+  const descriptionId = useId();
   const inputRef = useRef(null);
 
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [error, setError] = useState("");
+  const [descriptionError, setDescriptionError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Focus department name when modal opens.
   useEffect(() => {
     const focusTimer = setTimeout(() => {
       inputRef.current?.focus();
     }, 0);
 
-    return () => {
-      clearTimeout(focusTimer);
-    };
+    return () => clearTimeout(focusTimer);
   }, []);
 
+  // Close modal using Escape.
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === "Escape" && !isSubmitting) {
@@ -38,6 +43,7 @@ function AddCustomDepartmentDialog({
     };
 
     document.addEventListener("keydown", handleKeyDown);
+
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
@@ -47,6 +53,8 @@ function AddCustomDepartmentDialog({
     event.preventDefault();
 
     const trimmed = name.trim();
+    const trimmedDescription = description.trim();
+
     if (!trimmed) {
       setError("Department name is required.");
       return;
@@ -57,9 +65,18 @@ function AddCustomDepartmentDialog({
       return;
     }
 
+    if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
+      setDescriptionError(
+        `Description cannot exceed ${MAX_DESCRIPTION_LENGTH} characters.`
+      );
+      return;
+    }
+
     const isDuplicate = existingDepartmentNames.some(
-      (existing) => existing.trim().toLowerCase() === trimmed.toLowerCase()
+      (existing) =>
+        existing.trim().toLowerCase() === trimmed.toLowerCase()
     );
+
     if (isDuplicate) {
       setError(
         `An active department named "${trimmed}" already exists in this production.`
@@ -70,14 +87,29 @@ function AddCustomDepartmentDialog({
     try {
       setIsSubmitting(true);
       setError("");
-      await onCreate(trimmed);
+      setDescriptionError("");
+
+      // Send both name and description to the parent.
+      await onCreate(trimmed, trimmedDescription);
+
       onClose();
     } catch (err) {
       const fieldErrors = extractApiFieldErrors(err);
-      setError(
-        fieldErrors.name ||
-          extractApiErrorMessage(err, "Unable to create custom department.")
-      );
+
+      if (fieldErrors.description) {
+        setDescriptionError(fieldErrors.description);
+      }
+
+      if (fieldErrors.name || !fieldErrors.description) {
+        setError(
+          fieldErrors.name ||
+            extractApiErrorMessage(
+              err,
+              "Unable to create custom department."
+            )
+        );
+      }
+
       setIsSubmitting(false);
     }
   };
@@ -98,11 +130,16 @@ function AddCustomDepartmentDialog({
         onClick={(event) => event.stopPropagation()}
         className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
       >
+        {/* Modal header */}
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id={titleId} className="text-base font-semibold tracking-tight">
+            <h2
+              id={titleId}
+              className="text-base font-semibold tracking-tight"
+            >
               Create Custom Department
             </h2>
+
             <p className="mt-1 text-xs text-muted-foreground">
               {productionName
                 ? `Scoped only to ${productionName}. Starts with ₹0 allocation.`
@@ -121,30 +158,36 @@ function AddCustomDepartmentDialog({
           </button>
         </div>
 
+        {/* Form */}
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          {/* Department name */}
           <div>
             <label
               htmlFor={inputId}
               className="block text-sm font-medium text-foreground"
             >
-              Department Name
+              Department Name{" "}
+              <span className="text-destructive">*</span>
             </label>
+
             <input
               ref={inputRef}
               id={inputId}
               type="text"
               maxLength={150}
               disabled={isSubmitting}
-              placeholder="e.g., Drone Unit, Animal Handling"
+              placeholder="e.g. Drone Unit"
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
+
                 if (error) {
                   setError("");
                 }
               }}
               className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
             />
+
             {error && (
               <p className="mt-1.5 text-xs font-medium text-destructive">
                 {error}
@@ -152,6 +195,54 @@ function AddCustomDepartmentDialog({
             )}
           </div>
 
+          {/* Optional description */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={descriptionId}
+                className="block text-sm font-medium text-foreground"
+              >
+                Description
+              </label>
+
+              <span className="text-xs font-normal text-muted-foreground">
+                Optional
+              </span>
+            </div>
+
+            <textarea
+              id={descriptionId}
+              rows={3}
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              disabled={isSubmitting}
+              placeholder="e.g. Drone rental and aerial shooting expenses"
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+
+                if (descriptionError) {
+                  setDescriptionError("");
+                }
+              }}
+              className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
+            />
+
+            <div className="mt-1 flex items-center justify-between gap-2">
+              {descriptionError ? (
+                <p className="text-xs font-medium text-destructive">
+                  {descriptionError}
+                </p>
+              ) : (
+                <span />
+              )}
+
+              <span className="text-[11px] font-normal tabular-nums text-muted-foreground">
+                {description.trim().length}/{MAX_DESCRIPTION_LENGTH}
+              </span>
+            </div>
+          </div>
+
+          {/* Buttons */}
           <div className="flex items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
@@ -186,7 +277,10 @@ function AddCustomDepartmentDialog({
   );
 }
 
-export default function AddCustomDepartmentModal({ isOpen, ...props }) {
+export default function AddCustomDepartmentModal({
+  isOpen,
+  ...props
+}) {
   if (!isOpen) {
     return null;
   }

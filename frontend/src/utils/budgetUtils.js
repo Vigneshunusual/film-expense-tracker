@@ -288,10 +288,14 @@ export function decimalToEditableString(value) {
 }
 
 /**
- * Format exact BigInt paise into Indian Rupee notation (e.g., ₹5,00,00,000)
+ * Format exact BigInt paise into Indian Rupee notation (e.g., ₹5,00,00,000 or 1,00,00,000)
  * without floating-point precision loss.
  */
-export function formatInrFromPaise(paise, fallback = "Not Configured") {
+export function formatInrFromPaise(
+  paise,
+  fallback = "Not Configured",
+  { includeSymbol = true } = {}
+) {
   if (typeof paise !== "bigint") {
     return fallback;
   }
@@ -311,8 +315,10 @@ export function formatInrFromPaise(paise, fallback = "Not Configured") {
   }
 
   const fracSuffix = frac === 0n ? "" : `.${frac.toString().padStart(2, "0")}`;
-  return `${isNegative ? "-" : ""}₹${groupedWhole}${fracSuffix}`;
+  const symbol = includeSymbol ? "₹" : "";
+  return `${isNegative ? "-" : ""}${symbol}${groupedWhole}${fracSuffix}`;
 }
+
 
 function formatScaledUnit(absPaise, unitPaise, decimalPlaces) {
   const scaleFactor = 10n ** BigInt(decimalPlaces);

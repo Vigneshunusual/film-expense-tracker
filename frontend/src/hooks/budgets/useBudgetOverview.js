@@ -108,13 +108,13 @@ export default function useBudgetOverview(
       .finally(() => handleFinally(controller));
   }, [productionId, handleSuccess, handleError, handleFinally]);
 
-  const appendCustomDepartment = useCallback((created) => {
+    const appendCustomDepartment = useCallback((created) => {
     const newRow = {
       department_budget_id: created.id,
       department_template_id: null,
       name: created.name,
       code: created.code,
-      description: "",
+      description: created.description || "",
       is_custom: true,
       is_selected: true,
       is_active: created.is_active,

@@ -48,13 +48,20 @@ export const selectBuiltinDepartment = async (
 
 export const createCustomDepartment = async (
   productionId,
-  name
+  name,
+  description = ""
 ) => {
+  const trimmedDescription =
+    typeof description === "string" ? description.trim() : "";
+
+    const payload = {
+    name: name.trim(),
+    ...(trimmedDescription ? { description: trimmedDescription } : {}),
+  };
+
   const response = await api.post(
     `/productions/${productionId}/budgets/departments/`,
-    {
-      name: name.trim(),
-    }
+    payload
   );
 
   return response.data;

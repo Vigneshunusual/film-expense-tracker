@@ -176,8 +176,15 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     }
   };
 
-  const handleCreateCustomDepartment = async (departmentName) => {
-    const created = await createCustomDepartment(productionId, departmentName);
+    const handleCreateCustomDepartment = async (
+    departmentName,
+    description = ""
+  ) => {
+    const created = await createCustomDepartment(
+      productionId,
+      departmentName,
+      description
+    );
     if (!isMountedRef.current) {
       return;
     }
@@ -195,31 +202,40 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     });
   };
 
-  return (
-    <div className="mx-auto max-w-5xl space-y-6 pb-20">
+    return (
+    <div className="mx-auto max-w-5xl space-y-6 pb-8">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-              Production Budget
-            </h1>
-            <ProductionStatusBadge status={effectiveStatus} />
-            {overview && (
-              <span
-                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${statusMeta.badgeClass}`}
-              >
-                {statusMeta.label}
-              </span>
-            )}
+        <div className="flex min-w-0 items-start gap-3.5 sm:items-center">
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs"
+            aria-hidden="true"
+          >
+            <Clapperboard size={22} />
           </div>
 
-          <p className="mt-1 truncate text-sm text-muted-foreground">
-            {summary?.production_name || selectedProduction.name} ·{" "}
-            <span className="font-mono text-xs">
-              {summary?.production_code || selectedProduction.code}
-            </span>
-          </p>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+                Production Budget
+              </h1>
+              <ProductionStatusBadge status={effectiveStatus} />
+              {overview && (
+                <span
+                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${statusMeta.badgeClass}`}
+                >
+                  {statusMeta.label}
+                </span>
+              )}
+            </div>
+
+            <p className="mt-1 truncate text-sm text-muted-foreground">
+              {summary?.production_name || selectedProduction.name} ·{" "}
+              <span className="font-mono text-xs">
+                {summary?.production_code || selectedProduction.code}
+              </span>
+            </p>
+          </div>
         </div>
 
         <button
@@ -373,8 +389,8 @@ export default function BudgetDashboard() {
           </div>
           <h1 className="mt-4 text-lg font-semibold">No Production Selected</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Select a production from the project switcher above or create a
-            production first to manage department budgets.
+            Select or create a production in Productions first to manage
+            department budgets.
           </p>
           <Link
             to="/productions"
