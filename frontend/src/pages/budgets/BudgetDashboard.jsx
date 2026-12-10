@@ -3,21 +3,24 @@ import { Link, useOutletContext } from "react-router-dom";
 import { AlertCircle, Clapperboard, RefreshCw } from "lucide-react";
 
 import AddCustomDepartmentModal from "../../components/budgets/AddCustomDepartmentModal";
-import BudgetActionBar from "../../components/budgets/BudgetActionBar";
 import BudgetDepartmentList from "../../components/budgets/BudgetDepartmentList";
 import BudgetDepartmentToolbar from "../../components/budgets/BudgetDepartmentToolbar";
 import BudgetReadOnlyBanner from "../../components/budgets/BudgetReadOnlyBanner";
+import BudgetSaveConfirmModal from "../../components/budgets/BudgetSaveConfirmModal";
 import BudgetSummaryCards from "../../components/budgets/BudgetSummaryCards";
-import ProductionStatusBadge from "../../components/productions/Details/ProductionStatusBadge";
+import ManageDepartmentsModal from "../../components/budgets/ManageDepartmentsModal";
 import ProductionToast from "../../components/productions/shared/ProductionToast";
+
 import { useAuth } from "../../context/AuthContext";
 import useBudgetDraft from "../../hooks/budgets/useBudgetDraft";
 import useBudgetOverview from "../../hooks/budgets/useBudgetOverview";
+
 import {
   createCustomDepartment,
+  getProductionBudgetOverview,
   saveProductionBudgets,
 } from "../../services/budgetService";
-import { getAllocationStatusMeta } from "../../utils/budgetUtils";
+
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 
 function BudgetDashboardContent({ selectedProduction, userRole }) {
@@ -26,16 +29,22 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false);
+  const [isManageModalOpen, setIsManageModalOpen] = useState(false);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
   const onOverviewLoadedRef = useRef(null);
   const isMountedRef = useRef(true);
+  const isSavingRef = useRef(false);
+  const manageSyncControllerRef = useRef(null);
 
   useEffect(() => {
     isMountedRef.current = true;
+
     return () => {
       isMountedRef.current = false;
+      manageSyncControllerRef.current?.abort();
     };
   }, []);
 
@@ -58,6 +67,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
   const {
     applyOverviewState,
     registerCustomDepartmentDraft,
+    resetDepartmentDraft,
     resetDraft,
     searchQuery,
     setSearchQuery,
@@ -74,7 +84,6 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     liveUnallocatedPaise,
     isOverBudget,
     excessPaise,
-    liveAllocationStatus,
     dirtyItems,
     isDirty,
     hasInputErrors,
@@ -88,20 +97,22 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
   }, [applyOverviewState]);
 
   const summary = overview?.summary || null;
+
   const departments = Array.isArray(overview?.departments)
     ? overview.departments
     : [];
 
   const effectiveStatus =
     summary?.production_status || selectedProduction?.status || "";
+
   const isStatusReadOnly =
     Boolean(summary?.is_read_only) ||
     effectiveStatus === "COMPLETED" ||
     effectiveStatus === "ARCHIVED";
+
   const isReadOnly = !canEditByRole || isStatusReadOnly;
   const isAllocationEditable = !isReadOnly && isBudgetConfigured;
 
-  const statusMeta = getAllocationStatusMeta(liveAllocationStatus);
   const existingDepartmentNames = departments.map((dept) => dept.name);
 
   const handleRowAmountChange = useCallback(
@@ -109,14 +120,74 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       if (saveError) {
         setSaveError("");
       }
+
       handleAmountChange(rowKey, currentEffectivePaise, event);
     },
     [saveError, handleAmountChange]
   );
 
+  // Reset only the mutated department when deleted/restored and refresh overview
+  // metadata without invoking applyOverviewState(), keeping unrelated drafts intact.
+  const handleDepartmentsMutated = useCallback(
+    async ({ action, department } = {}) => {
+      if ((action === "delete" || action === "restore") && department) {
+        resetDepartmentDraft(department);
+      }
+
+      manageSyncControllerRef.current?.abort();
+      const controller = new AbortController();
+      manageSyncControllerRef.current = controller;
+
+      try {
+        const latestOverview = await getProductionBudgetOverview(productionId, {
+          signal: controller.signal,
+        });
+
+        if (!isMountedRef.current || controller.signal.aborted) {
+          return;
+        }
+
+        if (
+          latestOverview?.summary?.production_id !== undefined &&
+          Number(latestOverview.summary.production_id) !== Number(productionId)
+        ) {
+          return;
+        }
+
+        setOverview(latestOverview);
+      } catch (err) {
+        if (
+          err?.name === "CanceledError" ||
+          err?.code === "ERR_CANCELED" ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        // Keep current overview and unsaved drafts intact if background sync fails.
+      }
+    },
+    [productionId, setOverview, resetDepartmentDraft]
+  );
+
+  const handleManageNotify = useCallback((notification) => {
+    setToast({
+      id: Date.now(),
+      type: notification?.type || "info",
+      title: notification?.title || "Updated",
+      message: notification?.message || "",
+    });
+  }, []);
+
+  // Discard all unsaved changes and restore the last saved values.
   const handleCancelChanges = () => {
+    if (isSavingRef.current) {
+      return;
+    }
+
+    setIsSaveConfirmOpen(false);
     resetDraft();
     setSaveError("");
+
     setToast({
       id: Date.now(),
       type: "info",
@@ -125,8 +196,26 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     });
   };
 
-  const handleSaveChanges = async () => {
+  // Open confirmation dialog without calling the API.
+  const handleRequestSaveChanges = () => {
     if (
+      dirtyItems.length === 0 ||
+      hasInputErrors ||
+      isOverBudget ||
+      !isBudgetConfigured ||
+      isSaving ||
+      isSavingRef.current
+    ) {
+      return;
+    }
+
+    setIsSaveConfirmOpen(true);
+  };
+
+  // Confirm and submit the bulk budget update.
+  const handleConfirmSaveChanges = async () => {
+    if (
+      isSavingRef.current ||
       dirtyItems.length === 0 ||
       hasInputErrors ||
       isOverBudget ||
@@ -136,18 +225,26 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       return;
     }
 
+    // Synchronous lock prevents rapid duplicate submissions.
+    isSavingRef.current = true;
+
     try {
       setIsSaving(true);
       setSaveError("");
+
       const updatedOverview = await saveProductionBudgets(
         productionId,
         dirtyItems
       );
+
       if (!isMountedRef.current) {
         return;
       }
+
       setOverview(updatedOverview);
       applyOverviewState(updatedOverview);
+      setIsSaveConfirmOpen(false);
+
       setToast({
         id: Date.now(),
         type: "success",
@@ -158,11 +255,17 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       if (!isMountedRef.current) {
         return;
       }
+
       const message = extractApiErrorMessage(
         err,
         "Unable to save budget allocations."
       );
+
       setSaveError(message);
+
+      // Keep the confirmation dialog open.
+      // Preserve draft values so the user can retry.
+
       setToast({
         id: Date.now(),
         type: "error",
@@ -170,13 +273,15 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
         message,
       });
     } finally {
+      isSavingRef.current = false;
+
       if (isMountedRef.current) {
         setIsSaving(false);
       }
     }
   };
 
-    const handleCreateCustomDepartment = async (
+  const handleCreateCustomDepartment = async (
     departmentName,
     description = ""
   ) => {
@@ -185,6 +290,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       departmentName,
       description
     );
+
     if (!isMountedRef.current) {
       return;
     }
@@ -202,38 +308,29 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     });
   };
 
-    return (
-    <div className="mx-auto max-w-5xl space-y-6 pb-8">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3.5 sm:items-center">
+  return (
+    <div className="mx-auto w-full max-w-[1440px] space-y-6 pb-8">
+      {/* Production Header */}
+      <div className="flex items-center justify-between gap-3 border-b border-border pb-4 sm:pb-5">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           <div
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary sm:h-12 sm:w-12"
             aria-hidden="true"
           >
-            <Clapperboard size={22} />
+            <Clapperboard size={22} strokeWidth={1.8} />
           </div>
 
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-                Production Budget
-              </h1>
-              <ProductionStatusBadge status={effectiveStatus} />
-              {overview && (
-                <span
-                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${statusMeta.badgeClass}`}
-                >
-                  {statusMeta.label}
-                </span>
-              )}
-            </div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground sm:text-[11px]">
+              Production Budget
+            </p>
 
-            <p className="mt-1 truncate text-sm text-muted-foreground">
-              {summary?.production_name || selectedProduction.name} ·{" "}
-              <span className="font-mono text-xs">
-                {summary?.production_code || selectedProduction.code}
-              </span>
+            <h1 className="mt-0.5 truncate text-lg font-bold leading-tight tracking-tight text-foreground sm:text-2xl">
+              {summary?.production_name || selectedProduction.name}
+            </h1>
+
+            <p className="mt-1 font-mono text-[11px] tracking-wide text-muted-foreground">
+              {summary?.production_code || selectedProduction.code}
             </p>
           </div>
         </div>
@@ -247,10 +344,17 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
               ? "Save or cancel unsaved changes before refreshing"
               : "Refresh budget overview"
           }
-          className="inline-flex h-9 w-fit items-center gap-2 rounded-xl border border-border bg-background px-3.5 text-sm font-medium transition-colors hover:bg-accent disabled:opacity-50"
+          aria-label="Refresh budget overview"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5"
         >
-          <RefreshCw size={15} className={isLoading ? "animate-spin" : ""} />
-          Refresh
+          <RefreshCw
+            size={15}
+            className={isLoading ? "animate-spin" : ""}
+          />
+
+          <span className="hidden text-sm font-medium sm:inline">
+            Refresh
+          </span>
         </button>
       </div>
 
@@ -265,6 +369,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
               />
             ))}
           </div>
+
           <div className="h-64 animate-pulse rounded-2xl border border-border bg-card" />
         </div>
       )}
@@ -277,13 +382,18 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
               size={20}
               className="mt-0.5 shrink-0 text-destructive"
             />
+
             <div>
               <h2 className="text-sm font-semibold text-destructive">
                 {overview
                   ? "Unable to refresh budget overview"
                   : "Failed to load budget overview"}
               </h2>
-              <p className="mt-1 text-sm text-muted-foreground">{loadError}</p>
+
+              <p className="mt-1 text-sm text-muted-foreground">
+                {loadError}
+              </p>
+
               <button
                 type="button"
                 onClick={refreshOverview}
@@ -299,6 +409,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       {/* Main Dashboard */}
       {overview && (
         <>
+          {/* Existing three summary cards remain unchanged. */}
           <BudgetSummaryCards
             isBudgetConfigured={isBudgetConfigured}
             totalBudgetPaise={totalBudgetPaise}
@@ -330,8 +441,17 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
               allocatedCount={allocatedCountAll}
               unallocatedCount={unallocatedCountAll}
               isReadOnly={isReadOnly}
+              isDirty={isDirty}
+              dirtyCount={dirtyItems.length}
+              hasInputErrors={hasInputErrors}
+              isOverBudget={isOverBudget}
+              excessPaise={excessPaise}
+              isBudgetConfigured={isBudgetConfigured}
               isSaving={isSaving}
+              onOpenManageModal={() => setIsManageModalOpen(true)}
               onOpenCustomModal={() => setIsCustomModalOpen(true)}
+              onCancel={handleCancelChanges}
+              onSave={handleRequestSaveChanges}
             />
 
             <BudgetDepartmentList
@@ -346,22 +466,35 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
               onAmountBlur={handleAmountBlur}
             />
           </section>
-
-          <BudgetActionBar
-            isReadOnly={isReadOnly}
-            isDirty={isDirty}
-            dirtyCount={dirtyItems.length}
-            hasInputErrors={hasInputErrors}
-            isOverBudget={isOverBudget}
-            excessPaise={excessPaise}
-            isBudgetConfigured={isBudgetConfigured}
-            isSaving={isSaving}
-            onCancel={handleCancelChanges}
-            onSave={handleSaveChanges}
-          />
         </>
       )}
 
+      {/* Save Confirmation Modal */}
+      <BudgetSaveConfirmModal
+        isOpen={isSaveConfirmOpen}
+        productionName={summary?.production_name || selectedProduction.name}
+        modifiedCount={dirtyItems.length}
+        projectedTotalPaise={liveTotalAllocatedPaise}
+        isSaving={isSaving}
+        onConfirm={handleConfirmSaveChanges}
+        onCancel={() => {
+          if (!isSavingRef.current) {
+            setIsSaveConfirmOpen(false);
+          }
+        }}
+      />
+
+      {/* Manage Departments Modal */}
+      <ManageDepartmentsModal
+        isOpen={isManageModalOpen}
+        productionId={productionId}
+        productionName={summary?.production_name || selectedProduction.name}
+        onClose={() => setIsManageModalOpen(false)}
+        onDepartmentMutated={handleDepartmentsMutated}
+        onNotify={handleManageNotify}
+      />
+
+      {/* Custom Department Modal */}
       <AddCustomDepartmentModal
         isOpen={isCustomModalOpen}
         productionName={summary?.production_name || selectedProduction.name}
@@ -370,7 +503,10 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
         onCreate={handleCreateCustomDepartment}
       />
 
-      <ProductionToast toast={toast} onDismiss={() => setToast(null)} />
+      <ProductionToast
+        toast={toast}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 }
@@ -378,6 +514,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
 export default function BudgetDashboard() {
   const { selectedProduction } = useOutletContext() || {};
   const { organization } = useAuth();
+
   const userRole = organization?.role || "";
 
   if (!selectedProduction) {
@@ -387,11 +524,16 @@ export default function BudgetDashboard() {
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
             <Clapperboard size={22} />
           </div>
-          <h1 className="mt-4 text-lg font-semibold">No Production Selected</h1>
+
+          <h1 className="mt-4 text-lg font-semibold">
+            No Production Selected
+          </h1>
+
           <p className="mt-1.5 text-sm text-muted-foreground">
             Select or create a production in Productions first to manage
             department budgets.
           </p>
+
           <Link
             to="/productions"
             className="mt-5 inline-flex h-9 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"

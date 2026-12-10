@@ -1,17 +1,9 @@
+
 import api from "./api";
 
 // =========================================
 // GET PRODUCTION BUDGET OVERVIEW
 // =========================================
-
-
-// - api.get() → Sends a GET request.
-// - productionId → Dynamically inserts the selected production ID.
-// - await → Waits until the backend responds.
-// - { signal } → Allows the request to be cancelled if needed.(An optional parameter used to cancel an ongoing request.)
-// return response.data;  : he backend sends a response. Axios stores the response body inside response.data.
-// We return that data so the React component can use it.
-// In simple terms: Fetches the complete budget information for the selected production.
 
 export const getProductionBudgetOverview = async (
   productionId,
@@ -21,6 +13,24 @@ export const getProductionBudgetOverview = async (
     `/productions/${productionId}/budgets/`,
     { signal }
   );
+
+  return response.data;
+};
+
+// =========================================
+// LIST PRODUCTION DEPARTMENTS
+// ACTIVE & INACTIVE
+// =========================================
+
+export const listProductionDepartments = async (
+  productionId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/budgets/departments/`,
+    { signal }
+  );
+
   return response.data;
 };
 
@@ -54,7 +64,7 @@ export const createCustomDepartment = async (
   const trimmedDescription =
     typeof description === "string" ? description.trim() : "";
 
-    const payload = {
+  const payload = {
     name: name.trim(),
     ...(trimmedDescription ? { description: trimmedDescription } : {}),
   };
@@ -62,6 +72,58 @@ export const createCustomDepartment = async (
   const response = await api.post(
     `/productions/${productionId}/budgets/departments/`,
     payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE DEPARTMENT DESCRIPTION
+// =========================================
+
+export const updateDepartmentDescription = async (
+  productionId,
+  departmentId,
+  description = ""
+) => {
+  const trimmedDescription =
+    typeof description === "string" ? description.trim() : "";
+
+  const response = await api.patch(
+    `/productions/${productionId}/budgets/departments/${departmentId}/`,
+    {
+      description: trimmedDescription,
+    }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// SOFT-DELETE PRODUCTION DEPARTMENT
+// =========================================
+
+export const deleteProductionDepartment = async (
+  productionId,
+  departmentId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/budgets/departments/${departmentId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// RESTORE INACTIVE PRODUCTION DEPARTMENT
+// =========================================
+
+export const restoreProductionDepartment = async (
+  productionId,
+  departmentId
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/budgets/departments/${departmentId}/restore/`
   );
 
   return response.data;

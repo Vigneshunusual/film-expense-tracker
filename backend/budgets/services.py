@@ -22,7 +22,8 @@ from .models import DepartmentBudget, DepartmentTemplate
 
 ZERO = Decimal("0.00")
 MAX_ALLOCATED_AMOUNT = Decimal("9999999999999999.99")
-MAX_CUSTOM_DESCRIPTION_LENGTH = 1000
+MAX_DESCRIPTION_LENGTH = 1000
+MAX_CUSTOM_DESCRIPTION_LENGTH = MAX_DESCRIPTION_LENGTH
 
 NOT_CONFIGURED_MESSAGE = (
     "Production budget has not been configured. "
@@ -52,6 +53,7 @@ def _validation_error(message, code="INVALID_BUDGET_OPERATION", field=None):
 def _to_non_negative_decimal(value, field_name="allocated_amount"):
     if value is None or value == "":
         return ZERO
+
     try:
         amount = value if isinstance(value, Decimal) else Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
@@ -104,11 +106,13 @@ def _is_code_uniqueness_error(exc, constraint_name):
 
     cause = getattr(exc, "__cause__", None)
     pgcode = getattr(cause, "pgcode", None) or getattr(cause, "sqlstate", None)
+
     if pgcode != "23505":
         return False
 
     diag = getattr(cause, "diag", None)
     diag_constraint = getattr(diag, "constraint_name", None) if diag else None
+
     return diag_constraint == constraint_name
 
 
@@ -121,6 +125,7 @@ def _save_with_code_retry(save_fn, constraint_name, max_attempts=5):
         raise ValueError(f"Unsupported code retry constraint: {constraint_name}")
 
     last_exc = None
+
     for _ in range(max_attempts):
         try:
             with transaction.atomic():
@@ -130,6 +135,7 @@ def _save_with_code_retry(save_fn, constraint_name, max_attempts=5):
                 last_exc = exc
                 continue
             raise
+
     raise last_exc
 
 
@@ -138,12 +144,15 @@ def _get_production_or_404(production_id, organization, lock=False):
         pk=production_id,
         organization=organization,
     )
+
     if lock:
         queryset = queryset.select_for_update()
 
     production = queryset.first()
+
     if production is None:
         raise NotFound("Production not found.")
+
     return production
 
 
@@ -157,19 +166,48 @@ def _lock_writable_production(production_id, organization):
         organization,
         lock=True,
     )
+
     if production.status == Production.Status.ARCHIVED:
         raise _validation_error(
             "Archived productions are read-only. Restore the production before "
             "modifying its budget.",
             code="ARCHIVED_READ_ONLY",
         )
+
     if production.status == Production.Status.COMPLETED:
         raise _validation_error(
             "Completed productions are read-only and their budgets cannot be "
             "modified.",
             code="COMPLETED_READ_ONLY",
         )
+
     return production
+
+
+def _get_production_department_or_404(production, department_id):
+    dept = (
+        DepartmentBudget.objects.select_for_update(of=("self",))
+        .select_related("department_template")
+        .filter(pk=department_id, production=production)
+        .first()
+    )
+    if dept is None:
+        raise NotFound("Department not found in this production.")
+    return dept
+
+
+def resolve_department_description(dept):
+    """
+    Prefer the production-specific DepartmentBudget.description override when
+    non-empty; otherwise fall back to the read-only DepartmentTemplate
+    description for built-in departments.
+    """
+    local_description = (dept.description or "").strip()
+    if local_description:
+        return local_description
+    if dept.department_template_id is not None and dept.department_template:
+        return (dept.department_template.description or "").strip()
+    return ""
 
 
 def get_production_allocated_total(production_id):
@@ -183,6 +221,7 @@ def get_production_allocated_total(production_id):
     ).aggregate(
         total=Sum("allocated_amount", default=ZERO)
     )["total"]
+
     return total if total is not None else ZERO
 
 
@@ -225,6 +264,7 @@ def _ensure_within_production_budget(production, projected_total):
         and projected_total > production.total_budget
     ):
         excess = projected_total - production.total_budget
+
         raise _validation_error(
             f"Department allocations exceed the total production budget by "
             f"{excess}. Adjust allocations before saving.",
@@ -236,12 +276,16 @@ def _ensure_within_production_budget(production, projected_total):
 def _compute_allocation_status(production, total_allocated):
     if production.total_budget is None:
         return "NOT_CONFIGURED"
+
     if total_allocated == ZERO:
         return "NOT_ALLOCATED"
+
     if total_allocated < production.total_budget:
         return "UNDER_ALLOCATED"
+
     if total_allocated == production.total_budget:
         return "FULLY_ALLOCATED"
+
     return "OVER_ALLOCATED"
 
 
@@ -265,6 +309,7 @@ def _build_budget_summary(
         if production.total_budget is not None
         else None
     )
+
     return {
         "production_id": production.id,
         "production_name": production.name,
@@ -287,15 +332,18 @@ def _next_department_sort_order(production):
     current_max = DepartmentBudget.objects.filter(production=production).aggregate(
         max_order=Max("sort_order")
     )["max_order"]
+
     template_max = DepartmentTemplate.objects.filter(is_active=True).aggregate(
         max_order=Max("sort_order")
     )["max_order"]
+
     baseline = max(current_max or 0, template_max or 0)
+
     return baseline + 10
 
 
 # ============================================================
-# READ / OVERVIEW QUERY
+# READ / OVERVIEW QUERIES
 # ============================================================
 
 def get_production_budget_overview(
@@ -310,18 +358,25 @@ def get_production_budget_overview(
     - Financial summary (Total Budget, Total Allocated, Unallocated, department_count, status)
     - Combined department list (active DepartmentBudget records + untouched active templates at 0.00)
     """
-    production = _get_production_or_404(production_id, organization, lock=False)
+    production = _get_production_or_404(
+        production_id,
+        organization,
+        lock=False,
+    )
 
     all_dept_rows = list(
         DepartmentBudget.objects.filter(production=production)
         .select_related("department_template")
         .order_by("sort_order", "name")
     )
+
     active_dept_rows = [row for row in all_dept_rows if row.is_active]
 
+    # Only active department records count as selected.
+    # Inactive records must not hide their templates from the available list.
     touched_template_ids = {
         row.department_template_id
-        for row in all_dept_rows
+        for row in active_dept_rows
         if row.department_template_id is not None
     }
 
@@ -329,6 +384,7 @@ def get_production_budget_overview(
         (row.allocated_amount for row in active_dept_rows),
         ZERO,
     )
+
     summary = _build_budget_summary(
         production,
         total_allocated=total_allocated,
@@ -336,6 +392,7 @@ def get_production_budget_overview(
     )
 
     entries = []
+
     for row in active_dept_rows:
         entries.append(
             {
@@ -343,11 +400,7 @@ def get_production_budget_overview(
                 "department_template_id": row.department_template_id,
                 "name": row.name,
                 "code": row.code,
-                "description": (
-                    row.department_template.description
-                    if row.department_template_id is not None
-                    else (row.description or "")
-                ),
+                "description": resolve_department_description(row),
                 "is_custom": row.department_template_id is None,
                 "is_selected": True,
                 "is_active": row.is_active,
@@ -381,6 +434,7 @@ def get_production_budget_overview(
     entries.sort(key=lambda item: (item["sort_order"], item["name"].lower()))
 
     normalized_search = (search or "").strip().lower()
+
     if normalized_search:
         entries = [
             item
@@ -390,15 +444,40 @@ def get_production_budget_overview(
         ]
 
     normalized_filter = (allocation_filter or "all").strip().lower()
+
     if normalized_filter == "allocated":
-        entries = [item for item in entries if item["allocated_amount"] > ZERO]
+        entries = [
+            item for item in entries
+            if item["allocated_amount"] > ZERO
+        ]
     elif normalized_filter in ("not_allocated", "unallocated"):
-        entries = [item for item in entries if item["allocated_amount"] == ZERO]
+        entries = [
+            item for item in entries
+            if item["allocated_amount"] == ZERO
+        ]
 
     return {
         "summary": summary,
         "departments": entries,
     }
+
+
+def list_production_department_budgets(production_id, organization):
+    """
+    Return all DepartmentBudget records (both active and inactive) belonging
+    to one production, ordered active-first for Manage Departments.
+    """
+    production = _get_production_or_404(
+        production_id,
+        organization,
+        lock=False,
+    )
+
+    return list(
+        DepartmentBudget.objects.filter(production=production)
+        .select_related("department_template")
+        .order_by("-is_active", "sort_order", "name")
+    )
 
 
 # ============================================================
@@ -447,6 +526,7 @@ def _reactivate_department_instance(
         if new_amount is not None
         else dept.allocated_amount
     )
+
     if target_amount > ZERO:
         projected_total = (
             get_production_allocated_total(production.pk) + target_amount
@@ -456,6 +536,7 @@ def _reactivate_department_instance(
     dept.allocated_amount = target_amount
     dept.is_active = True
     dept.save(update_fields=["allocated_amount", "is_active", "updated_at"])
+
     return DepartmentBudget.objects.select_related("department_template").get(
         pk=dept.pk
     )
@@ -484,8 +565,10 @@ def add_or_create_department_budget(
         loaded = DepartmentBudget.objects.select_related(
             "department_template"
         ).get(pk=dept_obj.pk)
+
         if return_created:
             return loaded, created
+
         return loaded
 
     cleaned_description = (description or "").strip()
@@ -502,6 +585,7 @@ def add_or_create_department_budget(
             pk=department_template_id,
             is_active=True,
         ).first()
+
         if template is None:
             raise _validation_error(
                 "Selected department template was not found or is inactive.",
@@ -518,20 +602,23 @@ def add_or_create_department_budget(
             if existing.is_active:
                 if reuse_existing_active:
                     return _finish(existing, False)
+
                 raise _validation_error(
                     f'"{template.name}" is already added to this production.',
                     code="DUPLICATE_DEPARTMENT",
                     field="department_template_id",
                 )
 
+            # Preserve the previous allocation when reactivating via POST.
             restored = _reactivate_department_instance(
                 production,
                 existing,
-                new_amount=ZERO,
             )
+
             return (restored, False) if return_created else restored
 
         target_name = template.name.strip()
+
         if DepartmentBudget.objects.filter(
             production=production,
             is_active=True,
@@ -565,10 +652,12 @@ def add_or_create_department_budget(
             _create_builtin,
             constraint_name="unique_dept_budget_code_ci",
         )
+
         return _finish(dept, True)
 
     # Custom department path (department_template is NULL).
     cleaned_name = (name or "").strip()
+
     if not cleaned_name:
         raise _validation_error(
             "Department name is required.",
@@ -576,13 +665,26 @@ def add_or_create_department_budget(
             field="name",
         )
 
-    if len(cleaned_description) > MAX_CUSTOM_DESCRIPTION_LENGTH:
+    if len(cleaned_description) > MAX_DESCRIPTION_LENGTH:
         raise _validation_error(
-            f"Department description cannot exceed {MAX_CUSTOM_DESCRIPTION_LENGTH} characters.",
+            f"Department description cannot exceed {MAX_DESCRIPTION_LENGTH} characters.",
             code="DESCRIPTION_TOO_LARGE",
             field="description",
         )
 
+    # Prevent custom departments from duplicating active built-in templates.
+    if DepartmentTemplate.objects.filter(
+        is_active=True,
+        name__iexact=cleaned_name,
+    ).exists():
+        raise _validation_error(
+            f'"{cleaned_name}" matches a built-in department template. Select '
+            f"it from the predefined departments instead.",
+            code="DUPLICATE_DEPARTMENT_NAME",
+            field="name",
+        )
+
+    # Preserve the existing production-level duplicate protection.
     if DepartmentBudget.objects.filter(
         production=production,
         is_active=True,
@@ -619,7 +721,111 @@ def add_or_create_department_budget(
         _create_custom,
         constraint_name="unique_dept_budget_code_ci",
     )
+
     return _finish(dept, True)
+
+
+@transaction.atomic
+def update_department_budget_description(
+    production_id,
+    department_id,
+    organization,
+    *,
+    description="",
+):
+    """
+    Update only this production's DepartmentBudget.description (for either a
+    built-in production override or a custom department), never altering the
+    global DepartmentTemplate or other productions.
+    """
+    production = _lock_writable_production(production_id, organization)
+    dept = _get_production_department_or_404(production, department_id)
+
+    cleaned_description = (description or "").strip()
+    if len(cleaned_description) > MAX_DESCRIPTION_LENGTH:
+        raise _validation_error(
+            f"Department description cannot exceed {MAX_DESCRIPTION_LENGTH} characters.",
+            code="DESCRIPTION_TOO_LARGE",
+            field="description",
+        )
+
+    dept.description = cleaned_description
+    dept.save(update_fields=["description", "updated_at"])
+
+    return DepartmentBudget.objects.select_related("department_template").get(
+        pk=dept.pk
+    )
+
+
+@transaction.atomic
+def soft_delete_department_budget(
+    production_id,
+    department_id,
+    organization,
+):
+    """
+    Deactivate one production-specific DepartmentBudget record (is_active=False)
+    only when its saved allocated_amount is strictly 0.00. Never deletes
+    physically and never modifies global templates or other productions.
+    """
+    production = _lock_writable_production(production_id, organization)
+    dept = _get_production_department_or_404(production, department_id)
+
+    if not dept.is_active:
+        raise _validation_error(
+            f'"{dept.name}" is already deleted from this production.',
+            code="DEPARTMENT_ALREADY_INACTIVE",
+        )
+
+    if dept.allocated_amount != ZERO:
+        raise _validation_error(
+            f'Cannot delete "{dept.name}" while it has a saved allocation of '
+            f"₹{dept.allocated_amount}. Set its allocation to ₹0 and save changes first.",
+            code="NON_ZERO_ALLOCATION",
+            field="allocated_amount",
+        )
+
+    dept.is_active = False
+    dept.save(update_fields=["is_active", "updated_at"])
+
+    return DepartmentBudget.objects.select_related("department_template").get(
+        pk=dept.pk
+    )
+
+
+@transaction.atomic
+def restore_department_budget(
+    production_id,
+    department_id,
+    organization,
+):
+    """
+    Reactivate an inactive production-specific DepartmentBudget record, reusing
+    the existing row and verifying its saved allocation is zero so restoration
+    never alters or revives allocations.
+    """
+    production = _lock_writable_production(production_id, organization)
+    dept = _get_production_department_or_404(production, department_id)
+
+    if dept.is_active:
+        raise _validation_error(
+            f'"{dept.name}" is already active in this production.',
+            code="DEPARTMENT_ALREADY_ACTIVE",
+        )
+
+    if dept.allocated_amount != ZERO:
+        raise _validation_error(
+            "This department cannot be restored because its saved allocation "
+            "is not zero.",
+            code="RESTORE_REQUIRES_ZERO_ALLOCATION",
+            field="allocated_amount",
+        )
+
+    return _reactivate_department_instance(
+        production,
+        dept,
+        new_amount=None,
+    )
 
 
 @transaction.atomic
@@ -650,13 +856,23 @@ def bulk_update_production_budgets(
             "department_template"
         )
     )
-    active_by_id = {dept.id: dept for dept in all_depts if dept.is_active}
+
+    active_by_id = {
+        dept.id: dept
+        for dept in all_depts
+        if dept.is_active
+    }
+
     by_template_id = {
         dept.department_template_id: dept
         for dept in all_depts
         if dept.department_template_id is not None
     }
-    active_name_set = {dept.name.strip().lower() for dept in active_by_id.values()}
+
+    active_name_set = {
+        dept.name.strip().lower()
+        for dept in active_by_id.values()
+    }
 
     updates_by_id = {}
     reactivations = {}
@@ -691,17 +907,20 @@ def bulk_update_production_budgets(
 
         if dept_id is not None:
             dept = active_by_id.get(dept_id)
+
             if dept is None:
                 raise _validation_error(
                     f"Department #{dept_id} does not belong to this production "
                     f"or is inactive.",
                     code="DEPARTMENT_NOT_FOUND",
                 )
+
             if dept_id in seen_department_ids:
                 raise _validation_error(
                     f'Department "{dept.name}" appears multiple times in save payload.',
                     code="DUPLICATE_DEPARTMENT",
                 )
+
             seen_department_ids.add(dept_id)
 
             if dept.department_template_id is not None:
@@ -710,6 +929,7 @@ def bulk_update_production_budgets(
                         f'Department "{dept.name}" appears multiple times in save payload.',
                         code="DUPLICATE_DEPARTMENT",
                     )
+
                 seen_template_ids.add(dept.department_template_id)
 
             updates_by_id[dept_id] = parsed_amount
@@ -721,12 +941,14 @@ def bulk_update_production_budgets(
                 f"Duplicate department_template_id {tmpl_id} in save payload.",
                 code="DUPLICATE_DEPARTMENT",
             )
+
         seen_template_ids.add(tmpl_id)
 
         template = DepartmentTemplate.objects.filter(
             pk=tmpl_id,
             is_active=True,
         ).first()
+
         if template is None:
             raise _validation_error(
                 f"Department template #{tmpl_id} was not found or is inactive.",
@@ -735,6 +957,7 @@ def bulk_update_production_budgets(
             )
 
         matched = by_template_id.get(tmpl_id)
+
         if matched is not None:
             if matched.id in seen_department_ids:
                 raise _validation_error(
@@ -742,6 +965,7 @@ def bulk_update_production_budgets(
                     f"in save payload.",
                     code="DUPLICATE_DEPARTMENT",
                 )
+
             seen_department_ids.add(matched.id)
 
             if matched.is_active:
@@ -753,7 +977,9 @@ def bulk_update_production_budgets(
                         f"department with that name already exists.",
                         code="DUPLICATE_DEPARTMENT_NAME",
                     )
+
                 reactivations[matched.id] = (matched, parsed_amount)
+
         else:
             if template.name.strip().lower() in active_name_set:
                 raise _validation_error(
@@ -761,13 +987,18 @@ def bulk_update_production_budgets(
                     f"exists in this production.",
                     code="DUPLICATE_DEPARTMENT_NAME",
                 )
+
             new_builtin_entries.append((template, parsed_amount))
 
     # Calculate complete post-save total across all active departments in this
     # production before writing anything to PostgreSQL.
     projected_total = ZERO
+
     for dept_id, dept in active_by_id.items():
-        projected_total += updates_by_id.get(dept_id, dept.allocated_amount)
+        projected_total += updates_by_id.get(
+            dept_id,
+            dept.allocated_amount,
+        )
 
     for _, new_amount in reactivations.values():
         projected_total += new_amount
@@ -780,6 +1011,7 @@ def bulk_update_production_budgets(
     # All validations passed — apply writes inside the atomic transaction.
     for dept_id, new_amount in updates_by_id.items():
         dept = active_by_id[dept_id]
+
         if dept.allocated_amount != new_amount:
             dept.allocated_amount = new_amount
             dept.save(update_fields=["allocated_amount", "updated_at"])

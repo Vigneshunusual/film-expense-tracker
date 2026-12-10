@@ -1,7 +1,12 @@
 from rest_framework import serializers
 
 from .models import DepartmentBudget, DepartmentTemplate
-from .services import MAX_ALLOCATED_AMOUNT, ZERO
+from .services import (
+    MAX_ALLOCATED_AMOUNT,
+    MAX_DESCRIPTION_LENGTH,
+    ZERO,
+    resolve_department_description,
+)
 
 
 class DepartmentTemplateSerializer(serializers.ModelSerializer):
@@ -60,7 +65,10 @@ class ProductionBudgetOverviewSerializer(serializers.Serializer):
 
 class DepartmentBudgetSerializer(serializers.ModelSerializer):
     production_id = serializers.IntegerField(read_only=True)
-    department_template_id = serializers.IntegerField(read_only=True, allow_null=True)
+    department_template_id = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+    )
     description = serializers.SerializerMethodField()
     is_custom = serializers.SerializerMethodField()
     allocated_amount = serializers.DecimalField(
@@ -88,9 +96,7 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_description(self, obj):
-        if obj.department_template_id is not None and obj.department_template:
-            return obj.department_template.description or ""
-        return obj.description or ""
+        return resolve_department_description(obj)
 
     def get_is_custom(self, obj):
         return obj.department_template_id is None
@@ -112,7 +118,7 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
         allow_blank=True,
         allow_null=True,
         default="",
-        max_length=1000,
+        max_length=MAX_DESCRIPTION_LENGTH,
     )
     sort_order = serializers.IntegerField(
         required=False,
@@ -145,6 +151,18 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
         attrs["name"] = cleaned_name
         attrs["description"] = cleaned_description
         return attrs
+
+
+class DepartmentBudgetDescriptionUpdateSerializer(serializers.Serializer):
+    description = serializers.CharField(
+        required=True,
+        allow_blank=True,
+        allow_null=True,
+        max_length=MAX_DESCRIPTION_LENGTH,
+    )
+
+    def validate_description(self, value):
+        return (value or "").strip()
 
 
 class BulkDepartmentAllocationItemSerializer(serializers.Serializer):
@@ -183,7 +201,10 @@ class BulkDepartmentAllocationItemSerializer(serializers.Serializer):
 
 
 class BulkDepartmentAllocationUpdateSerializer(serializers.Serializer):
-    departments = BulkDepartmentAllocationItemSerializer(many=True, allow_empty=False)
+    departments = BulkDepartmentAllocationItemSerializer(
+        many=True,
+        allow_empty=False,
+    )
 
     def validate_departments(self, items):
         seen_ids = set()

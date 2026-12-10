@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import {
   formatAbbreviatedInrFromPaise,
   formatInrFromPaise,
@@ -19,6 +21,86 @@ export default function DepartmentAllocationRow({
   onAmountChange,
   onAmountBlur,
 }) {
+  const isPointerFocusingRef = useRef(false);
+  const rafIdRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+    };
+  }, []);
+
+  const handleMouseDown = (event) => {
+    isPointerFocusingRef.current = document.activeElement !== event.currentTarget;
+  };
+
+  const handleMouseUp = (event) => {
+    if (!isPointerFocusingRef.current) {
+      return;
+    }
+    isPointerFocusingRef.current = false;
+
+    const input = event.currentTarget;
+    if (
+      typeof input.setSelectionRange === "function" &&
+      input.selectionStart === input.selectionEnd
+    ) {
+      const len = input.value.length;
+      try {
+        input.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection errors on unsupported input states.
+      }
+    }
+  };
+
+  const handleFocus = (event) => {
+    const input = event.currentTarget;
+
+    // Preserve exact caret position restored by useBudgetDraft across section moves.
+    if (input.dataset.restoringFocus === "1") {
+      isPointerFocusingRef.current = false;
+      return;
+    }
+
+    // Pointer clicks finalize caret placement inside handleMouseUp.
+    if (isPointerFocusingRef.current) {
+      return;
+    }
+
+    const valueAtFocus = input.value;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+    }
+
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      if (
+        document.activeElement === input &&
+        input.value === valueAtFocus &&
+        typeof input.setSelectionRange === "function"
+      ) {
+        const len = input.value.length;
+        try {
+          input.setSelectionRange(len, len);
+        } catch {
+          // Ignore selection errors on unsupported input states.
+        }
+      }
+    });
+  };
+
+  const handleBlur = () => {
+    isPointerFocusingRef.current = false;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    onAmountBlur();
+  };
+
   const trimmedDescription = (item.description || "").trim();
   const hasAbbreviation = effectivePaise >= 100000n;
   const abbreviatedAmount = hasAbbreviation
@@ -37,11 +119,13 @@ export default function DepartmentAllocationRow({
 
   return (
     <div className={borderClasses}>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
         {/* Left: Department identity & description */}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">{item.name}</h3>
+            <h3 className="text-sm font-semibold text-foreground">
+              {item.name}
+            </h3>
 
             {item.is_custom && (
               <span className="inline-flex items-center rounded-full border border-purple-500/25 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-purple-700 dark:text-purple-300">
@@ -56,8 +140,8 @@ export default function DepartmentAllocationRow({
             )}
           </div>
 
-          <p className="mt-1 text-xs font-normal text-muted-foreground">
-            <span className="font-mono uppercase tracking-wide">
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            <span className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground/85">
               {item.code}
             </span>
             {trimmedDescription ? ` · ${trimmedDescription}` : ""}
@@ -65,10 +149,10 @@ export default function DepartmentAllocationRow({
         </div>
 
         {/* Right: Amount input (or read-only amount) + right-aligned abbreviation below */}
-        <div className="flex w-full shrink-0 flex-col items-end sm:w-52">
+        <div className="flex w-full shrink-0 flex-col items-end sm:w-52 md:w-56">
           {isEditable ? (
             <div
-              className={`flex w-full items-center rounded-lg border bg-background px-3 py-2 text-sm transition-colors ${
+              className={`flex h-10 w-full items-center rounded-lg border bg-background px-3 text-sm transition-colors ${
                 error
                   ? "border-destructive ring-2 ring-destructive/15"
                   : isDirty
@@ -87,8 +171,11 @@ export default function DepartmentAllocationRow({
                 type="text"
                 inputMode="decimal"
                 value={draftValue}
+                onMouseDown={handleMouseDown}
+                onMouseUp={handleMouseUp}
+                onFocus={handleFocus}
                 onChange={onAmountChange}
-                onBlur={onAmountBlur}
+                onBlur={handleBlur}
                 disabled={isSaving}
                 placeholder="0"
                 aria-label={`Allocation amount for ${item.name}`}
@@ -97,7 +184,7 @@ export default function DepartmentAllocationRow({
               />
             </div>
           ) : (
-            <div className="py-1 text-right text-sm font-medium tabular-nums text-foreground">
+            <div className="w-full py-1 text-right text-sm font-medium tabular-nums text-foreground">
               {formatInrFromPaise(effectivePaise)}
             </div>
           )}

@@ -10,6 +10,7 @@ from .permissions import CanManageProductionBudget
 from .serializers import (
     BulkDepartmentAllocationUpdateSerializer,
     DepartmentBudgetCreateSerializer,
+    DepartmentBudgetDescriptionUpdateSerializer,
     DepartmentBudgetSerializer,
     ProductionBudgetOverviewSerializer,
 )
@@ -17,6 +18,10 @@ from .services import (
     add_or_create_department_budget,
     bulk_update_production_budgets,
     get_production_budget_overview,
+    list_production_department_budgets,
+    restore_department_budget,
+    soft_delete_department_budget,
+    update_department_budget_description,
 )
 
 
@@ -69,10 +74,20 @@ class ProductionBudgetOverviewView(APIView):
 
 class DepartmentBudgetListCreateView(APIView):
     """
+    GET: List all production department records (active and inactive) for Manage Departments.
     POST: Select a built-in department template or create a custom department.
     """
 
     permission_classes = [IsAuthenticated, CanManageProductionBudget]
+
+    def get(self, request, production_id):
+        organization = _get_request_organization(request)
+        departments = list_production_department_budgets(
+            production_id,
+            organization,
+        )
+        output_serializer = DepartmentBudgetSerializer(departments, many=True)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
 
     def post(self, request, production_id):
         organization = _get_request_organization(request)
@@ -95,3 +110,56 @@ class DepartmentBudgetListCreateView(APIView):
             output_serializer.data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
+
+
+class DepartmentBudgetManageView(APIView):
+    """
+    PATCH: Update the production-specific description for one department.
+    DELETE: Soft-delete (deactivate) one department when saved allocation is zero.
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionBudget]
+
+    def patch(self, request, production_id, department_id):
+        organization = _get_request_organization(request)
+        serializer = DepartmentBudgetDescriptionUpdateSerializer(
+            data=request.data
+        )
+        serializer.is_valid(raise_exception=True)
+
+        department_budget = update_department_budget_description(
+            production_id,
+            department_id,
+            organization,
+            description=serializer.validated_data["description"],
+        )
+        output_serializer = DepartmentBudgetSerializer(department_budget)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, production_id, department_id):
+        organization = _get_request_organization(request)
+        department_budget = soft_delete_department_budget(
+            production_id,
+            department_id,
+            organization,
+        )
+        output_serializer = DepartmentBudgetSerializer(department_budget)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+
+class DepartmentBudgetRestoreView(APIView):
+    """
+    POST: Restore (reactivate) an inactive production department record.
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionBudget]
+
+    def post(self, request, production_id, department_id):
+        organization = _get_request_organization(request)
+        department_budget = restore_department_budget(
+            production_id,
+            department_id,
+            organization,
+        )
+        output_serializer = DepartmentBudgetSerializer(department_budget)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)

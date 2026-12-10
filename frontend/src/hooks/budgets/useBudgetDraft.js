@@ -15,13 +15,20 @@ import {
 } from "../../utils/budgetUtils";
 
 export function getDepartmentRowKey(row) {
+  if (!row) {
+    return null;
+  }
   if (
     row.department_template_id !== null &&
     row.department_template_id !== undefined
   ) {
     return `tmpl-${row.department_template_id}`;
   }
-  return `custom-${row.department_budget_id}`;
+  const customId = row.department_budget_id ?? row.id;
+  if (customId === null || customId === undefined) {
+    return null;
+  }
+  return `custom-${customId}`;
 }
 
 export default function useBudgetDraft(overview) {
@@ -70,17 +77,52 @@ export default function useBudgetDraft(overview) {
     setRowErrors({});
   }, []);
 
-  const registerCustomDepartmentDraft = useCallback((newRow) => {
-    const newKey = getDepartmentRowKey(newRow);
+    const resetDepartmentDraft = useCallback((departmentOrRow) => {
+    const rowKey = getDepartmentRowKey(departmentOrRow);
+    if (!rowKey) {
+      return;
+    }
+
     setDraftMap((prev) => ({
       ...prev,
-      [newKey]: "0",
+      [rowKey]: "0",
     }));
     setInitialPaiseMap((prev) => ({
       ...prev,
-      [newKey]: 0n,
+      [rowKey]: 0n,
     }));
+    setShorthandNoteMap((prev) => {
+      if (!(rowKey in prev)) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy[rowKey];
+      return copy;
+    });
+    setAllocSeqMap((prev) => {
+      if (!(rowKey in prev)) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy[rowKey];
+      return copy;
+    });
+    setRowErrors((prev) => {
+      if (!(rowKey in prev)) {
+        return prev;
+      }
+      const copy = { ...prev };
+      delete copy[rowKey];
+      return copy;
+    });
   }, []);
+
+  const registerCustomDepartmentDraft = useCallback(
+    (newRow) => {
+      resetDepartmentDraft(newRow);
+    },
+    [resetDepartmentDraft]
+  );
 
   const {
     enrichedRows,
@@ -271,20 +313,25 @@ export default function useBudgetDraft(overview) {
       return;
     }
 
-    if (document.activeElement !== targetInput) {
-      targetInput.focus();
-    }
-
-    if (
-      typeof pending.start === "number" &&
-      typeof pending.end === "number" &&
-      typeof targetInput.setSelectionRange === "function"
-    ) {
-      try {
-        targetInput.setSelectionRange(pending.start, pending.end);
-      } catch {
-        // Ignore selection errors on unsupported input states.
+        try {
+      if (document.activeElement !== targetInput) {
+        targetInput.dataset.restoringFocus = "1";
+        targetInput.focus();
       }
+
+      if (
+        typeof pending.start === "number" &&
+        typeof pending.end === "number" &&
+        typeof targetInput.setSelectionRange === "function"
+      ) {
+        try {
+          targetInput.setSelectionRange(pending.start, pending.end);
+        } catch {
+          // Ignore selection errors on unsupported input states.
+        }
+      }
+    } finally {
+      delete targetInput.dataset.restoringFocus;
     }
   }, [allocatedRows, unallocatedRows]);
 
@@ -451,6 +498,7 @@ export default function useBudgetDraft(overview) {
   return {
     applyOverviewState,
     registerCustomDepartmentDraft,
+    resetDepartmentDraft,
     resetDraft,
     searchQuery,
     setSearchQuery,

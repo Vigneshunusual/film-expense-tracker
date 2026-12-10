@@ -35,8 +35,8 @@ export default function BudgetDepartmentList({
           key="__section_allocated__"
           className="flex items-center justify-between rounded-t-xl border border-border bg-muted/40 px-4 py-2.5 sm:px-5"
         >
-          <span className="text-xs font-semibold tracking-tight text-foreground">
-            Allocated departments
+           <span className="text-xs font-semibold tracking-tight text-foreground">
+            Departments with allocations
           </span>
           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-500/15 px-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
             {allocatedRows.length}
@@ -75,7 +75,7 @@ export default function BudgetDepartmentList({
           className="flex items-center justify-between rounded-t-xl border border-border bg-muted/40 px-4 py-2.5 sm:px-5"
         >
           <span className="text-xs font-semibold tracking-tight text-foreground">
-            Other departments
+            Departments without allocations
           </span>
           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-2 text-xs font-medium text-muted-foreground">
             {unallocatedRows.length}

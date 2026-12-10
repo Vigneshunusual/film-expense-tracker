@@ -1,3 +1,4 @@
+
 export const MAX_ALLOCATED_PAISE = 999999999999999999n; // 9,999,999,999,999,999.99
 
 const VALID_PLAIN_INPUT_PATTERN = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
@@ -99,6 +100,7 @@ export function parseAllocationInput(rawValue) {
   }
 
   const trimmed = String(rawValue).trim();
+
   if (!trimmed) {
     return {
       paise: 0n,
@@ -147,16 +149,22 @@ export function parseAllocationInput(rawValue) {
 
   // Shorthand entry (K, L, LK, Lakh, Cr).
   const match = SHORTHAND_INPUT_PATTERN.exec(trimmed);
+
   if (match) {
     const num = match[1];
     const unit = match[2];
     const normalizedUnit = unit.toLowerCase();
-    const multiplier = Object.hasOwn(SHORTHAND_UNIT_MULTIPLIERS,normalizedUnit)
-  ? SHORTHAND_UNIT_MULTIPLIERS[normalizedUnit]
-  : null;
+
+    const multiplier = Object.hasOwn(
+      SHORTHAND_UNIT_MULTIPLIERS,
+      normalizedUnit
+    )
+      ? SHORTHAND_UNIT_MULTIPLIERS[normalizedUnit]
+      : null;
 
     if (multiplier) {
       const scaled = parseUnsignedDecimalToScaledPaise(num, multiplier);
+
       if (!scaled || scaled.precisionError) {
         return {
           paise: null,
@@ -215,9 +223,11 @@ export function validateDraftAllocationInput(
   { allowIncompleteShorthand = false } = {}
 ) {
   const result = parseAllocationInput(rawValue);
+
   if (allowIncompleteShorthand && result.isIncompleteShorthand) {
     return null;
   }
+
   return result.error;
 }
 
@@ -232,17 +242,20 @@ export function parseAmountToPaise(value) {
   }
 
   const trimmed = String(value).trim();
+
   if (!trimmed) {
     return 0n;
   }
 
   const isNegative = trimmed.startsWith("-");
   const unsigned = isNegative ? trimmed.slice(1).trim() : trimmed;
+
   if (!unsigned) {
     return null;
   }
 
   const parsed = parseAllocationInput(unsigned);
+
   if (parsed.error || parsed.paise === null) {
     return null;
   }
@@ -262,6 +275,7 @@ export function paiseToDecimalString(paise) {
   const abs = isNegative ? -paise : paise;
   const whole = abs / 100n;
   const frac = (abs % 100n).toString().padStart(2, "0");
+
   return `${isNegative ? "-" : ""}${whole.toString()}.${frac}`;
 }
 
@@ -271,6 +285,7 @@ export function paiseToDecimalString(paise) {
  */
 export function decimalToEditableString(value) {
   const paise = parseAmountToPaise(value);
+
   if (paise === null || paise === 0n) {
     return "0";
   }
@@ -284,12 +299,13 @@ export function decimalToEditableString(value) {
   if (frac === 0n) {
     return `${sign}${whole.toString()}`;
   }
+
   return `${sign}${whole.toString()}.${frac.toString().padStart(2, "0")}`;
 }
 
 /**
- * Format exact BigInt paise into Indian Rupee notation (e.g., ₹5,00,00,000 or 1,00,00,000)
- * without floating-point precision loss.
+ * Format exact BigInt paise into Indian Rupee notation
+ * (e.g., ₹5,00,00,000) without floating-point precision loss.
  */
 export function formatInrFromPaise(
   paise,
@@ -306,24 +322,44 @@ export function formatInrFromPaise(
   const frac = abs % 100n;
 
   let groupedWhole = wholeStr;
+
   if (wholeStr.length > 3) {
     const lastThree = wholeStr.slice(-3);
     const remaining = wholeStr
       .slice(0, -3)
       .replace(/\B(?=(\d{2})+(?!\d))/g, ",");
+
     groupedWhole = `${remaining},${lastThree}`;
   }
 
-  const fracSuffix = frac === 0n ? "" : `.${frac.toString().padStart(2, "0")}`;
+  const fracSuffix =
+    frac === 0n ? "" : `.${frac.toString().padStart(2, "0")}`;
+
   const symbol = includeSymbol ? "₹" : "";
+
   return `${isNegative ? "-" : ""}${symbol}${groupedWhole}${fracSuffix}`;
 }
 
-
-function formatScaledUnit(absPaise, unitPaise, decimalPlaces) {
+/**
+ * Round an exact BigInt paise value to a scaled Indian currency unit.
+ * Uses half-up rounding without floating-point arithmetic.
+ */
+function roundScaledUnit(absPaise, unitPaise, decimalPlaces) {
   const scaleFactor = 10n ** BigInt(decimalPlaces);
-  const scaled = (absPaise * scaleFactor) / unitPaise;
+
+  return (
+    (absPaise * scaleFactor + unitPaise / 2n) / unitPaise
+  );
+}
+
+/**
+ * Format a previously scaled BigInt value with the requested decimal places.
+ */
+function formatScaledValue(scaled, decimalPlaces) {
+  const scaleFactor = 10n ** BigInt(decimalPlaces);
+
   const integerPart = (scaled / scaleFactor).toString();
+
   const fracRaw = (scaled % scaleFactor)
     .toString()
     .padStart(decimalPlaces, "0")
@@ -333,8 +369,8 @@ function formatScaledUnit(absPaise, unitPaise, decimalPlaces) {
 }
 
 /**
- * Format exact BigInt paise into abbreviated Indian units (K, L, Cr) using
- * pure BigInt arithmetic.
+ * Format exact BigInt paise into abbreviated Indian units (K, L, Cr)
+ * using pure BigInt half-up rounding and boundary promotion.
  */
 export function formatAbbreviatedInrFromPaise(
   paise,
@@ -353,12 +389,38 @@ export function formatAbbreviatedInrFromPaise(
   }
 
   if (abs < LAKH_PAISE) {
-    return `${sign}₹${formatScaledUnit(abs, THOUSAND_PAISE, 2)}K`;
+    const scaledThousands = roundScaledUnit(
+      abs,
+      THOUSAND_PAISE,
+      2
+    );
+
+    if (scaledThousands >= 10000n) {
+      return `${sign}₹1 L`;
+    }
+
+    return `${sign}₹${formatScaledValue(scaledThousands, 2)}K`;
   }
 
   if (abs < CRORE_PAISE) {
-    return `${sign}₹${formatScaledUnit(abs, LAKH_PAISE, 2)} L`;
+    const scaledLakhs = roundScaledUnit(
+      abs,
+      LAKH_PAISE,
+      2
+    );
+
+    if (scaledLakhs >= 10000n) {
+      return `${sign}₹1 Cr`;
+    }
+
+    return `${sign}₹${formatScaledValue(scaledLakhs, 2)} L`;
   }
 
-  return `${sign}₹${formatScaledUnit(abs, CRORE_PAISE, 3)} Cr`;
+  const scaledCrores = roundScaledUnit(
+    abs,
+    CRORE_PAISE,
+    3
+  );
+
+  return `${sign}₹${formatScaledValue(scaledCrores, 3)} Cr`;
 }
