@@ -4,7 +4,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
-from django.db.models.functions import Lower
+from django.db.models.functions import Lower, Trim
 
 
 # ============================================================
@@ -188,13 +188,12 @@ class DepartmentBudget(models.Model):
                 ),
                 name="unique_active_dept_budget_template",
             ),
-            # Active department names must be unique (case-insensitive) within
-            # the same production (prevents duplicate custom or renamed items).
+            # Department names must be unique (case-insensitive, trimmed) within
+            # the same production across both active and inactive records.
             models.UniqueConstraint(
                 "production",
-                Lower("name"),
-                condition=Q(is_active=True),
-                name="unique_active_dept_budget_name",
+                Lower(Trim("name")),
+                name="unique_dept_budget_name_ci",
             ),
             # Internal codes stay unique per production across both active and
             # soft-removed rows so history and restores never collide.

@@ -1,7 +1,8 @@
-
 from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
+from django.db import IntegrityError, transaction
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -286,14 +287,22 @@ class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
         )
         dept_id = created.data["id"]
 
-        # The department list endpoint now supports GET.
+        # The department list endpoint returns ACTIVE records plus NOT_ADDED templates.
         list_resp = self.client.get(
             f"/api/productions/{self.movie_a.id}/budgets/departments/"
         )
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(
-            [item["id"] for item in list_resp.data],
+            [item["id"] for item in list_resp.data if item["id"] is not None],
             [dept_id],
+        )
+        self.assertTrue(
+            any(
+                item["status"] == "NOT_ADDED"
+                and item["id"] is None
+                and item["department_template_id"] is not None
+                for item in list_resp.data
+            )
         )
 
         # Legacy department detail and subcategory endpoints remain unavailable.
@@ -676,7 +685,6 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
 
         production_url = f"/api/productions/{self.movie_a.id}/"
 
-        # Reject lowering below 18,00,000 or clearing to null.
         reject_lower = self.client.patch(
             production_url,
             {"total_budget": "1700000.00"},
@@ -1079,17 +1087,40 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             [d["name"] for d in overview_after_delete.data["departments"]],
         )
 
-        # GET /departments/ returns both active and inactive records.
+        # GET /departments/ returns ACTIVE, NOT_ADDED, and INACTIVE records without duplicates.
         listed = self.client.get(depts_a_url)
         self.assertEqual(listed.status_code, status.HTTP_200_OK)
 
         listed_by_id = {
             item["id"]: item
             for item in listed.data
+            if item["id"] is not None
         }
+        self.assertEqual(listed_by_id[cam_a.id]["status"], "INACTIVE")
         self.assertFalse(listed_by_id[cam_a.id]["is_active"])
+        self.assertEqual(listed_by_id[drone_a.id]["status"], "INACTIVE")
         self.assertFalse(listed_by_id[drone_a.id]["is_active"])
+        self.assertEqual(listed_by_id[food_a.id]["status"], "ACTIVE")
         self.assertTrue(listed_by_id[food_a.id]["is_active"])
+
+        # Inactive built-in Camera must appear once as INACTIVE, never also as NOT_ADDED.
+        cam_entries = [
+            item
+            for item in listed.data
+            if item["department_template_id"] == self.camera_tmpl.id
+        ]
+        self.assertEqual(len(cam_entries), 1)
+        self.assertEqual(cam_entries[0]["status"], "INACTIVE")
+
+        # Unselected built-in Lighting appears once as a virtual NOT_ADDED item.
+        lighting_entries = [
+            item
+            for item in listed.data
+            if item["department_template_id"] == self.lighting_tmpl.id
+        ]
+        self.assertEqual(len(lighting_entries), 1)
+        self.assertIsNone(lighting_entries[0]["id"])
+        self.assertEqual(lighting_entries[0]["status"], "NOT_ADDED")
 
         # Editing description on an inactive department is allowed.
         edit_inactive = self.client.patch(
@@ -1401,3 +1432,351 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             ).status_code,
             status.HTTP_200_OK,
         )
+
+    def test_manage_departments_combined_listing_order_virtual_not_added_and_inactive_overview(
+        self,
+    ):
+        self.client.force_authenticate(user=self.owner)
+        depts_a_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        )
+        overview_a_url = f"/api/productions/{self.movie_a.id}/budgets/"
+
+        active_template_count = DepartmentTemplate.objects.filter(
+            is_active=True
+        ).count()
+
+        # Brand-new production returns all active built-in templates as virtual
+        # NOT_ADDED entries without creating any DepartmentBudget database rows.
+        empty_list = self.client.get(depts_a_url)
+        self.assertEqual(empty_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(empty_list.data), active_template_count)
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
+        )
+
+        first_virtual = empty_list.data[0]
+        self.assertIsNone(first_virtual["id"])
+        self.assertEqual(first_virtual["production_id"], self.movie_a.id)
+        self.assertIsNotNone(first_virtual["department_template_id"])
+        self.assertFalse(first_virtual["is_custom"])
+        self.assertEqual(first_virtual["allocated_amount"], "0.00")
+        self.assertFalse(first_virtual["is_active"])
+        self.assertEqual(first_virtual["status"], "NOT_ADDED")
+        self.assertIsNone(first_virtual["created_at"])
+        self.assertIsNone(first_virtual["updated_at"])
+
+        # Add mixed ACTIVE and INACTIVE built-in + custom records.
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+            name=self.camera_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+            sort_order=self.camera_tmpl.sort_order,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=None,
+            name="Aerial Rig",
+            description="Custom rig",
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+            sort_order=500,
+        )
+        inactive_lighting = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+            name=self.lighting_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+            is_active=False,
+            sort_order=self.lighting_tmpl.sort_order,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=None,
+            name="Stunt Rig",
+            allocated_amount=Decimal("0.00"),
+            is_active=False,
+            sort_order=510,
+        )
+
+        combined = self.client.get(depts_a_url)
+        self.assertEqual(combined.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(combined.data), active_template_count + 2)
+
+        statuses = [item["status"] for item in combined.data]
+        active_indices = [
+            i for i, st in enumerate(statuses) if st == "ACTIVE"
+        ]
+        not_added_indices = [
+            i for i, st in enumerate(statuses) if st == "NOT_ADDED"
+        ]
+        inactive_indices = [
+            i for i, st in enumerate(statuses) if st == "INACTIVE"
+        ]
+
+        self.assertEqual(len(active_indices), 2)
+        self.assertEqual(len(not_added_indices), active_template_count - 2)
+        self.assertEqual(len(inactive_indices), 2)
+        self.assertLess(max(active_indices), min(not_added_indices))
+        self.assertLess(max(not_added_indices), min(inactive_indices))
+
+        for group in (active_indices, not_added_indices, inactive_indices):
+            group_keys = [
+                (combined.data[i]["sort_order"], combined.data[i]["name"].lower())
+                for i in group
+            ]
+            self.assertEqual(group_keys, sorted(group_keys))
+
+        # Inactive built-in Lighting appears once as INACTIVE, never as NOT_ADDED,
+        # and stays hidden from dashboard overview until restored.
+        lighting_rows = [
+            item
+            for item in combined.data
+            if item["department_template_id"] == self.lighting_tmpl.id
+        ]
+        self.assertEqual(len(lighting_rows), 1)
+        self.assertEqual(lighting_rows[0]["status"], "INACTIVE")
+
+        overview_before = self.client.get(overview_a_url)
+        self.assertEqual(overview_before.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            self.lighting_tmpl.name,
+            [d["name"] for d in overview_before.data["departments"]],
+        )
+
+        # Restoring Lighting re-enables it in both overview and dropdown without duplication.
+        restore_resp = self.client.post(
+            f"{depts_a_url}{inactive_lighting.id}/restore/"
+        )
+        self.assertEqual(restore_resp.status_code, status.HTTP_200_OK)
+
+        overview_after = self.client.get(overview_a_url)
+        self.assertIn(
+            self.lighting_tmpl.name,
+            [d["name"] for d in overview_after.data["departments"]],
+        )
+
+        combined_after = self.client.get(depts_a_url)
+        self.assertEqual(len(combined_after.data), active_template_count + 2)
+
+    def test_manage_departments_add_not_added_builtin_and_edit_description(self):
+        self.client.force_authenticate(user=self.owner)
+        depts_a_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        )
+        depts_b_url = (
+            f"/api/productions/{self.movie_b.id}/budgets/departments/"
+        )
+        original_tmpl_desc = self.lighting_tmpl.description
+
+        # Add a NOT_ADDED built-in template at ₹0, then save production description.
+        added = self.client.post(
+            depts_a_url,
+            {"department_template_id": self.lighting_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(added.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(added.data["allocated_amount"], "0.00")
+
+        patched = self.client.patch(
+            f"{depts_a_url}{added.data['id']}/",
+            {"description": "Movie A Arri SkyPanel setup"},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            patched.data["description"],
+            "Movie A Arri SkyPanel setup",
+        )
+
+        # Global template and Movie B's NOT_ADDED virtual item remain unchanged.
+        self.lighting_tmpl.refresh_from_db()
+        self.assertEqual(self.lighting_tmpl.description, original_tmpl_desc)
+
+        list_a = self.client.get(depts_a_url)
+        a_light = next(
+            item
+            for item in list_a.data
+            if item["department_template_id"] == self.lighting_tmpl.id
+        )
+        self.assertEqual(a_light["status"], "ACTIVE")
+        self.assertEqual(a_light["description"], "Movie A Arri SkyPanel setup")
+
+        list_b = self.client.get(depts_b_url)
+        b_light = next(
+            item
+            for item in list_b.data
+            if item["department_template_id"] == self.lighting_tmpl.id
+        )
+        self.assertEqual(b_light["status"], "NOT_ADDED")
+        self.assertEqual(b_light["description"], original_tmpl_desc)
+
+    def test_custom_department_duplicate_prevention_all_paths_and_db_constraint(
+        self,
+    ):
+        self.client.force_authenticate(user=self.owner)
+        depts_a_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        )
+        depts_b_url = (
+            f"/api/productions/{self.movie_b.id}/budgets/departments/"
+        )
+        overview_a_url = f"/api/productions/{self.movie_a.id}/budgets/"
+
+        # Existing active custom, inactive custom, and inactive built-in records.
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=None,
+            name="Drone Unit",
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=None,
+            name="Stunt Crew",
+            allocated_amount=Decimal("0.00"),
+            is_active=False,
+        )
+        inactive_food = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.food_tmpl,
+            name=self.food_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+            is_active=False,
+            sort_order=self.food_tmpl.sort_order,
+        )
+        # Legacy inactive built-in with non-zero allocation.
+        legacy_lighting = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+            name=self.lighting_tmpl.name,
+            allocated_amount=Decimal("50000.00"),
+            is_active=False,
+            sort_order=self.lighting_tmpl.sort_order,
+        )
+
+        # Reject custom duplicates against built-ins, active custom, and inactive records.
+        for duplicate_name in (
+            "camera",
+            "  CAMERA  ",
+            "lighting",
+            "  drone unit  ",
+            "  STUNT CREW  ",
+            "  food  ",
+        ):
+            resp = self.client.post(
+                depts_a_url,
+                {"name": duplicate_name},
+                format="json",
+            )
+            self.assertEqual(
+                resp.status_code,
+                status.HTTP_400_BAD_REQUEST,
+                f"Expected rejection for {duplicate_name!r}",
+            )
+            self.assertIn("DUPLICATE_DEPARTMENT_NAME", str(resp.data))
+
+        # Different production may create the same custom department name independently.
+        other_prod_resp = self.client.post(
+            depts_b_url,
+            {"name": "Drone Unit"},
+            format="json",
+        )
+        self.assertEqual(other_prod_resp.status_code, status.HTTP_201_CREATED)
+
+        # Database UniqueConstraint enforces unconditional LOWER(TRIM(name)) uniqueness.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                DepartmentBudget.objects.create(
+                    production=self.movie_a,
+                    department_template=None,
+                    name="  drone unit  ",
+                    code="DRONE_UNIT_DUPE_CODE",
+                )
+
+        # Concurrent DB violation inside _save_with_code_retry returns clean 400 error.
+        with patch(
+            "budgets.services._department_exists_in_production",
+            return_value=False,
+        ):
+            concurrent_resp = self.client.post(
+                depts_a_url,
+                {"name": "  drone unit  "},
+                format="json",
+            )
+        self.assertEqual(
+            concurrent_resp.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn("DUPLICATE_DEPARTMENT_NAME", str(concurrent_resp.data))
+
+        # Restoring an inactive custom record whose name conflicts with a global
+        # template is rejected, while restoring an inactive built-in succeeds.
+        conflicting_custom = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=None,
+            name="Sound",
+            code="CUSTOM_SOUND_CONFLICT",
+            allocated_amount=Decimal("0.00"),
+            is_active=False,
+        )
+        sound_restore = self.client.post(
+            f"{depts_a_url}{conflicting_custom.id}/restore/"
+        )
+        self.assertEqual(sound_restore.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("DUPLICATE_DEPARTMENT_NAME", str(sound_restore.data))
+
+        # Legacy non-zero inactive built-in cannot be reactivated through POST, PATCH, or restore.
+        post_legacy = self.client.post(
+            depts_a_url,
+            {"department_template_id": self.lighting_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(post_legacy.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("RESTORE_REQUIRES_ZERO_ALLOCATION", str(post_legacy.data))
+
+        patch_legacy = self.client.patch(
+            overview_a_url,
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.lighting_tmpl.id,
+                        "allocated_amount": "0.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(patch_legacy.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("RESTORE_REQUIRES_ZERO_ALLOCATION", str(patch_legacy.data))
+
+        # Restore endpoint must also reject the non-zero inactive record.
+        restore_legacy = self.client.post(
+            f"{depts_a_url}{legacy_lighting.id}/restore/"
+        )
+        self.assertEqual(
+            restore_legacy.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn(
+            "RESTORE_REQUIRES_ZERO_ALLOCATION",
+            str(restore_legacy.data),
+        )
+
+        legacy_lighting.refresh_from_db()
+        self.assertFalse(legacy_lighting.is_active)
+        self.assertEqual(legacy_lighting.allocated_amount, Decimal("50000.00"))
+
+        # Inactive built-in with ₹0.00 saved allocation CAN be reactivated cleanly.
+        food_post = self.client.post(
+            depts_a_url,
+            {"department_template_id": self.food_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(food_post.status_code, status.HTTP_200_OK)
+        self.assertEqual(food_post.data["id"], inactive_food.id)
+        self.assertTrue(food_post.data["is_active"])

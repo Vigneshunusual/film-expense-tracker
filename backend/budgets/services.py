@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import Max, Sum
+from django.db.models.functions import Lower, Trim
 from rest_framework.exceptions import NotFound, ValidationError
 
 from productions.models import Production
@@ -96,6 +97,21 @@ def _to_non_negative_decimal(value, field_name="allocated_amount"):
     return amount.quantize(Decimal("0.01"))
 
 
+def _get_unique_violation_constraint(exc):
+    """
+    Return the violated PostgreSQL constraint name when IntegrityError wraps a
+    unique_violation (SQLSTATE 23505); otherwise return None.
+    """
+    cause = getattr(exc, "__cause__", None)
+    pgcode = getattr(cause, "pgcode", None) or getattr(cause, "sqlstate", None)
+
+    if pgcode != "23505":
+        return None
+
+    diag = getattr(cause, "diag", None)
+    return getattr(diag, "constraint_name", None) if diag else None
+
+
 def _is_code_uniqueness_error(exc, constraint_name):
     """
     Return True ONLY when IntegrityError is a PostgreSQL unique_violation
@@ -104,22 +120,20 @@ def _is_code_uniqueness_error(exc, constraint_name):
     if constraint_name not in ALLOWED_CODE_RETRY_CONSTRAINTS:
         return False
 
-    cause = getattr(exc, "__cause__", None)
-    pgcode = getattr(cause, "pgcode", None) or getattr(cause, "sqlstate", None)
-
-    if pgcode != "23505":
-        return False
-
-    diag = getattr(cause, "diag", None)
-    diag_constraint = getattr(diag, "constraint_name", None) if diag else None
-
-    return diag_constraint == constraint_name
+    return _get_unique_violation_constraint(exc) == constraint_name
 
 
-def _save_with_code_retry(save_fn, constraint_name, max_attempts=5):
+def _save_with_code_retry(
+    save_fn,
+    constraint_name,
+    max_attempts=5,
+    *,
+    duplicate_name_message=None,
+):
     """
-    Run save inside a transaction savepoint and retry only if a concurrent
-    write hit unique_dept_budget_code_ci.
+    Run save inside a transaction savepoint, retry if a concurrent write hit
+    unique_dept_budget_code_ci, and cleanly convert unique_dept_budget_name_ci
+    violations into a field ValidationError without poisoning the outer txn.
     """
     if constraint_name not in ALLOWED_CODE_RETRY_CONSTRAINTS:
         raise ValueError(f"Unsupported code retry constraint: {constraint_name}")
@@ -131,12 +145,66 @@ def _save_with_code_retry(save_fn, constraint_name, max_attempts=5):
             with transaction.atomic():
                 return save_fn()
         except IntegrityError as exc:
-            if _is_code_uniqueness_error(exc, constraint_name):
+            violated_constraint = _get_unique_violation_constraint(exc)
+            if violated_constraint == constraint_name:
                 last_exc = exc
                 continue
+            if (
+                duplicate_name_message is not None
+                and violated_constraint == "unique_dept_budget_name_ci"
+            ):
+                raise _validation_error(
+                    duplicate_name_message,
+                    code="DUPLICATE_DEPARTMENT_NAME",
+                    field="name",
+                ) from exc
             raise
 
     raise last_exc
+
+
+def _normalized_name_value(value):
+    return (value or "").strip().lower()
+
+
+def _template_exists_with_name(cleaned_name):
+    return (
+        DepartmentTemplate.objects.filter(is_active=True)
+        .annotate(normalized_name=Lower(Trim("name")))
+        .filter(normalized_name=_normalized_name_value(cleaned_name))
+        .exists()
+    )
+
+
+def _department_exists_in_production(
+    production,
+    cleaned_name,
+    *,
+    exclude_pk=None,
+):
+    queryset = DepartmentBudget.objects.filter(production=production)
+    if exclude_pk is not None:
+        queryset = queryset.exclude(pk=exclude_pk)
+    return (
+        queryset.annotate(normalized_name=Lower(Trim("name")))
+        .filter(normalized_name=_normalized_name_value(cleaned_name))
+        .exists()
+    )
+
+
+def _ensure_zero_allocation_before_reactivation(dept):
+    """
+    Enforce across every reactivation path (POST selection, bulk PATCH, and
+    Manage Departments restore) that inactive records with non-zero legacy
+    allocations cannot be reactivated or silently reset.
+    """
+    if dept.allocated_amount != ZERO:
+        raise _validation_error(
+            "This department cannot be restored because its saved allocation "
+            "is not zero.",
+            code="RESTORE_REQUIRES_ZERO_ALLOCATION",
+            field="allocated_amount",
+        )
 
 
 def _get_production_or_404(production_id, organization, lock=False):
@@ -372,11 +440,12 @@ def get_production_budget_overview(
 
     active_dept_rows = [row for row in all_dept_rows if row.is_active]
 
-    # Only active department records count as selected.
-    # Inactive records must not hide their templates from the available list.
+    # Exclude every template represented by a production DepartmentBudget row
+    # (active or inactive) so deactivated built-in departments stay hidden from
+    # unselected dashboard templates until restored via Manage Departments.
     touched_template_ids = {
         row.department_template_id
-        for row in active_dept_rows
+        for row in all_dept_rows
         if row.department_template_id is not None
     }
 
@@ -462,10 +531,33 @@ def get_production_budget_overview(
     }
 
 
+def _serialize_manage_department_row(row):
+    return {
+        "id": row.id,
+        "production_id": row.production_id,
+        "department_template_id": row.department_template_id,
+        "name": row.name,
+        "code": row.code,
+        "description": resolve_department_description(row),
+        "is_custom": row.department_template_id is None,
+        "allocated_amount": row.allocated_amount,
+        "is_active": row.is_active,
+        "status": "ACTIVE" if row.is_active else "INACTIVE",
+        "sort_order": row.sort_order,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
 def list_production_department_budgets(production_id, organization):
     """
-    Return all DepartmentBudget records (both active and inactive) belonging
-    to one production, ordered active-first for Manage Departments.
+    Return the combined Manage Departments list for one production:
+    1. ACTIVE production DepartmentBudget records (ordered by sort_order, name).
+    2. NOT_ADDED active global DepartmentTemplate records as virtual items
+       (ordered by sort_order, name).
+    3. INACTIVE production DepartmentBudget records (ordered by sort_order, name).
+
+    Strictly read-only: creates zero database records.
     """
     production = _get_production_or_404(
         production_id,
@@ -473,11 +565,65 @@ def list_production_department_budgets(production_id, organization):
         lock=False,
     )
 
-    return list(
+    all_dept_rows = list(
         DepartmentBudget.objects.filter(production=production)
         .select_related("department_template")
-        .order_by("-is_active", "sort_order", "name")
+        .order_by("sort_order", "name")
     )
+
+    represented_template_ids = {
+        row.department_template_id
+        for row in all_dept_rows
+        if row.department_template_id is not None
+    }
+
+    untouched_templates = list(
+        DepartmentTemplate.objects.filter(is_active=True)
+        .exclude(id__in=represented_template_ids)
+        .order_by("sort_order", "name")
+    )
+
+    active_entries = [
+        _serialize_manage_department_row(row)
+        for row in all_dept_rows
+        if row.is_active
+    ]
+    active_entries.sort(
+        key=lambda item: (item["sort_order"], item["name"].lower())
+    )
+
+    not_added_entries = [
+        {
+            "id": None,
+            "production_id": production.id,
+            "department_template_id": tmpl.id,
+            "name": tmpl.name,
+            "code": tmpl.code,
+            "description": (tmpl.description or "").strip(),
+            "is_custom": False,
+            "allocated_amount": ZERO,
+            "is_active": False,
+            "status": "NOT_ADDED",
+            "sort_order": tmpl.sort_order,
+            "created_at": None,
+            "updated_at": None,
+        }
+        for tmpl in untouched_templates
+    ]
+    not_added_entries.sort(
+        key=lambda item: (item["sort_order"], item["name"].lower())
+    )
+
+    inactive_entries = [
+        _serialize_manage_department_row(row)
+        for row in all_dept_rows
+        if not row.is_active
+    ]
+    inactive_entries.sort(
+        key=lambda item: (item["sort_order"], item["name"].lower())
+    )
+
+    return active_entries + not_added_entries + inactive_entries
 
 
 # ============================================================
@@ -490,6 +636,8 @@ def _reactivate_department_instance(
     *,
     new_amount=None,
 ):
+    _ensure_zero_allocation_before_reactivation(dept)
+
     if (
         dept.department_template_id is not None
         and DepartmentBudget.objects.filter(
@@ -505,17 +653,23 @@ def _reactivate_department_instance(
             code="DUPLICATE_DEPARTMENT",
         )
 
-    if (
-        DepartmentBudget.objects.filter(
-            production=production,
-            is_active=True,
-            name__iexact=dept.name,
-        )
-        .exclude(pk=dept.pk)
-        .exists()
+    if dept.department_template_id is None and _template_exists_with_name(
+        dept.name
     ):
         raise _validation_error(
-            f'Cannot re-enable "{dept.name}" because an active department with '
+            f'Cannot restore "{dept.name}" because a built-in department '
+            f"template with this name already exists.",
+            code="DUPLICATE_DEPARTMENT_NAME",
+            field="name",
+        )
+
+    if _department_exists_in_production(
+        production,
+        dept.name,
+        exclude_pk=dept.pk,
+    ):
+        raise _validation_error(
+            f'Cannot re-enable "{dept.name}" because a department with '
             f"the same name already exists in this production.",
             code="DUPLICATE_DEPARTMENT_NAME",
             field="name",
@@ -555,9 +709,10 @@ def add_or_create_department_budget(
     return_created=False,
 ):
     """
-    Select a built-in DepartmentTemplate (idempotently creating at 0.00 or
-    reusing existing active record) OR create a production-only custom
-    DepartmentBudget (starting at 0.00, with optional description).
+    Select a built-in DepartmentTemplate (idempotently creating at 0.00,
+    reusing existing active record, or reactivating existing inactive record) OR
+    create a production-only custom DepartmentBudget (starting at 0.00, with
+    optional description).
     """
     production = _lock_writable_production(production_id, organization)
 
@@ -609,7 +764,6 @@ def add_or_create_department_budget(
                     field="department_template_id",
                 )
 
-            # Preserve the previous allocation when reactivating via POST.
             restored = _reactivate_department_instance(
                 production,
                 existing,
@@ -619,13 +773,9 @@ def add_or_create_department_budget(
 
         target_name = template.name.strip()
 
-        if DepartmentBudget.objects.filter(
-            production=production,
-            is_active=True,
-            name__iexact=target_name,
-        ).exists():
+        if _department_exists_in_production(production, target_name):
             raise _validation_error(
-                f'An active department named "{target_name}" already exists in '
+                f'A department named "{target_name}" already exists in '
                 f"this production.",
                 code="DUPLICATE_DEPARTMENT_NAME",
                 field="name",
@@ -651,6 +801,10 @@ def add_or_create_department_budget(
         dept = _save_with_code_retry(
             _create_builtin,
             constraint_name="unique_dept_budget_code_ci",
+            duplicate_name_message=(
+                f'A department named "{target_name}" already exists in '
+                f"this production."
+            ),
         )
 
         return _finish(dept, True)
@@ -672,11 +826,8 @@ def add_or_create_department_budget(
             field="description",
         )
 
-    # Prevent custom departments from duplicating active built-in templates.
-    if DepartmentTemplate.objects.filter(
-        is_active=True,
-        name__iexact=cleaned_name,
-    ).exists():
+    # Prevent custom departments from duplicating active built-in templates (trimmed CI).
+    if _template_exists_with_name(cleaned_name):
         raise _validation_error(
             f'"{cleaned_name}" matches a built-in department template. Select '
             f"it from the predefined departments instead.",
@@ -684,14 +835,10 @@ def add_or_create_department_budget(
             field="name",
         )
 
-    # Preserve the existing production-level duplicate protection.
-    if DepartmentBudget.objects.filter(
-        production=production,
-        is_active=True,
-        name__iexact=cleaned_name,
-    ).exists():
+    # Reject duplicates against ALL production records (active and inactive, trimmed CI).
+    if _department_exists_in_production(production, cleaned_name):
         raise _validation_error(
-            f'An active department named "{cleaned_name}" already exists in '
+            f'A department named "{cleaned_name}" already exists in '
             f"this production.",
             code="DUPLICATE_DEPARTMENT_NAME",
             field="name",
@@ -720,6 +867,10 @@ def add_or_create_department_budget(
     dept = _save_with_code_retry(
         _create_custom,
         constraint_name="unique_dept_budget_code_ci",
+        duplicate_name_message=(
+            f'A department named "{cleaned_name}" already exists in '
+            f"this production."
+        ),
     )
 
     return _finish(dept, True)
@@ -813,14 +964,6 @@ def restore_department_budget(
             code="DEPARTMENT_ALREADY_ACTIVE",
         )
 
-    if dept.allocated_amount != ZERO:
-        raise _validation_error(
-            "This department cannot be restored because its saved allocation "
-            "is not zero.",
-            code="RESTORE_REQUIRES_ZERO_ALLOCATION",
-            field="allocated_amount",
-        )
-
     return _reactivate_department_instance(
         production,
         dept,
@@ -869,9 +1012,9 @@ def bulk_update_production_budgets(
         if dept.department_template_id is not None
     }
 
-    active_name_set = {
-        dept.name.strip().lower()
-        for dept in active_by_id.values()
+    all_name_map = {
+        _normalized_name_value(dept.name): dept.id
+        for dept in all_depts
     }
 
     updates_by_id = {}
@@ -971,9 +1114,14 @@ def bulk_update_production_budgets(
             if matched.is_active:
                 updates_by_id[matched.id] = parsed_amount
             else:
-                if matched.name.strip().lower() in active_name_set:
+                _ensure_zero_allocation_before_reactivation(matched)
+
+                conflict_id = all_name_map.get(
+                    _normalized_name_value(matched.name)
+                )
+                if conflict_id is not None and conflict_id != matched.id:
                     raise _validation_error(
-                        f'Cannot re-enable "{matched.name}" because an active '
+                        f'Cannot re-enable "{matched.name}" because a '
                         f"department with that name already exists.",
                         code="DUPLICATE_DEPARTMENT_NAME",
                     )
@@ -981,9 +1129,9 @@ def bulk_update_production_budgets(
                 reactivations[matched.id] = (matched, parsed_amount)
 
         else:
-            if template.name.strip().lower() in active_name_set:
+            if _normalized_name_value(template.name) in all_name_map:
                 raise _validation_error(
-                    f'An active department named "{template.name}" already '
+                    f'A department named "{template.name}" already '
                     f"exists in this production.",
                     code="DUPLICATE_DEPARTMENT_NAME",
                 )
@@ -1046,6 +1194,10 @@ def bulk_update_production_budgets(
         _save_with_code_retry(
             _create_builtin_with_amount,
             constraint_name="unique_dept_budget_code_ci",
+            duplicate_name_message=(
+                f'A department named "{target_name}" already exists in '
+                f"this production."
+            ),
         )
 
     return get_production_budget_overview(production.id, organization)

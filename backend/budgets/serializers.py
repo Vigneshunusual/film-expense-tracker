@@ -102,6 +102,24 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         return obj.department_template_id is None
 
 
+class ManageDepartmentListItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField(allow_null=True)
+    production_id = serializers.IntegerField()
+    department_template_id = serializers.IntegerField(allow_null=True)
+    name = serializers.CharField()
+    code = serializers.CharField(allow_blank=True)
+    description = serializers.CharField(allow_blank=True)
+    is_custom = serializers.BooleanField()
+    allocated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    is_active = serializers.BooleanField()
+    status = serializers.ChoiceField(
+        choices=["ACTIVE", "NOT_ADDED", "INACTIVE"]
+    )
+    sort_order = serializers.IntegerField()
+    created_at = serializers.DateTimeField(allow_null=True)
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
 class DepartmentBudgetCreateSerializer(serializers.Serializer):
     department_template_id = serializers.IntegerField(
         required=False,

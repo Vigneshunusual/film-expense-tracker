@@ -1,6 +1,6 @@
-
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2, Plus, X } from "lucide-react";
+import { listProductionDepartments } from "../../services/budgetService";
 import {
   extractApiErrorMessage,
   extractApiFieldErrors,
@@ -8,7 +8,47 @@ import {
 
 const MAX_DESCRIPTION_LENGTH = 1000;
 
+function getDuplicateDepartmentError(
+  rawName,
+  allDepartmentRecords,
+  existingDepartmentNames
+) {
+  const normalizedTarget = (rawName || "").trim().toLowerCase();
+  if (!normalizedTarget) {
+    return "";
+  }
+
+  const matchedRecord = allDepartmentRecords.find(
+    (item) => (item?.name || "").trim().toLowerCase() === normalizedTarget
+  );
+
+  if (matchedRecord) {
+    const isInactiveRecord =
+      matchedRecord.status === "INACTIVE" ||
+      (matchedRecord.id !== null &&
+        matchedRecord.id !== undefined &&
+        matchedRecord.is_active === false);
+
+    if (isInactiveRecord) {
+      return `A deleted department named "${matchedRecord.name}" already exists in this production. Restore it from Manage Departments instead.`;
+    }
+
+    return `A department named "${matchedRecord.name}" already exists in this production or built-in library.`;
+  }
+
+  const matchedFallbackName = existingDepartmentNames.find(
+    (existing) => (existing || "").trim().toLowerCase() === normalizedTarget
+  );
+
+  if (matchedFallbackName) {
+    return `A department named "${matchedFallbackName.trim()}" already exists in this production.`;
+  }
+
+  return "";
+}
+
 function AddCustomDepartmentDialog({
+  productionId = null,
   productionName = "",
   existingDepartmentNames = [],
   onClose,
@@ -21,6 +61,7 @@ function AddCustomDepartmentDialog({
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [allDepartmentRecords, setAllDepartmentRecords] = useState([]);
   const [error, setError] = useState("");
   const [descriptionError, setDescriptionError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -33,6 +74,32 @@ function AddCustomDepartmentDialog({
 
     return () => clearTimeout(focusTimer);
   }, []);
+
+  // Lazily fetch all production departments (active, not-added, and inactive)
+  // only when the modal opens so client-side duplicate validation catches
+  // deleted/inactive names as well.
+  useEffect(() => {
+    if (!productionId) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    listProductionDepartments(productionId, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setAllDepartmentRecords(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        // Non-blocking fallback: backend validates duplicates authoritatively on submit.
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [productionId]);
 
   // Close modal using Escape.
   useEffect(() => {
@@ -48,6 +115,18 @@ function AddCustomDepartmentDialog({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [isSubmitting, onClose]);
+
+  const liveDuplicateError = useMemo(
+    () =>
+      getDuplicateDepartmentError(
+        name,
+        allDepartmentRecords,
+        existingDepartmentNames
+      ),
+    [name, allDepartmentRecords, existingDepartmentNames]
+  );
+
+  const displayedNameError = error || liveDuplicateError;
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -72,15 +151,14 @@ function AddCustomDepartmentDialog({
       return;
     }
 
-    const isDuplicate = existingDepartmentNames.some(
-      (existing) =>
-        existing.trim().toLowerCase() === trimmed.toLowerCase()
+    const duplicateError = getDuplicateDepartmentError(
+      trimmed,
+      allDepartmentRecords,
+      existingDepartmentNames
     );
 
-    if (isDuplicate) {
-      setError(
-        `An active department named "${trimmed}" already exists in this production.`
-      );
+    if (duplicateError) {
+      setError(duplicateError);
       return;
     }
 
@@ -188,9 +266,9 @@ function AddCustomDepartmentDialog({
               className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
             />
 
-            {error && (
+            {displayedNameError && (
               <p className="mt-1.5 text-xs font-medium text-destructive">
-                {error}
+                {displayedNameError}
               </p>
             )}
           </div>
@@ -255,7 +333,7 @@ function AddCustomDepartmentDialog({
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || Boolean(liveDuplicateError)}
               className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {isSubmitting ? (

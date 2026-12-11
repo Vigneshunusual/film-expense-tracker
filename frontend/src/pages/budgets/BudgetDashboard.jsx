@@ -497,6 +497,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
       {/* Custom Department Modal */}
       <AddCustomDepartmentModal
         isOpen={isCustomModalOpen}
+        productionId={productionId}
         productionName={summary?.production_name || selectedProduction.name}
         existingDepartmentNames={existingDepartmentNames}
         onClose={() => setIsCustomModalOpen(false)}

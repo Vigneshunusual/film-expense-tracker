@@ -12,6 +12,7 @@ from .serializers import (
     DepartmentBudgetCreateSerializer,
     DepartmentBudgetDescriptionUpdateSerializer,
     DepartmentBudgetSerializer,
+    ManageDepartmentListItemSerializer,
     ProductionBudgetOverviewSerializer,
 )
 from .services import (
@@ -74,7 +75,7 @@ class ProductionBudgetOverviewView(APIView):
 
 class DepartmentBudgetListCreateView(APIView):
     """
-    GET: List all production department records (active and inactive) for Manage Departments.
+    GET: List combined active, not-added built-in, and inactive departments for Manage Departments.
     POST: Select a built-in department template or create a custom department.
     """
 
@@ -86,7 +87,10 @@ class DepartmentBudgetListCreateView(APIView):
             production_id,
             organization,
         )
-        output_serializer = DepartmentBudgetSerializer(departments, many=True)
+        output_serializer = ManageDepartmentListItemSerializer(
+            departments,
+            many=True,
+        )
         return Response(output_serializer.data, status=status.HTTP_200_OK)
 
     def post(self, request, production_id):

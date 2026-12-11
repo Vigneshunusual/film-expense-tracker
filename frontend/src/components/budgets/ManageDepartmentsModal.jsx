@@ -10,6 +10,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
+  Plus,
   RotateCcw,
   Trash2,
   X,
@@ -20,6 +21,7 @@ import {
   deleteProductionDepartment,
   listProductionDepartments,
   restoreProductionDepartment,
+  selectBuiltinDepartment,
   updateDepartmentDescription,
 } from "../../services/budgetService";
 import {
@@ -35,16 +37,62 @@ const MAX_DESCRIPTION_LENGTH = 1000;
 const SAVE_AUTO_CLOSE_MS = 2000;
 const ACTION_SUCCESS_DISMISS_MS = 3000;
 
+const STATUS_RANK = {
+  ACTIVE: 0,
+  NOT_ADDED: 1,
+  INACTIVE: 2,
+};
+
+function getDepartmentStatus(item) {
+  if (item?.status) {
+    return item.status;
+  }
+  return item?.is_active ? "ACTIVE" : "INACTIVE";
+}
+
+function getDepartmentOptionKey(item) {
+  if (item?.id !== null && item?.id !== undefined) {
+    return `dept-${item.id}`;
+  }
+  if (
+    item?.department_template_id !== null &&
+    item?.department_template_id !== undefined
+  ) {
+    return `tmpl-${item.department_template_id}`;
+  }
+  return "";
+}
+
+function normalizeDepartmentRecord(item) {
+  return {
+    ...item,
+    status: getDepartmentStatus(item),
+  };
+}
+
 function sortDepartmentRecords(items) {
-  return [...items].sort((a, b) => {
-    if (a.is_active !== b.is_active) {
-      return a.is_active ? -1 : 1;
+  return [...items].map(normalizeDepartmentRecord).sort((a, b) => {
+    const rankA = STATUS_RANK[getDepartmentStatus(a)] ?? 99;
+    const rankB = STATUS_RANK[getDepartmentStatus(b)] ?? 99;
+    if (rankA !== rankB) {
+      return rankA - rankB;
     }
     if ((a.sort_order ?? 0) !== (b.sort_order ?? 0)) {
       return (a.sort_order ?? 0) - (b.sort_order ?? 0);
     }
     return (a.name || "").localeCompare(b.name || "");
   });
+}
+
+function formatDepartmentOptionLabel(dept) {
+  const status = getDepartmentStatus(dept);
+  if (status === "NOT_ADDED") {
+    return `${dept.name} (Not Added)`;
+  }
+  if (status === "INACTIVE") {
+    return `${dept.name} (Inactive)`;
+  }
+  return dept.name;
 }
 
 function ManageDepartmentsDialog({
@@ -59,7 +107,7 @@ function ManageDepartmentsDialog({
   const descriptionId = useId();
 
   const [departments, setDepartments] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedKey, setSelectedKey] = useState("");
   const [description, setDescription] = useState("");
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -106,7 +154,7 @@ function ManageDepartmentsDialog({
         setDepartments(sorted);
         setLoadError("");
         setIsLoadingList(false);
-        setSelectedId(null);
+        setSelectedKey("");
         setDescription("");
       })
       .catch((err) => {
@@ -143,9 +191,14 @@ function ManageDepartmentsDialog({
   }, [isBusy, isConfirmDeleteOpen, isDeleteBlockedOpen, onClose]);
 
   const selectedDept = useMemo(
-    () => departments.find((item) => item.id === selectedId) || null,
-    [departments, selectedId]
+    () =>
+      departments.find(
+        (item) => getDepartmentOptionKey(item) === selectedKey
+      ) || null,
+    [departments, selectedKey]
   );
+
+  const selectedStatus = selectedDept ? getDepartmentStatus(selectedDept) : "";
 
   const savedPaise = useMemo(() => {
     if (!selectedDept) {
@@ -160,21 +213,40 @@ function ManageDepartmentsDialog({
     selectedDept && trimmedDescription !== originalDescription
   );
 
-  const replaceDepartmentInList = useCallback((updatedRecord) => {
-    setDepartments((prev) =>
-      sortDepartmentRecords(
-        prev.map((item) =>
-          item.id === updatedRecord.id ? updatedRecord : item
-        )
-      )
-    );
+  const upsertDepartmentInList = useCallback((record) => {
+    const normalized = normalizeDepartmentRecord(record);
+    setDepartments((prev) => {
+      let replaced = false;
+      const next = prev.map((item) => {
+        const matchesPersisted =
+          item.id !== null && item.id !== undefined && item.id === normalized.id;
+        const matchesTemplate =
+          (item.id === null || item.id === undefined) &&
+          normalized.department_template_id !== null &&
+          normalized.department_template_id !== undefined &&
+          item.department_template_id === normalized.department_template_id;
+
+        if (matchesPersisted || matchesTemplate) {
+          replaced = true;
+          return normalized;
+        }
+        return item;
+      });
+
+      if (!replaced) {
+        next.push(normalized);
+      }
+
+      return sortDepartmentRecords(next);
+    });
+    return normalized;
   }, []);
 
   const handleSelectDepartment = (event) => {
     clearTimers();
-    const rawValue = event.target.value;
-    if (!rawValue) {
-      setSelectedId(null);
+    const nextKey = event.target.value;
+    if (!nextKey) {
+      setSelectedKey("");
       setDescription("");
       setActionError("");
       setActionSuccess("");
@@ -184,9 +256,10 @@ function ManageDepartmentsDialog({
       return;
     }
 
-    const nextId = Number(rawValue);
-    const nextDept = departments.find((item) => item.id === nextId) || null;
-    setSelectedId(nextId);
+    const nextDept =
+      departments.find((item) => getDepartmentOptionKey(item) === nextKey) ||
+      null;
+    setSelectedKey(nextKey);
     setDescription(nextDept?.description || "");
     setActionError("");
     setActionSuccess("");
@@ -200,6 +273,54 @@ function ManageDepartmentsDialog({
     setIsLoadingList(true);
     setLoadError("");
     setReloadNonce((prev) => prev + 1);
+  };
+
+  const handleAddNotAddedDepartment = async () => {
+    if (!selectedDept || selectedStatus !== "NOT_ADDED" || isBusy) {
+      return;
+    }
+
+    clearTimers();
+
+    try {
+      setActiveAction("add");
+      setActionError("");
+      setActionSuccess("");
+
+      const created = await selectBuiltinDepartment(
+        productionId,
+        selectedDept.department_template_id
+      );
+      const normalized = upsertDepartmentInList(created);
+      setSelectedKey(getDepartmentOptionKey(normalized));
+      if (!isDescriptionDirty) {
+        setDescription(normalized.description || "");
+      }
+      setActionSuccess(`"${normalized.name}" added to this production.`);
+      onDepartmentMutated?.({
+        action: "add",
+        department: normalized,
+      });
+      onNotify?.({
+        type: "success",
+        title: "Department added",
+        message: `${normalized.name} is now active in this production.`,
+      });
+
+      successTimerRef.current = setTimeout(() => {
+        successTimerRef.current = null;
+        setActionSuccess("");
+      }, ACTION_SUCCESS_DISMISS_MS);
+    } catch (err) {
+      const fieldErrors = extractApiFieldErrors(err);
+      setActionError(
+        fieldErrors.name ||
+          fieldErrors.allocated_amount ||
+          extractApiErrorMessage(err, "Unable to add department.")
+      );
+    } finally {
+      setActiveAction("");
+    }
   };
 
   const handleSaveDescription = async (event) => {
@@ -217,27 +338,48 @@ function ManageDepartmentsDialog({
 
     clearTimers();
 
+    const wasNotAdded = selectedStatus === "NOT_ADDED";
+    let createdDepartment = null;
+    let mutationNotified = false;
+
     try {
       setActiveAction("save");
       setActionError("");
       setActionSuccess("");
 
+      let targetDepartmentId = selectedDept.id;
+
+      if (wasNotAdded) {
+        const created = await selectBuiltinDepartment(
+          productionId,
+          selectedDept.department_template_id
+        );
+        createdDepartment = normalizeDepartmentRecord(created);
+
+        const normalizedCreated = upsertDepartmentInList(created);
+        setSelectedKey(getDepartmentOptionKey(normalizedCreated));
+
+        targetDepartmentId = normalizedCreated.id;
+      }
+
       const updated = await updateDepartmentDescription(
         productionId,
-        selectedDept.id,
+        targetDepartmentId,
         trimmedDescription
       );
-      replaceDepartmentInList(updated);
-      setDescription(updated.description || "");
-      setActionSuccess(`Saved description for "${updated.name}".`);
+      const normalizedUpdated = upsertDepartmentInList(updated);
+      setSelectedKey(getDepartmentOptionKey(normalizedUpdated));
+      setDescription(normalizedUpdated.description || "");
+      setActionSuccess(`Saved description for "${normalizedUpdated.name}".`);
+      mutationNotified = true;
       onDepartmentMutated?.({
-        action: "save",
-        department: updated,
+        action: wasNotAdded ? "add" : "save",
+        department: normalizedUpdated,
       });
       onNotify?.({
         type: "success",
         title: "Description updated",
-        message: `Updated description for ${updated.name}.`,
+        message: `Updated description for ${normalizedUpdated.name}.`,
       });
 
       closeTimerRef.current = setTimeout(() => {
@@ -245,9 +387,16 @@ function ManageDepartmentsDialog({
         onClose();
       }, SAVE_AUTO_CLOSE_MS);
     } catch (err) {
+      if (createdDepartment !== null && !mutationNotified) {
+        onDepartmentMutated?.({
+          action: "add",
+          department: createdDepartment,
+        });
+      }
       const fieldErrors = extractApiFieldErrors(err);
       setActionError(
         fieldErrors.description ||
+          fieldErrors.name ||
           extractApiErrorMessage(err, "Unable to update department description.")
       );
     } finally {
@@ -256,7 +405,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleRequestDelete = () => {
-    if (!selectedDept || !selectedDept.is_active || isBusy) {
+    if (!selectedDept || selectedStatus !== "ACTIVE" || isBusy) {
       return;
     }
 
@@ -286,7 +435,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleConfirmDelete = async () => {
-    if (!selectedDept || isBusy) {
+    if (!selectedDept || selectedDept.id === null || isBusy) {
       return;
     }
 
@@ -302,18 +451,19 @@ function ManageDepartmentsDialog({
         selectedDept.id
       );
       setIsConfirmDeleteOpen(false);
-      replaceDepartmentInList(deactivated);
+      const normalized = upsertDepartmentInList(deactivated);
+      setSelectedKey(getDepartmentOptionKey(normalized));
       setActionSuccess(
-        `"${deactivated.name}" removed from this production. You can restore it anytime below.`
+        `"${normalized.name}" removed from this production. You can restore it anytime below.`
       );
       onDepartmentMutated?.({
         action: "delete",
-        department: deactivated,
+        department: normalized,
       });
       onNotify?.({
         type: "info",
         title: "Department deleted",
-        message: `${deactivated.name} removed from this production.`,
+        message: `${normalized.name} removed from this production.`,
       });
 
       successTimerRef.current = setTimeout(() => {
@@ -333,7 +483,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleRestore = async () => {
-    if (!selectedDept || selectedDept.is_active || isBusy) {
+    if (!selectedDept || selectedStatus !== "INACTIVE" || isBusy) {
       return;
     }
 
@@ -348,16 +498,17 @@ function ManageDepartmentsDialog({
         productionId,
         selectedDept.id
       );
-      replaceDepartmentInList(restored);
-      setActionSuccess(`"${restored.name}" restored to this production.`);
+      const normalized = upsertDepartmentInList(restored);
+      setSelectedKey(getDepartmentOptionKey(normalized));
+      setActionSuccess(`"${normalized.name}" restored to this production.`);
       onDepartmentMutated?.({
         action: "restore",
-        department: restored,
+        department: normalized,
       });
       onNotify?.({
         type: "success",
         title: "Department restored",
-        message: `${restored.name} is active again in this production.`,
+        message: `${normalized.name} is active again in this production.`,
       });
 
       successTimerRef.current = setTimeout(() => {
@@ -444,11 +595,10 @@ function ManageDepartmentsDialog({
           ) : departments.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-sm font-medium text-foreground">
-                No departments added to this production yet.
+                No departments available to manage.
               </p>
               <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                Allocate an amount to any built-in department or create a Custom
-                Department first to manage it here.
+                Create a Custom Department first or try reloading this production.
               </p>
               <div className="mt-5 flex justify-end">
                 <button
@@ -472,17 +622,20 @@ function ManageDepartmentsDialog({
                 </label>
                 <select
                   id={selectId}
-                  value={selectedId ?? ""}
+                  value={selectedKey}
                   disabled={isBusy}
                   onChange={handleSelectDepartment}
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
                 >
                   <option value="">Select a department</option>
-                  {departments.map((dept) => (
-                    <option key={dept.id} value={dept.id}>
-                      {dept.is_active ? dept.name : `${dept.name} (Inactive)`}
-                    </option>
-                  ))}
+                  {departments.map((dept) => {
+                    const optionKey = getDepartmentOptionKey(dept);
+                    return (
+                      <option key={optionKey} value={optionKey}>
+                        {formatDepartmentOptionLabel(dept)}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -542,36 +695,53 @@ function ManageDepartmentsDialog({
               {/* Footer: Status Action Left (when selected) + Cancel & Save Changes Right */}
               <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  {selectedDept &&
-                    (selectedDept.is_active ? (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={handleRequestDelete}
-                        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-destructive/30 bg-background px-3.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50 sm:w-auto"
-                      >
-                        {activeAction === "delete" ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <Trash2 size={14} />
-                        )}
-                        Delete Department
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={handleRestore}
-                        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 disabled:opacity-50 dark:text-blue-300 sm:w-auto"
-                      >
-                        {activeAction === "restore" ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <RotateCcw size={14} />
-                        )}
-                        Restore Department
-                      </button>
-                    ))}
+                  {selectedDept && selectedStatus === "ACTIVE" && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={handleRequestDelete}
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-destructive/30 bg-background px-3.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50 sm:w-auto"
+                    >
+                      {activeAction === "delete" ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      Delete Department
+                    </button>
+                  )}
+
+                  {selectedDept && selectedStatus === "NOT_ADDED" && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={handleAddNotAddedDepartment}
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300 sm:w-auto"
+                    >
+                      {activeAction === "add" ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Plus size={14} />
+                      )}
+                      Add Department
+                    </button>
+                  )}
+
+                  {selectedDept && selectedStatus === "INACTIVE" && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={handleRestore}
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 disabled:opacity-50 dark:text-blue-300 sm:w-auto"
+                    >
+                      {activeAction === "restore" ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <RotateCcw size={14} />
+                      )}
+                      Restore Department
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2">
