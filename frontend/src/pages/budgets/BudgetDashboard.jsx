@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
-import { AlertCircle, Clapperboard, RefreshCw } from "lucide-react";
+import { AlertCircle, Clapperboard, RefreshCw, Wallet } from "lucide-react";
 
 import AddCustomDepartmentModal from "../../components/budgets/AddCustomDepartmentModal";
 import BudgetDepartmentList from "../../components/budgets/BudgetDepartmentList";
@@ -243,6 +243,10 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
 
       setOverview(updatedOverview);
       applyOverviewState(updatedOverview);
+
+      // Clear search and reset filters to show all departments after saving.
+      setSearchQuery("");
+      setFilterMode("all");
       setIsSaveConfirmOpen(false);
 
       setToast({
@@ -317,7 +321,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary sm:h-12 sm:w-12"
             aria-hidden="true"
           >
-            <Clapperboard size={22} strokeWidth={1.8} />
+            <Wallet size={22} strokeWidth={1.8} />
           </div>
 
           <div className="min-w-0">

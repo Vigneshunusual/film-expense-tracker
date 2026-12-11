@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   Clapperboard,
   Wallet,
+  CalendarDays,
   Receipt,
   Users,
   ArrowLeftRight,
@@ -48,9 +49,11 @@ function sortProductionsByPriority(list) {
   return [...list].sort((a, b) => {
     const rankA = PRODUCTION_STATUS_ORDER[a.status] ?? 99
     const rankB = PRODUCTION_STATUS_ORDER[b.status] ?? 99
+
     if (rankA !== rankB) {
       return rankA - rankB
     }
+
     return 0
   })
 }
@@ -247,6 +250,11 @@ function DashboardLayout() {
           icon: Wallet,
         },
         {
+          name: "Schedule",
+          path: "/schedule",
+          icon: CalendarDays,
+        },
+        {
           name: "Expenses",
           path: "/expenses",
           icon: Receipt,
@@ -306,6 +314,7 @@ function DashboardLayout() {
 
     const routeLabels = {
       "/budgets": "Budgets",
+      "/schedule": "Schedule",
       "/expenses": "Expenses",
       "/vendors": "Vendors",
       "/payments": "Payments",
@@ -374,12 +383,12 @@ function DashboardLayout() {
     setProductionSearch("")
   }
 
-  const normalizedPath = location.pathname.replace(/\/+$/, "") || "/";
+  const normalizedPath = location.pathname.replace(/\/+$/, "") || "/"
 
   const showProductionSelector =
     normalizedPath !== "/productions" &&
     !normalizedPath.startsWith("/productions/") &&
-    normalizedPath !== "/budgets";
+    normalizedPath !== "/budgets"
 
   const showNoProductionNotice =
     isProductionMenuOpen &&
@@ -765,6 +774,7 @@ function DashboardLayout() {
                                     <p className="truncate text-sm font-medium">
                                       {production.name}
                                     </p>
+
                                     <ProductionStatusBadge
                                       status={production.status}
                                       className="px-2 py-0.5 text-[10px]"
@@ -879,7 +889,7 @@ function DashboardLayout() {
                 onClick={() =>
                   setIsNotificationOpen((previous) => !previous)
                 }
-                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-background transition-colors hover:bg-accent hover:text-accent-foreground sm:h-10 sm:w-10"
+                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-background transition-colors hover:bg-accent hover:text-foreground sm:h-10 sm:w-10"
               >
                 <Bell size={18} />
               </button>

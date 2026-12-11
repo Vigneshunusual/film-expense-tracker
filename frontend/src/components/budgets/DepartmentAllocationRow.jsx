@@ -1,3 +1,4 @@
+
 import { useEffect, useRef } from "react";
 
 import {
@@ -126,12 +127,6 @@ export default function DepartmentAllocationRow({
             <h3 className="text-sm font-semibold text-foreground">
               {item.name}
             </h3>
-
-            {item.is_custom && (
-              <span className="inline-flex items-center rounded-full border border-purple-500/25 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-purple-700 dark:text-purple-300">
-                Custom
-              </span>
-            )}
 
             {isDirty && (
               <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
