@@ -20,12 +20,13 @@ from django.db.models import Max, Prefetch, Q
 from django.db.models.functions import Lower, Trim
 from rest_framework.exceptions import NotFound, ValidationError
 
-from budgets.models import DepartmentTemplate
+from budgets.models import DepartmentBudget, DepartmentTemplate
+from budgets.services import resolve_department_description
 from productions.models import Production
 
 from .models import (
     Schedule,
-    ScheduleCustomDepartment,
+    ScheduleCustomSubcategory,
     ScheduleDayDepartment,
     ScheduleEstimateItem,
     ScheduleEstimateItemComponent,
@@ -68,8 +69,6 @@ RATE_MODE_DEFAULT_UNITS = {
     ScheduleEstimateItem.CalculationMode.HOURS_RATE: "Hour",
     ScheduleEstimateItem.CalculationMode.CALL_SHEET_RATE: "Call Sheet",
 }
-
-ALLOWED_CODE_RETRY_CONSTRAINTS = frozenset({"unique_sched_custom_dept_code_ci"})
 
 
 # ============================================================
@@ -148,41 +147,6 @@ def _get_unique_violation_constraint(exc):
         return None
     diag = getattr(cause, "diag", None)
     return getattr(diag, "constraint_name", None) if diag else None
-
-
-def _save_with_code_retry(
-    save_fn,
-    constraint_name,
-    max_attempts=5,
-    *,
-    duplicate_name_constraint=None,
-    duplicate_name_message=None,
-):
-    if constraint_name not in ALLOWED_CODE_RETRY_CONSTRAINTS:
-        raise ValueError(f"Unsupported code retry constraint: {constraint_name}")
-
-    last_exc = None
-    for _ in range(max_attempts):
-        try:
-            with transaction.atomic():
-                return save_fn()
-        except IntegrityError as exc:
-            violated = _get_unique_violation_constraint(exc)
-            if violated == constraint_name:
-                last_exc = exc
-                continue
-            if (
-                duplicate_name_constraint
-                and duplicate_name_message
-                and violated == duplicate_name_constraint
-            ):
-                raise _validation_error(
-                    duplicate_name_message,
-                    code="DUPLICATE_NAME",
-                    field="name",
-                ) from exc
-            raise
-    raise last_exc
 
 
 def _normalized_name(value):
@@ -286,7 +250,7 @@ def _get_day_department_or_404(shooting_day, day_dept_id, *, lock=False):
             pk=day_dept_id,
             shooting_day=shooting_day,
         )
-        .select_related("department_template", "custom_department")
+        .select_related("department_budget__department_template")
     )
     if lock:
         qs = qs.select_for_update(of=("self",))
@@ -578,21 +542,26 @@ def create_estimate_revision(
 
 
 # ============================================================
-# LIBRARY & CUSTOM DEPARTMENTS
+# LIBRARY & AVAILABLE PRODUCTION DEPARTMENTS (FROM BUDGET)
 # ============================================================
 
-def get_schedule_library():
-    """Return active global DepartmentTemplates with nested ScheduleSubcategoryTemplates."""
+def get_schedule_library(department_template_id=None):
+    """
+    Return active global DepartmentTemplates with nested ScheduleSubcategoryTemplates.
+    Optionally filtered to a single department_template_id.
+    """
     subcat_qs = ScheduleSubcategoryTemplate.objects.filter(
         is_active=True
     ).order_by("sort_order", "name")
 
+    dept_qs = DepartmentTemplate.objects.filter(is_active=True)
+    if department_template_id is not None:
+        dept_qs = dept_qs.filter(pk=department_template_id)
+
     departments = list(
-        DepartmentTemplate.objects.filter(is_active=True)
-        .prefetch_related(
+        dept_qs.prefetch_related(
             Prefetch("schedule_subcategory_templates", queryset=subcat_qs)
-        )
-        .order_by("sort_order", "name")
+        ).order_by("sort_order", "name")
     )
 
     return [
@@ -619,216 +588,339 @@ def get_schedule_library():
     ]
 
 
-def list_schedule_custom_departments(production_id, organization):
+def list_available_schedule_departments(production_id, organization):
+    """
+    Retrieve all active production departments (built-in and custom) from
+    budgets.DepartmentBudget without reading or modifying allocated_amount.
+    """
     production = _get_production_or_404(production_id, organization)
-    return list(
-        ScheduleCustomDepartment.objects.filter(
+    dept_budgets = list(
+        DepartmentBudget.objects.filter(
             production=production,
             is_active=True,
-        ).order_by("sort_order", "name")
+        )
+        .select_related("department_template")
+        .order_by("sort_order", "name")
     )
+    return [
+        {
+            "id": dept.id,
+            "department_budget_id": dept.id,
+            "production_id": dept.production_id,
+            "department_template_id": dept.department_template_id,
+            "is_custom": dept.department_template_id is None,
+            "name": dept.name,
+            "code": dept.code,
+            "description": resolve_department_description(dept),
+            "sort_order": dept.sort_order,
+        }
+        for dept in dept_budgets
+    ]
 
 
-def _create_or_get_custom_department_locked(
-    production,
+# ============================================================
+# PRODUCTION CUSTOM SUBCATEGORY LIBRARY
+# ============================================================
+
+def _serialize_custom_subcategory(custom_subcat):
+    dept_budget = custom_subcat.department_budget
+    return {
+        "id": custom_subcat.id,
+        "production_id": custom_subcat.production_id,
+        "department_budget_id": custom_subcat.department_budget_id,
+        "department_name": dept_budget.name,
+        "department_template_id": dept_budget.department_template_id,
+        "name": custom_subcat.name,
+        "code": custom_subcat.code,
+        "is_active": custom_subcat.is_active,
+        "sort_order": custom_subcat.sort_order,
+        "created_at": custom_subcat.created_at,
+        "updated_at": custom_subcat.updated_at,
+    }
+
+
+def list_production_custom_subcategories(
+    production_id,
+    organization,
     *,
+    department_budget_id=None,
+    include_inactive=False,
+):
+    """
+    List production-scoped reusable custom subcategories, optionally filtered
+    to one active Budget department of that production.
+    """
+    production = _get_production_or_404(production_id, organization)
+    qs = ScheduleCustomSubcategory.objects.filter(
+        production=production,
+    ).select_related("department_budget")
+
+    if not include_inactive:
+        qs = qs.filter(is_active=True)
+
+    if department_budget_id is not None:
+        dept_budget = DepartmentBudget.objects.filter(
+            pk=department_budget_id,
+            production=production,
+        ).first()
+        if dept_budget is None:
+            raise NotFound("Budget department not found in this production.")
+        qs = qs.filter(department_budget=dept_budget)
+
+    return [
+        _serialize_custom_subcategory(csub)
+        for csub in qs.order_by("department_budget__sort_order", "sort_order", "name", "id")
+    ]
+
+
+def _ensure_no_builtin_subcategory_collision(department_budget, cleaned_name):
+    if department_budget.department_template_id is None:
+        return
+    norm = _normalized_name(cleaned_name)
+    if (
+        ScheduleSubcategoryTemplate.objects.filter(
+            department_template_id=department_budget.department_template_id,
+            is_active=True,
+        )
+        .annotate(norm=Lower(Trim("name")))
+        .filter(norm=norm)
+        .exists()
+    ):
+        raise _validation_error(
+            f'"{cleaned_name}" is already a built-in subcategory for {department_budget.name}.',
+            code="DUPLICATE_SUBCATEGORY_TEMPLATE",
+            field="name",
+        )
+
+
+def _get_or_create_custom_subcategory_locked(
+    production,
+    department_budget,
     name,
-    description="",
+    *,
+    sort_order=None,
     user=None,
-    reuse_existing=False,
 ):
     cleaned_name = (name or "").strip()
     if not cleaned_name:
         raise _validation_error(
-            "Custom department name is required.",
-            code="NAME_REQUIRED",
+            "Subcategory name is required.",
+            code="SUBCATEGORY_NAME_REQUIRED",
             field="name",
         )
 
-    norm_name = _normalized_name(cleaned_name)
+    _ensure_no_builtin_subcategory_collision(department_budget, cleaned_name)
 
-    builtin_match = (
-        DepartmentTemplate.objects.filter(is_active=True)
-        .annotate(norm=Lower(Trim("name")))
-        .filter(norm=norm_name)
-        .first()
-    )
-    if builtin_match is not None:
-        raise _validation_error(
-            f'"{cleaned_name}" matches a built-in department template. Select the '
-            f"built-in department instead.",
-            code="DUPLICATE_BUILTIN_DEPARTMENT",
-            field="name",
-        )
-
+    norm = _normalized_name(cleaned_name)
     existing = (
-        ScheduleCustomDepartment.objects.filter(production=production)
+        ScheduleCustomSubcategory.objects.select_for_update()
+        .filter(
+            production=production,
+            department_budget=department_budget,
+        )
         .annotate(norm=Lower(Trim("name")))
-        .filter(norm=norm_name)
+        .filter(norm=norm)
         .first()
     )
     if existing is not None:
-        if existing.is_active:
-            if reuse_existing:
-                return existing
-            raise _validation_error(
-                f'A custom department named "{cleaned_name}" already exists in '
-                f"this production.",
-                code="DUPLICATE_DEPARTMENT_NAME",
-                field="name",
-            )
-        existing.is_active = True
-        if description:
-            existing.description = description.strip()
-        existing.save(update_fields=["is_active", "description", "updated_at"])
-        return existing
+        update_fields = []
+        if not existing.is_active:
+            existing.is_active = True
+            update_fields.append("is_active")
+        if sort_order is not None and existing.sort_order != sort_order:
+            existing.sort_order = sort_order
+            update_fields.append("sort_order")
+        if update_fields:
+            update_fields.append("updated_at")
+            existing.save(update_fields=update_fields)
+        return existing, False
 
-    max_order = (
-        ScheduleCustomDepartment.objects.filter(production=production).aggregate(
-            m=Max("sort_order")
-        )["m"]
-        or 200
-    )
-
-    def _create():
-        obj = ScheduleCustomDepartment(
-            production=production,
-            name=cleaned_name,
-            code="",
-            description=(description or "").strip(),
-            is_active=True,
-            sort_order=max_order + 10,
-            created_by=user,
+    resolved_sort = sort_order
+    if resolved_sort is None:
+        max_order = (
+            ScheduleCustomSubcategory.objects.filter(
+                production=production,
+                department_budget=department_budget,
+            ).aggregate(m=Max("sort_order"))["m"]
+            or 200
         )
-        obj.save()
-        return obj
+        resolved_sort = max_order + 10
 
-    return _save_with_code_retry(
-        _create,
-        "unique_sched_custom_dept_code_ci",
-        duplicate_name_constraint="unique_sched_custom_dept_name_ci",
-        duplicate_name_message=(
-            f'A custom department named "{cleaned_name}" already exists in '
-            f"this production."
-        ),
+    obj = ScheduleCustomSubcategory.objects.create(
+        production=production,
+        department_budget=department_budget,
+        name=cleaned_name,
+        code="",
+        is_active=True,
+        sort_order=resolved_sort,
+        created_by=user,
     )
+    return obj, True
 
 
 @transaction.atomic
-def create_schedule_custom_department(
+def create_production_custom_subcategory(
     production_id,
     organization,
     *,
+    department_budget_id,
     name,
-    description="",
+    sort_order=None,
     user=None,
 ):
+    """
+    Create (or reactivate) a production-level reusable custom subcategory under
+    an active DepartmentBudget of the current production.
+    """
     production = _lock_writable_production(production_id, organization)
-    return _create_or_get_custom_department_locked(
-        production,
-        name=name,
-        description=description,
-        user=user,
-        reuse_existing=False,
+    dept_budget = (
+        DepartmentBudget.objects.select_related("department_template")
+        .filter(
+            pk=department_budget_id,
+            production=production,
+            is_active=True,
+        )
+        .first()
     )
+    if dept_budget is None:
+        raise _validation_error(
+            "Selected Budget department was not found or is inactive in this production.",
+            code="DEPARTMENT_BUDGET_NOT_FOUND",
+            field="department_budget_id",
+        )
+
+    cleaned_name = (name or "").strip()
+    if not cleaned_name:
+        raise _validation_error(
+            "Custom subcategory name is required.",
+            code="SUBCATEGORY_NAME_REQUIRED",
+            field="name",
+        )
+
+    existing_active = (
+        ScheduleCustomSubcategory.objects.select_for_update()
+        .filter(
+            production=production,
+            department_budget=dept_budget,
+            is_active=True,
+        )
+        .annotate(norm=Lower(Trim("name")))
+        .filter(norm=_normalized_name(cleaned_name))
+        .first()
+    )
+    if existing_active is not None:
+        raise _validation_error(
+            f'Custom subcategory "{cleaned_name}" already exists for '
+            f'{dept_budget.name} in this production.',
+            code="DUPLICATE_CUSTOM_SUBCATEGORY",
+            field="name",
+        )
+
+    obj, _ = _get_or_create_custom_subcategory_locked(
+        production,
+        dept_budget,
+        cleaned_name,
+        sort_order=sort_order,
+        user=user,
+    )
+    return _serialize_custom_subcategory(obj)
 
 
 @transaction.atomic
-def update_schedule_custom_department(
+def update_production_custom_subcategory(
     production_id,
-    custom_dept_id,
+    custom_subcat_id,
     organization,
     *,
     name=None,
-    description=None,
+    is_active=None,
+    sort_order=None,
 ):
     production = _lock_writable_production(production_id, organization)
-    custom_dept = (
-        ScheduleCustomDepartment.objects.select_for_update()
-        .filter(pk=custom_dept_id, production=production, is_active=True)
+    obj = (
+        ScheduleCustomSubcategory.objects.select_for_update()
+        .select_related("department_budget")
+        .filter(pk=custom_subcat_id, production=production)
         .first()
     )
-    if custom_dept is None:
-        raise NotFound("Custom department not found in this production.")
+    if obj is None:
+        raise NotFound("Custom subcategory not found in this production.")
 
     update_fields = ["updated_at"]
-
     if name is not None:
         cleaned_name = name.strip()
         if not cleaned_name:
             raise _validation_error(
-                "Custom department name is required.",
-                code="NAME_REQUIRED",
+                "Custom subcategory name is required.",
+                code="SUBCATEGORY_NAME_REQUIRED",
                 field="name",
             )
-        norm = _normalized_name(cleaned_name)
+        _ensure_no_builtin_subcategory_collision(obj.department_budget, cleaned_name)
         if (
-            DepartmentTemplate.objects.filter(is_active=True)
+            ScheduleCustomSubcategory.objects.filter(
+                production=production,
+                department_budget=obj.department_budget,
+            )
+            .exclude(pk=obj.pk)
             .annotate(norm=Lower(Trim("name")))
-            .filter(norm=norm)
+            .filter(norm=_normalized_name(cleaned_name))
             .exists()
         ):
             raise _validation_error(
-                f'"{cleaned_name}" matches a built-in department template.',
-                code="DUPLICATE_BUILTIN_DEPARTMENT",
+                f'Custom subcategory "{cleaned_name}" already exists for '
+                f"{obj.department_budget.name}.",
+                code="DUPLICATE_CUSTOM_SUBCATEGORY",
                 field="name",
             )
-        if (
-            ScheduleCustomDepartment.objects.filter(production=production)
-            .exclude(pk=custom_dept.pk)
-            .annotate(norm=Lower(Trim("name")))
-            .filter(norm=norm)
-            .exists()
-        ):
-            raise _validation_error(
-                f'A custom department named "{cleaned_name}" already exists.',
-                code="DUPLICATE_DEPARTMENT_NAME",
-                field="name",
-            )
-        custom_dept.name = cleaned_name
+        obj.name = cleaned_name
         update_fields.append("name")
 
-    if description is not None:
-        custom_dept.description = description.strip()
-        update_fields.append("description")
+    if is_active is not None:
+        obj.is_active = bool(is_active)
+        update_fields.append("is_active")
 
-    custom_dept.save(update_fields=update_fields)
+    if sort_order is not None:
+        obj.sort_order = sort_order
+        update_fields.append("sort_order")
 
-    if "name" in update_fields:
-        ScheduleDayDepartment.objects.filter(custom_department=custom_dept).update(
-            name=custom_dept.name
-        )
+    obj.save(update_fields=update_fields)
+    if name is not None:
+        for linked_sub in ScheduleSubcategory.objects.filter(custom_subcategory=obj):
+            if not (
+                ScheduleSubcategory.objects.filter(day_department=linked_sub.day_department)
+                .exclude(pk=linked_sub.pk)
+                .annotate(norm=Lower(Trim("name")))
+                .filter(norm=_normalized_name(obj.name))
+                .exists()
+            ):
+                linked_sub.name = obj.name
+                linked_sub.save(update_fields=["name", "updated_at"])
 
-    return custom_dept
+    return _serialize_custom_subcategory(obj)
 
 
 @transaction.atomic
-def delete_schedule_custom_department(
+def delete_production_custom_subcategory(
     production_id,
-    custom_dept_id,
+    custom_subcat_id,
     organization,
 ):
     production = _lock_writable_production(production_id, organization)
-    custom_dept = (
-        ScheduleCustomDepartment.objects.select_for_update()
-        .filter(pk=custom_dept_id, production=production, is_active=True)
+    obj = (
+        ScheduleCustomSubcategory.objects.select_for_update()
+        .filter(pk=custom_subcat_id, production=production)
         .first()
     )
-    if custom_dept is None:
-        raise NotFound("Custom department not found in this production.")
+    if obj is None:
+        raise NotFound("Custom subcategory not found in this production.")
 
-    in_use = (
-        custom_dept.schedule_day_departments.exists()
-        or custom_dept.schedule_shared_costs.exists()
-    )
-    if in_use:
+    if obj.schedule_subcategories.exists() or obj.schedule_shared_costs.exists():
         raise _validation_error(
-            f'Cannot delete "{custom_dept.name}" because it is used in existing '
-            f"shooting days or shared costs.",
-            code="CUSTOM_DEPARTMENT_IN_USE",
+            f'Cannot delete custom subcategory "{obj.name}" because it is currently '
+            f"used in one or more shooting days or shared costs. Deactivate it instead.",
+            code="CUSTOM_SUBCATEGORY_IN_USE",
         )
-
-    custom_dept.delete()
+    obj.delete()
 
 
 # ============================================================
@@ -848,8 +940,7 @@ def _load_schedule_tree(schedule):
     ).order_by("sort_order", "name", "id")
     day_depts_qs = (
         ScheduleDayDepartment.objects.select_related(
-            "department_template",
-            "custom_department",
+            "department_budget__department_template",
         )
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
@@ -884,17 +975,15 @@ def _compute_schedule_metrics(schedule):
             day_total += dept_total
 
             if day.status != ShootingDay.Status.CANCELLED:
-                dept_key = (
-                    f"T:{day_dept.department_template_id}"
-                    if day_dept.department_template_id
-                    else f"C:{day_dept.custom_department_id}"
-                )
+                dept_budget = day_dept.department_budget
+                dept_key = f"DB:{dept_budget.id}"
                 entry = dept_rollup.setdefault(
                     dept_key,
                     {
                         "department_key": dept_key,
-                        "department_template_id": day_dept.department_template_id,
-                        "custom_department_id": day_dept.custom_department_id,
+                        "department_budget_id": dept_budget.id,
+                        "department_template_id": dept_budget.department_template_id,
+                        "is_custom": dept_budget.department_template_id is None,
                         "name": day_dept.name,
                         "code": day_dept.code,
                         "sort_order": day_dept.sort_order,
@@ -1218,6 +1307,40 @@ def restore_schedule(production_id, schedule_id, organization, *, user=None):
     return get_schedule_detail(production.id, schedule.id, organization)
 
 
+@transaction.atomic
+def delete_schedule(production_id, schedule_id, organization):
+    """
+    Safely delete a Schedule only when it is DRAFT/PLANNED and has no estimate
+    items, shared costs, or revision history. Otherwise require archiving.
+    """
+    production = _lock_writable_production(production_id, organization)
+    schedule = _get_schedule_or_404(production, schedule_id, lock=True)
+
+    if schedule.status not in {Schedule.Status.DRAFT, Schedule.Status.PLANNED}:
+        raise _validation_error(
+            "Only draft or planned schedules can be deleted. Archive this "
+            "schedule instead.",
+            code="SCHEDULE_DELETE_FORBIDDEN",
+        )
+
+    has_financials = (
+        ScheduleEstimateItem.objects.filter(
+            subcategory__day_department__shooting_day__schedule=schedule
+        ).exists()
+        or schedule.shared_costs.exists()
+        or schedule.estimate_revisions.exists()
+    )
+    if has_financials:
+        raise _validation_error(
+            "Cannot delete a schedule with estimates, shared costs, or revision "
+            "history. Archive it instead.",
+            code="SCHEDULE_HAS_FINANCIAL_HISTORY",
+        )
+
+    schedule.shooting_days.all().delete()
+    schedule.delete()
+
+
 # ============================================================
 # SHOOTING DAYS & EXTENSION DAYS
 # ============================================================
@@ -1252,8 +1375,7 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
     for src_dept in source_depts:
         dst_dept = ScheduleDayDepartment.objects.create(
             shooting_day=target_day,
-            department_template=src_dept.department_template,
-            custom_department=src_dept.custom_department,
+            department_budget=src_dept.department_budget,
             name=src_dept.name,
             code=src_dept.code,
             sort_order=src_dept.sort_order,
@@ -1263,6 +1385,7 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
             dst_sub = ScheduleSubcategory.objects.create(
                 day_department=dst_dept,
                 subcategory_template=src_sub.subcategory_template,
+                custom_subcategory=src_sub.custom_subcategory,
                 name=src_sub.name,
                 code=src_sub.code,
                 sort_order=src_sub.sort_order,
@@ -1571,7 +1694,7 @@ def get_shooting_day_detail(production_id, schedule_id, day_id, organization):
     )
     day_depts = list(
         ScheduleDayDepartment.objects.filter(shooting_day=day)
-        .select_related("department_template", "custom_department")
+        .select_related("department_budget__department_template")
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
     )
@@ -1590,12 +1713,13 @@ def get_shooting_day_detail(production_id, schedule_id, day_id, organization):
                 dept_total += item.estimated_amount
 
         daily_estimated_total += dept_total
+        dept_budget = dd.department_budget
         departments_payload.append(
             {
                 "id": dd.id,
-                "department_template_id": dd.department_template_id,
-                "custom_department_id": dd.custom_department_id,
-                "is_custom": dd.custom_department_id is not None,
+                "department_budget_id": dept_budget.id,
+                "department_template_id": dept_budget.department_template_id,
+                "is_custom": dept_budget.department_template_id is None,
                 "name": dd.name,
                 "code": dd.code,
                 "sort_order": dd.sort_order,
@@ -1653,6 +1777,7 @@ def update_shooting_day_info(
     _, schedule = _lock_writable_schedule(production_id, schedule_id, organization)
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
+    if "call_sheet" in payload and payload["call_sheet"] is not None:
         cs_data = payload["call_sheet"]
         call_sheet_obj, _ = ShootingDayCallSheet.objects.get_or_create(
             shooting_day=day
@@ -1837,42 +1962,19 @@ def update_shooting_day_info(
 # DAY DEPARTMENTS & SCREEN 4 ESTIMATE EDITOR
 # ============================================================
 
-def _get_or_create_day_department(
-    day,
-    *,
-    department_template=None,
-    custom_department=None,
-):
-    if department_template is not None:
-        existing = ScheduleDayDepartment.objects.filter(
-            shooting_day=day,
-            department_template=department_template,
-        ).first()
-        if existing is not None:
-            return existing, False
-        day_dept = ScheduleDayDepartment.objects.create(
-            shooting_day=day,
-            department_template=department_template,
-            custom_department=None,
-            name=department_template.name,
-            code=department_template.code,
-            sort_order=department_template.sort_order,
-        )
-        return day_dept, True
-
+def _get_or_create_day_department(day, *, department_budget):
     existing = ScheduleDayDepartment.objects.filter(
         shooting_day=day,
-        custom_department=custom_department,
+        department_budget=department_budget,
     ).first()
     if existing is not None:
         return existing, False
     day_dept = ScheduleDayDepartment.objects.create(
         shooting_day=day,
-        department_template=None,
-        custom_department=custom_department,
-        name=custom_department.name,
-        code=custom_department.code,
-        sort_order=custom_department.sort_order,
+        department_budget=department_budget,
+        name=department_budget.name,
+        code=department_budget.code,
+        sort_order=department_budget.sort_order,
     )
     return day_dept, True
 
@@ -1884,10 +1986,7 @@ def add_department_to_shooting_day(
     day_id,
     organization,
     *,
-    department_template_id=None,
-    custom_department_id=None,
-    custom_name="",
-    custom_description="",
+    department_budget_id,
     notes="",
     user=None,
 ):
@@ -1899,50 +1998,25 @@ def add_department_to_shooting_day(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
 
-    dept_tmpl = None
-    custom_dept = None
-
-    if department_template_id is not None:
-        dept_tmpl = DepartmentTemplate.objects.filter(
-            pk=department_template_id,
-            is_active=True,
-        ).first()
-        if dept_tmpl is None:
-            raise _validation_error(
-                "Built-in department template not found or inactive.",
-                code="TEMPLATE_NOT_FOUND",
-                field="department_template_id",
-            )
-    elif custom_department_id is not None:
-        custom_dept = ScheduleCustomDepartment.objects.filter(
-            pk=custom_department_id,
+    dept_budget = (
+        DepartmentBudget.objects.select_related("department_template")
+        .filter(
+            pk=department_budget_id,
             production=production,
             is_active=True,
-        ).first()
-        if custom_dept is None:
-            raise _validation_error(
-                "Custom department not found in this production.",
-                code="CUSTOM_DEPARTMENT_NOT_FOUND",
-                field="custom_department_id",
-            )
-    elif (custom_name or "").strip():
-        custom_dept = _create_or_get_custom_department_locked(
-            production,
-            name=custom_name,
-            description=custom_description,
-            user=user,
-            reuse_existing=True,
         )
-    else:
+        .first()
+    )
+    if dept_budget is None:
         raise _validation_error(
-            "Provide department_template_id, custom_department_id, or custom_name.",
-            code="DEPARTMENT_SOURCE_REQUIRED",
+            "Department was not found in this production's active Budget departments.",
+            code="DEPARTMENT_BUDGET_NOT_FOUND",
+            field="department_budget_id",
         )
 
     day_dept, created = _get_or_create_day_department(
         day,
-        department_template=dept_tmpl,
-        custom_department=custom_dept,
+        department_budget=dept_budget,
     )
     if not created:
         raise _validation_error(
@@ -1964,6 +2038,41 @@ def add_department_to_shooting_day(
         day_dept.id,
         organization,
     )
+
+
+@transaction.atomic
+def remove_department_from_shooting_day(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    organization,
+    *,
+    user=None,
+):
+    """
+    Safely remove a department from a shooting day only when it has no saved
+    active estimate items or shared-cost allocations.
+    """
+    _, schedule = _lock_writable_schedule(production_id, schedule_id, organization)
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    has_items = ScheduleEstimateItem.objects.filter(
+        subcategory__day_department=day_dept,
+        is_active=True,
+    ).exists()
+    if has_items:
+        raise _validation_error(
+            f'Cannot remove "{day_dept.name}" while it contains estimate items. '
+            f"Delete its items or manage linked shared costs first.",
+            code="DAY_DEPARTMENT_HAS_ITEMS",
+        )
+
+    day_dept.delete()
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
 
 
 def get_day_department_estimate(
@@ -1991,6 +2100,7 @@ def get_day_department_estimate(
 
     all_day_depts = list(
         ScheduleDayDepartment.objects.filter(shooting_day=day)
+        .select_related("department_budget__department_template")
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
     )
@@ -2053,7 +2163,8 @@ def get_day_department_estimate(
                     {
                         "id": sub.id,
                         "subcategory_template_id": sub.subcategory_template_id,
-                        "is_custom": sub.subcategory_template_id is None,
+                        "custom_subcategory_id": sub.custom_subcategory_id,
+                        "is_custom": sub.custom_subcategory_id is not None,
                         "name": sub.name,
                         "code": sub.code,
                         "sort_order": sub.sort_order,
@@ -2066,9 +2177,10 @@ def get_day_department_estimate(
         day_departments_nav.append(
             {
                 "id": dd.id,
+                "department_budget_id": dd.department_budget_id,
                 "name": dd.name,
                 "code": dd.code,
-                "is_custom": dd.custom_department_id is not None,
+                "is_custom": dd.department_budget.department_template_id is None,
                 "estimated_total": dd_total,
             }
         )
@@ -2076,8 +2188,11 @@ def get_day_department_estimate(
             target_subcategories = dd_subcats
             department_total = dd_total
 
+    dept_budget = day_dept.department_budget
+    dept_template_id = dept_budget.department_template_id
+
     available_subcategories = []
-    if day_dept.department_template_id is not None:
+    if dept_template_id is not None:
         available_subcategories = [
             {
                 "id": tmpl.id,
@@ -2087,10 +2202,25 @@ def get_day_department_estimate(
                 "sort_order": tmpl.sort_order,
             }
             for tmpl in ScheduleSubcategoryTemplate.objects.filter(
-                department_template_id=day_dept.department_template_id,
+                department_template_id=dept_template_id,
                 is_active=True,
             ).order_by("sort_order", "name")
         ]
+
+    available_custom_subcategories = [
+        {
+            "id": csub.id,
+            "department_budget_id": csub.department_budget_id,
+            "name": csub.name,
+            "code": csub.code,
+            "sort_order": csub.sort_order,
+        }
+        for csub in ScheduleCustomSubcategory.objects.filter(
+            production=production,
+            department_budget=dept_budget,
+            is_active=True,
+        ).order_by("sort_order", "name", "id")
+    ]
 
     is_schedule_read_only = schedule.status in {
         Schedule.Status.COMPLETED,
@@ -2111,9 +2241,9 @@ def get_day_department_estimate(
             production.status in READ_ONLY_PRODUCTION_STATUSES
             or is_schedule_read_only
         ),
-        "department_template_id": day_dept.department_template_id,
-        "custom_department_id": day_dept.custom_department_id,
-        "is_custom": day_dept.custom_department_id is not None,
+        "department_budget_id": dept_budget.id,
+        "department_template_id": dept_template_id,
+        "is_custom": dept_template_id is None,
         "name": day_dept.name,
         "code": day_dept.code,
         "notes": day_dept.notes,
@@ -2121,6 +2251,7 @@ def get_day_department_estimate(
         "day_total": day_total,
         "day_departments": day_departments_nav,
         "available_subcategory_templates": available_subcategories,
+        "available_custom_subcategories": available_custom_subcategories,
         "subcategories": target_subcategories,
     }
 
@@ -2208,18 +2339,30 @@ def save_day_department_estimate(
     seen_subcat_ids = set()
     seen_subcat_names = set()
     seen_tmpl_ids = set()
+    seen_custom_ids = set()
     seen_item_ids = set()
     kept_subcat_ids = set()
 
     for sub_idx, sub_payload in enumerate(subcategories, start=1):
         sub_id = sub_payload.get("id")
         tmpl_id = sub_payload.get("subcategory_template_id")
+        custom_subcat_id = sub_payload.get("custom_subcategory_id")
         raw_sub_name = (sub_payload.get("name") or "").strip()
         sub_sort = sub_payload.get("sort_order") or sub_idx * 10
 
+        if tmpl_id is not None and custom_subcat_id is not None:
+            raise _validation_error(
+                "Provide either subcategory_template_id or custom_subcategory_id, not both.",
+                code="INVALID_SUBCATEGORY_SOURCE",
+                field="subcategories",
+            )
+
         sub_tmpl = None
+        custom_subcat = None
+        dept_budget = day_dept.department_budget
+        dept_template_id = dept_budget.department_template_id
         if tmpl_id is not None:
-            if day_dept.department_template_id is None:
+            if dept_template_id is None:
                 raise _validation_error(
                     "Built-in subcategory templates cannot be used on a custom "
                     "department.",
@@ -2228,7 +2371,7 @@ def save_day_department_estimate(
                 )
             sub_tmpl = ScheduleSubcategoryTemplate.objects.filter(
                 pk=tmpl_id,
-                department_template_id=day_dept.department_template_id,
+                department_template_id=dept_template_id,
                 is_active=True,
             ).first()
             if sub_tmpl is None:
@@ -2246,22 +2389,29 @@ def save_day_department_estimate(
             seen_tmpl_ids.add(tmpl_id)
             if not raw_sub_name:
                 raw_sub_name = sub_tmpl.name
-
-        if not raw_sub_name:
-            raise _validation_error(
-                "Subcategory name is required.",
-                code="SUBCATEGORY_NAME_REQUIRED",
-                field="subcategories",
-            )
-
-        norm_sub_name = _normalized_name(raw_sub_name)
-        if norm_sub_name in seen_subcat_names:
-            raise _validation_error(
-                f'Duplicate subcategory "{raw_sub_name}" in save payload.',
-                code="DUPLICATE_SUBCATEGORY",
-                field="subcategories",
-            )
-        seen_subcat_names.add(norm_sub_name)
+        elif custom_subcat_id is not None:
+            custom_subcat = ScheduleCustomSubcategory.objects.filter(
+                pk=custom_subcat_id,
+                production=production,
+                department_budget=dept_budget,
+                is_active=True,
+            ).first()
+            if custom_subcat is None:
+                raise _validation_error(
+                    f"Custom subcategory #{custom_subcat_id} does not belong to "
+                    f"{day_dept.name} in this production.",
+                    code="CUSTOM_SUBCATEGORY_NOT_FOUND",
+                    field="subcategories",
+                )
+            if custom_subcat_id in seen_custom_ids:
+                raise _validation_error(
+                    f'Duplicate custom subcategory "{custom_subcat.name}".',
+                    code="DUPLICATE_SUBCATEGORY",
+                    field="subcategories",
+                )
+            seen_custom_ids.add(custom_subcat_id)
+            if not raw_sub_name:
+                raw_sub_name = custom_subcat.name
 
         if sub_id is not None:
             sub_obj = existing_subcats.get(sub_id)
@@ -2278,13 +2428,53 @@ def save_day_department_estimate(
                     field="subcategories",
                 )
             seen_subcat_ids.add(sub_id)
+            if not raw_sub_name:
+                raw_sub_name = sub_obj.name
+            norm_sub_name = _normalized_name(raw_sub_name)
+            if norm_sub_name in seen_subcat_names:
+                raise _validation_error(
+                    f'Duplicate subcategory "{raw_sub_name}" in save payload.',
+                    code="DUPLICATE_SUBCATEGORY",
+                    field="subcategories",
+                )
+            seen_subcat_names.add(norm_sub_name)
             sub_obj.name = raw_sub_name
             sub_obj.sort_order = sub_sort
             sub_obj.save(update_fields=["name", "sort_order", "updated_at"])
         else:
+            if not raw_sub_name:
+                raise _validation_error(
+                    "Subcategory name is required.",
+                    code="SUBCATEGORY_NAME_REQUIRED",
+                    field="subcategories",
+                )
+            norm_sub_name = _normalized_name(raw_sub_name)
+            if norm_sub_name in seen_subcat_names:
+                raise _validation_error(
+                    f'Duplicate subcategory "{raw_sub_name}" in save payload.',
+                    code="DUPLICATE_SUBCATEGORY",
+                    field="subcategories",
+                )
+            seen_subcat_names.add(norm_sub_name)
+            if sub_tmpl is None and custom_subcat is None:
+                custom_subcat, _ = _get_or_create_custom_subcategory_locked(
+                    production,
+                    dept_budget,
+                    raw_sub_name,
+                    user=user,
+                )
+                if custom_subcat.id in seen_custom_ids:
+                    raise _validation_error(
+                        f'Duplicate custom subcategory "{custom_subcat.name}".',
+                        code="DUPLICATE_SUBCATEGORY",
+                        field="subcategories",
+                    )
+                seen_custom_ids.add(custom_subcat.id)
+                raw_sub_name = custom_subcat.name
             sub_obj = ScheduleSubcategory.objects.create(
                 day_department=day_dept,
                 subcategory_template=sub_tmpl,
+                custom_subcategory=custom_subcat,
                 name=raw_sub_name,
                 code="",
                 sort_order=sub_sort,
@@ -2524,29 +2714,813 @@ def save_day_department_estimate(
 
 
 # ============================================================
+# DAY SUBCATEGORY & INDIVIDUAL ITEM CRUD HELPERS
+# ============================================================
+
+def list_day_department_subcategories(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    organization,
+):
+    """
+    Return the day department's subcategories plus available built-in templates
+    (empty when DepartmentBudget is custom, i.e., department_template is NULL).
+    """
+    data = get_day_department_estimate(
+        production_id,
+        schedule_id,
+        day_id,
+        day_dept_id,
+        organization,
+    )
+    return {
+        "day_department_id": data["id"],
+        "department_budget_id": data["department_budget_id"],
+        "department_template_id": data["department_template_id"],
+        "is_custom": data["is_custom"],
+        "available_subcategory_templates": data["available_subcategory_templates"],
+        "available_custom_subcategories": data["available_custom_subcategories"],
+        "subcategories": data["subcategories"],
+    }
+
+
+def _resolve_subcategory_target_for_day_department(
+    production,
+    day_dept,
+    *,
+    subcategory_template_id=None,
+    custom_subcategory_id=None,
+    name="",
+    user=None,
+):
+    if subcategory_template_id is not None and custom_subcategory_id is not None:
+        raise _validation_error(
+            "Provide either subcategory_template_id or custom_subcategory_id, not both.",
+            code="INVALID_SUBCATEGORY_SOURCE",
+        )
+
+    dept_budget = day_dept.department_budget
+    dept_template_id = dept_budget.department_template_id
+    raw_name = (name or "").strip()
+    sub_tmpl = None
+    custom_subcat = None
+
+    if subcategory_template_id is not None:
+        if dept_template_id is None:
+            raise _validation_error(
+                "Built-in subcategory templates cannot be added to a custom "
+                "Budget department.",
+                code="INVALID_SUBCATEGORY_TEMPLATE",
+                field="subcategory_template_id",
+            )
+        sub_tmpl = ScheduleSubcategoryTemplate.objects.filter(
+            pk=subcategory_template_id,
+            department_template_id=dept_template_id,
+            is_active=True,
+        ).first()
+        if sub_tmpl is None:
+            raise _validation_error(
+                f"Subcategory template #{subcategory_template_id} does not belong "
+                f"to {day_dept.name}.",
+                code="SUBCATEGORY_TEMPLATE_NOT_FOUND",
+                field="subcategory_template_id",
+            )
+        if not raw_name:
+            raw_name = sub_tmpl.name
+    elif custom_subcategory_id is not None:
+        custom_subcat = ScheduleCustomSubcategory.objects.filter(
+            pk=custom_subcategory_id,
+            production=production,
+            department_budget=dept_budget,
+            is_active=True,
+        ).first()
+        if custom_subcat is None:
+            raise _validation_error(
+                f"Custom subcategory #{custom_subcategory_id} does not belong to "
+                f"{day_dept.name} in this production.",
+                code="CUSTOM_SUBCATEGORY_NOT_FOUND",
+                field="custom_subcategory_id",
+            )
+        if not raw_name:
+            raw_name = custom_subcat.name
+    else:
+        if not raw_name:
+            raise _validation_error(
+                "Subcategory name is required.",
+                code="SUBCATEGORY_NAME_REQUIRED",
+                field="name",
+            )
+        custom_subcat, _ = _get_or_create_custom_subcategory_locked(
+            production,
+            dept_budget,
+            raw_name,
+            user=user,
+        )
+        raw_name = custom_subcat.name
+
+    return sub_tmpl, custom_subcat, raw_name
+
+
+@transaction.atomic
+def add_subcategory_to_day_department(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    organization,
+    *,
+    subcategory_template_id=None,
+    custom_subcategory_id=None,
+    name="",
+    sort_order=None,
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(production_id, schedule_id, organization)
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    sub_tmpl, custom_subcat, cleaned_name = _resolve_subcategory_target_for_day_department(
+        production,
+        day_dept,
+        subcategory_template_id=subcategory_template_id,
+        custom_subcategory_id=custom_subcategory_id,
+        name=name,
+        user=user,
+    )
+
+    if (
+        sub_tmpl is not None
+        and ScheduleSubcategory.objects.filter(
+            day_department=day_dept,
+            subcategory_template=sub_tmpl,
+        ).exists()
+    ):
+        raise _validation_error(
+            f'Subcategory "{sub_tmpl.name}" is already added to {day_dept.name}.',
+            code="DUPLICATE_SUBCATEGORY",
+            field="subcategory_template_id",
+        )
+
+    if (
+        custom_subcat is not None
+        and ScheduleSubcategory.objects.filter(
+            day_department=day_dept,
+            custom_subcategory=custom_subcat,
+        ).exists()
+    ):
+        raise _validation_error(
+            f'Custom subcategory "{custom_subcat.name}" is already added to {day_dept.name}.',
+            code="DUPLICATE_SUBCATEGORY",
+            field="custom_subcategory_id",
+        )
+
+    if (
+        ScheduleSubcategory.objects.filter(day_department=day_dept)
+        .annotate(norm=Lower(Trim("name")))
+        .filter(norm=_normalized_name(cleaned_name))
+        .exists()
+    ):
+        raise _validation_error(
+            f'A subcategory named "{cleaned_name}" already exists under {day_dept.name}.',
+            code="DUPLICATE_SUBCATEGORY",
+            field="name",
+        )
+
+    resolved_sort = sort_order
+    if resolved_sort is None:
+        if sub_tmpl is not None:
+            resolved_sort = sub_tmpl.sort_order
+        elif custom_subcat is not None:
+            max_order = (
+                ScheduleSubcategory.objects.filter(day_department=day_dept).aggregate(
+                    m=Max("sort_order")
+                )["m"]
+                or 200
+            )
+            resolved_sort = max(custom_subcat.sort_order, max_order + 10)
+
+    sub_obj = ScheduleSubcategory.objects.create(
+        day_department=day_dept,
+        subcategory_template=sub_tmpl,
+        custom_subcategory=custom_subcat,
+        name=cleaned_name,
+        code="",
+        sort_order=resolved_sort,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    data = get_day_department_estimate(
+        production_id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+    for sub in data["subcategories"]:
+        if sub["id"] == sub_obj.id:
+            return sub
+    return None
+
+
+@transaction.atomic
+def update_day_department_subcategory(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    organization,
+    *,
+    name=None,
+    sort_order=None,
+    user=None,
+):
+    _, schedule = _lock_writable_schedule(production_id, schedule_id, organization)
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    update_fields = ["updated_at"]
+
+    if name is not None:
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise _validation_error(
+                "Subcategory name is required.",
+                code="SUBCATEGORY_NAME_REQUIRED",
+                field="name",
+            )
+        if (
+            ScheduleSubcategory.objects.filter(day_department=day_dept)
+            .exclude(pk=sub_obj.pk)
+            .annotate(norm=Lower(Trim("name")))
+            .filter(norm=_normalized_name(cleaned_name))
+            .exists()
+        ):
+            raise _validation_error(
+                f'A subcategory named "{cleaned_name}" already exists under {day_dept.name}.',
+                code="DUPLICATE_SUBCATEGORY",
+                field="name",
+            )
+        sub_obj.name = cleaned_name
+        update_fields.append("name")
+
+    if sort_order is not None:
+        sub_obj.sort_order = sort_order
+        update_fields.append("sort_order")
+
+    sub_obj.save(update_fields=update_fields)
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    data = get_day_department_estimate(
+        production_id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+    for sub in data["subcategories"]:
+        if sub["id"] == sub_obj.id:
+            return sub
+    return None
+
+
+@transaction.atomic
+def delete_day_department_subcategory(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    organization,
+    *,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    if sub_obj.items.filter(
+        is_active=True,
+        shared_cost_allocation__isnull=False,
+    ).exists():
+        raise _validation_error(
+            f'Cannot remove subcategory "{sub_obj.name}" because it contains a '
+            f"Shared Cost allocation.",
+            code="SHARED_COST_ITEM_LOCKED",
+        )
+
+    for item in sub_obj.items.filter(is_active=True).prefetch_related("components"):
+        create_estimate_revision(
+            production=production,
+            schedule=schedule,
+            shooting_day=day,
+            day_department=day_dept,
+            estimate_item=item,
+            department_name=day_dept.name,
+            subcategory_name=sub_obj.name,
+            item_name=item.item_name,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=item.estimated_amount,
+            new_amount=None,
+            previous_state=build_estimate_item_snapshot(item),
+            new_state=None,
+            reason=reason or f'Subcategory "{sub_obj.name}" removed',
+            changed_by=user,
+        )
+
+    sub_obj.delete()
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+
+def _create_item_and_revision(
+    *,
+    production,
+    schedule,
+    day,
+    day_dept,
+    sub_obj,
+    item_payload,
+    sort_order,
+    reason="",
+    user=None,
+):
+    item_name = (item_payload.get("item_name") or "").strip()
+    if not item_name:
+        raise _validation_error(
+            "Estimate item name is required.",
+            code="ITEM_NAME_REQUIRED",
+            field="item_name",
+        )
+    calc = compute_estimate_item_amounts(item_payload)
+    item_obj = ScheduleEstimateItem.objects.create(
+        subcategory=sub_obj,
+        item_name=item_name,
+        group_label=(item_payload.get("group_label") or "").strip(),
+        calculation_mode=calc["calculation_mode"],
+        base_mode=calc["base_mode"],
+        quantity=calc["quantity"],
+        unit=calc["unit"],
+        rate=calc["rate"],
+        fixed_amount=calc["fixed_amount"],
+        base_amount=calc["base_amount"],
+        components_total=calc["components_total"],
+        estimated_amount=calc["estimated_amount"],
+        original_estimated_amount=calc["estimated_amount"],
+        sort_order=sort_order,
+        notes=(item_payload.get("notes") or "").strip(),
+        created_by=user,
+        updated_by=user,
+    )
+    if calc["components"]:
+        ScheduleEstimateItemComponent.objects.bulk_create(
+            [
+                ScheduleEstimateItemComponent(
+                    estimate_item=item_obj,
+                    component_type=c["component_type"],
+                    label=c["label"],
+                    amount=c["amount"],
+                    sort_order=c["sort_order"],
+                )
+                for c in calc["components"]
+            ]
+        )
+
+    create_estimate_revision(
+        production=production,
+        schedule=schedule,
+        shooting_day=day,
+        day_department=day_dept,
+        estimate_item=item_obj,
+        department_name=day_dept.name,
+        subcategory_name=sub_obj.name,
+        item_name=item_obj.item_name,
+        action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+        previous_amount=None,
+        new_amount=item_obj.estimated_amount,
+        previous_state=None,
+        new_state=build_estimate_item_snapshot(item_obj),
+        reason=reason,
+        changed_by=user,
+    )
+    return item_obj
+
+
+def _update_item_and_revision(
+    *,
+    production,
+    schedule,
+    day,
+    day_dept,
+    sub_obj,
+    item_obj,
+    item_payload,
+    sort_order,
+    reason="",
+    user=None,
+):
+    item_name = (item_payload.get("item_name") or "").strip()
+    if not item_name:
+        raise _validation_error(
+            "Estimate item name is required.",
+            code="ITEM_NAME_REQUIRED",
+            field="item_name",
+        )
+
+    prev_amount = item_obj.estimated_amount
+    prev_state = build_estimate_item_snapshot(item_obj)
+    calc = compute_estimate_item_amounts(item_payload)
+
+    item_obj.subcategory = sub_obj
+    item_obj.item_name = item_name
+    item_obj.group_label = (item_payload.get("group_label") or "").strip()
+    item_obj.calculation_mode = calc["calculation_mode"]
+    item_obj.base_mode = calc["base_mode"]
+    item_obj.quantity = calc["quantity"]
+    item_obj.unit = calc["unit"]
+    item_obj.rate = calc["rate"]
+    item_obj.fixed_amount = calc["fixed_amount"]
+    item_obj.base_amount = calc["base_amount"]
+    item_obj.components_total = calc["components_total"]
+    item_obj.estimated_amount = calc["estimated_amount"]
+    item_obj.sort_order = sort_order
+    item_obj.notes = (item_payload.get("notes") or "").strip()
+    item_obj.updated_by = user
+    item_obj.save(
+        update_fields=[
+            "subcategory",
+            "item_name",
+            "group_label",
+            "calculation_mode",
+            "base_mode",
+            "quantity",
+            "unit",
+            "rate",
+            "fixed_amount",
+            "base_amount",
+            "components_total",
+            "estimated_amount",
+            "sort_order",
+            "notes",
+            "updated_by",
+            "updated_at",
+        ]
+    )
+
+    item_obj.components.all().delete()
+    if calc["components"]:
+        ScheduleEstimateItemComponent.objects.bulk_create(
+            [
+                ScheduleEstimateItemComponent(
+                    estimate_item=item_obj,
+                    component_type=c["component_type"],
+                    label=c["label"],
+                    amount=c["amount"],
+                    sort_order=c["sort_order"],
+                )
+                for c in calc["components"]
+            ]
+        )
+
+    new_state = build_estimate_item_snapshot(item_obj)
+    if new_state != prev_state:
+        create_estimate_revision(
+            production=production,
+            schedule=schedule,
+            shooting_day=day,
+            day_department=day_dept,
+            estimate_item=item_obj,
+            department_name=day_dept.name,
+            subcategory_name=sub_obj.name,
+            item_name=item_obj.item_name,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            previous_amount=prev_amount,
+            new_amount=item_obj.estimated_amount,
+            previous_state=prev_state,
+            new_state=new_state,
+            reason=reason,
+            changed_by=user,
+        )
+    return item_obj
+
+
+def _delete_item_and_revision(
+    *,
+    production,
+    schedule,
+    day,
+    day_dept,
+    item_obj,
+    reason="",
+    user=None,
+):
+    if item_obj.shared_cost_allocation_id is not None:
+        raise _validation_error(
+            f'Cannot delete "{item_obj.item_name}" because it is managed by '
+            f"a Shared Cost allocation.",
+            code="SHARED_COST_ITEM_LOCKED",
+        )
+
+    prev_state = build_estimate_item_snapshot(item_obj)
+    prev_amount = item_obj.estimated_amount
+    sub_name = item_obj.subcategory.name
+
+    create_estimate_revision(
+        production=production,
+        schedule=schedule,
+        shooting_day=day,
+        day_department=day_dept,
+        estimate_item=item_obj,
+        department_name=day_dept.name,
+        subcategory_name=sub_name,
+        item_name=item_obj.item_name,
+        action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+        previous_amount=prev_amount,
+        new_amount=None,
+        previous_state=prev_state,
+        new_state=None,
+        reason=reason,
+        changed_by=user,
+    )
+    item_obj.delete()
+
+
+@transaction.atomic
+def create_estimate_item(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    organization,
+    *,
+    payload,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    sort_order = payload.get("sort_order")
+    if sort_order is None:
+        max_sort = (
+            ScheduleEstimateItem.objects.filter(subcategory=sub_obj).aggregate(
+                m=Max("sort_order")
+            )["m"]
+            or 0
+        )
+        sort_order = max_sort + 10
+
+    _create_item_and_revision(
+        production=production,
+        schedule=schedule,
+        day=day,
+        day_dept=day_dept,
+        sub_obj=sub_obj,
+        item_payload=payload,
+        sort_order=sort_order,
+        reason=reason,
+        user=user,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def update_estimate_item(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    item_id,
+    organization,
+    *,
+    payload,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    item_obj = (
+        ScheduleEstimateItem.objects.select_for_update()
+        .select_related("subcategory")
+        .prefetch_related("components")
+        .filter(
+            pk=item_id,
+            subcategory__day_department=day_dept,
+            is_active=True,
+        )
+        .first()
+    )
+    if item_obj is None:
+        raise NotFound("Estimate item not found in this day department.")
+
+    if item_obj.shared_cost_allocation_id is not None:
+        raise _validation_error(
+            f'"{item_obj.item_name}" is linked to a multi-day Shared Cost. '
+            f"Edit or remove it through Shared Costs.",
+            code="SHARED_COST_ITEM_LOCKED",
+        )
+
+    target_sub = item_obj.subcategory
+    if payload.get("subcategory_id") is not None:
+        target_sub = ScheduleSubcategory.objects.filter(
+            pk=payload["subcategory_id"],
+            day_department=day_dept,
+        ).first()
+        if target_sub is None:
+            raise _validation_error(
+                "Target subcategory does not belong to this day department.",
+                code="SUBCATEGORY_NOT_FOUND",
+                field="subcategory_id",
+            )
+
+    merged_payload = {
+        "item_name": item_obj.item_name,
+        "group_label": item_obj.group_label,
+        "calculation_mode": item_obj.calculation_mode,
+        "base_mode": item_obj.base_mode,
+        "quantity": item_obj.quantity,
+        "unit": item_obj.unit,
+        "rate": item_obj.rate,
+        "fixed_amount": item_obj.fixed_amount,
+        "notes": item_obj.notes,
+        "components": [
+            {
+                "component_type": comp.component_type,
+                "label": comp.label,
+                "amount": comp.amount,
+                "sort_order": comp.sort_order,
+            }
+            for comp in item_obj.components.all()
+        ],
+    }
+    merged_payload.update(payload)
+
+    _update_item_and_revision(
+        production=production,
+        schedule=schedule,
+        day=day,
+        day_dept=day_dept,
+        sub_obj=target_sub,
+        item_obj=item_obj,
+        item_payload=merged_payload,
+        sort_order=payload.get("sort_order", item_obj.sort_order),
+        reason=reason,
+        user=user,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def delete_estimate_item(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    item_id,
+    organization,
+    *,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+
+    item_obj = (
+        ScheduleEstimateItem.objects.select_for_update()
+        .select_related("subcategory")
+        .prefetch_related("components")
+        .filter(
+            pk=item_id,
+            subcategory__day_department=day_dept,
+            is_active=True,
+        )
+        .first()
+    )
+    if item_obj is None:
+        raise NotFound("Estimate item not found in this day department.")
+
+    _delete_item_and_revision(
+        production=production,
+        schedule=schedule,
+        day=day,
+        day_dept=day_dept,
+        item_obj=item_obj,
+        reason=reason,
+        user=user,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+# ============================================================
 # SHARED COSTS & ALLOCATION SYNC (ANTI-DOUBLE-COUNTING)
 # ============================================================
 
 def _serialize_shared_cost(shared_cost):
-    dept_name = (
-        shared_cost.department_template.name
-        if shared_cost.department_template
-        else shared_cost.custom_department.name
-    )
+    dept_budget = shared_cost.department_budget
+    csub = shared_cost.custom_subcategory
     subcat_name = (
         shared_cost.subcategory_template.name
         if shared_cost.subcategory_template
-        else shared_cost.custom_subcategory_name
+        else (csub.name if csub else "")
     )
     return {
         "id": shared_cost.id,
         "schedule_id": shared_cost.schedule_id,
         "title": shared_cost.title,
-        "department_template_id": shared_cost.department_template_id,
-        "custom_department_id": shared_cost.custom_department_id,
-        "department_name": dept_name,
+        "department_budget_id": dept_budget.id,
+        "department_template_id": dept_budget.department_template_id,
+        "is_custom_department": dept_budget.department_template_id is None,
+        "department_name": dept_budget.name,
         "subcategory_template_id": shared_cost.subcategory_template_id,
-        "custom_subcategory_name": shared_cost.custom_subcategory_name,
+        "custom_subcategory_id": shared_cost.custom_subcategory_id,
+        "custom_subcategory_name": csub.name if csub else "",
         "subcategory_name": subcat_name,
         "total_amount": shared_cost.total_amount,
         "allocation_method": shared_cost.allocation_method,
@@ -2580,9 +3554,9 @@ def list_shared_costs(production_id, schedule_id, organization):
     shared_costs = (
         ScheduleSharedCost.objects.filter(schedule=schedule)
         .select_related(
-            "department_template",
-            "custom_department",
+            "department_budget__department_template",
             "subcategory_template",
+            "custom_subcategory",
         )
         .prefetch_related("allocations__shooting_day", "allocations__estimate_item")
         .order_by("-created_at", "id")
@@ -2596,9 +3570,9 @@ def get_shared_cost_detail(production_id, schedule_id, shared_cost_id, organizat
     sc = (
         ScheduleSharedCost.objects.filter(pk=shared_cost_id, schedule=schedule)
         .select_related(
-            "department_template",
-            "custom_department",
+            "department_budget__department_template",
             "subcategory_template",
+            "custom_subcategory",
         )
         .prefetch_related("allocations__shooting_day", "allocations__estimate_item")
         .first()
@@ -2614,82 +3588,73 @@ def _resolve_shared_cost_targets(
     payload,
     *,
     existing=None,
+    user=None,
 ):
-    dept_tmpl_id = payload.get(
-        "department_template_id",
-        existing.department_template_id if existing else None,
+    dept_budget_id = payload.get(
+        "department_budget_id",
+        existing.department_budget_id if existing else None,
     )
-    custom_dept_id = payload.get(
-        "custom_department_id",
-        existing.custom_department_id if existing else None,
-    )
-
-    if (dept_tmpl_id is None) == (custom_dept_id is None):
+    if dept_budget_id is None:
         raise _validation_error(
-            "Provide either department_template_id or custom_department_id.",
-            code="INVALID_DEPARTMENT_TARGET",
+            "department_budget_id is required.",
+            code="DEPARTMENT_BUDGET_REQUIRED",
+            field="department_budget_id",
         )
 
-    dept_tmpl = None
-    custom_dept = None
-    if dept_tmpl_id is not None:
-        dept_tmpl = DepartmentTemplate.objects.filter(
-            pk=dept_tmpl_id,
-            is_active=True,
-        ).first()
-        if dept_tmpl is None:
-            raise _validation_error(
-                "Department template not found or inactive.",
-                code="TEMPLATE_NOT_FOUND",
-                field="department_template_id",
-            )
-    else:
-        custom_dept = ScheduleCustomDepartment.objects.filter(
-            pk=custom_dept_id,
+    dept_budget = (
+        DepartmentBudget.objects.select_related("department_template")
+        .filter(
+            pk=dept_budget_id,
             production=production,
             is_active=True,
-        ).first()
-        if custom_dept is None:
-            raise _validation_error(
-                "Custom department not found in this production.",
-                code="CUSTOM_DEPARTMENT_NOT_FOUND",
-                field="custom_department_id",
-            )
-
-    subcat_tmpl_id = payload.get(
-        "subcategory_template_id",
-        existing.subcategory_template_id
-        if existing and "custom_subcategory_name" not in payload
-        else None,
-    )
-    custom_subcat_name = (
-        payload.get("custom_subcategory_name")
-        if "custom_subcategory_name" in payload
-        else (
-            existing.custom_subcategory_name
-            if existing and subcat_tmpl_id is None
-            else ""
         )
+        .first()
     )
-    custom_subcat_name = (custom_subcat_name or "").strip()
-
-    if (subcat_tmpl_id is None) == (custom_subcat_name == ""):
+    if dept_budget is None:
         raise _validation_error(
-            "Provide either subcategory_template_id or custom_subcategory_name.",
+            "Department was not found in this production's active Budget departments.",
+            code="DEPARTMENT_BUDGET_NOT_FOUND",
+            field="department_budget_id",
+        )
+
+    has_target_input = any(
+        k in payload
+        for k in ("subcategory_template_id", "custom_subcategory_id", "custom_subcategory_name")
+    )
+    if existing is not None and not has_target_input:
+        subcat_tmpl_id = existing.subcategory_template_id
+        custom_subcat_id = existing.custom_subcategory_id
+        custom_subcat_name = ""
+    else:
+        subcat_tmpl_id = payload.get("subcategory_template_id")
+        custom_subcat_id = payload.get("custom_subcategory_id")
+        custom_subcat_name = (payload.get("custom_subcategory_name") or "").strip()
+
+    chosen_count = (
+        int(subcat_tmpl_id is not None)
+        + int(custom_subcat_id is not None)
+        + int(custom_subcat_name != "")
+    )
+    if chosen_count != 1:
+        raise _validation_error(
+            "Provide exactly one of subcategory_template_id, custom_subcategory_id, "
+            "or custom_subcategory_name.",
             code="INVALID_SUBCATEGORY_TARGET",
         )
 
     subcat_tmpl = None
+    custom_subcat = None
     if subcat_tmpl_id is not None:
-        if dept_tmpl is None:
+        if dept_budget.department_template_id is None:
             raise _validation_error(
-                "Built-in subcategory template requires a built-in department.",
+                "Built-in subcategory templates cannot be used with a custom "
+                "Budget department.",
                 code="INVALID_SUBCATEGORY_TARGET",
                 field="subcategory_template_id",
             )
         subcat_tmpl = ScheduleSubcategoryTemplate.objects.filter(
             pk=subcat_tmpl_id,
-            department_template=dept_tmpl,
+            department_template_id=dept_budget.department_template_id,
             is_active=True,
         ).first()
         if subcat_tmpl is None:
@@ -2698,8 +3663,29 @@ def _resolve_shared_cost_targets(
                 code="SUBCATEGORY_TEMPLATE_NOT_FOUND",
                 field="subcategory_template_id",
             )
+    elif custom_subcat_id is not None:
+        custom_subcat = ScheduleCustomSubcategory.objects.filter(
+            pk=custom_subcat_id,
+            production=production,
+            department_budget=dept_budget,
+            is_active=True,
+        ).first()
+        if custom_subcat is None:
+            raise _validation_error(
+                "Custom subcategory does not belong to the selected department "
+                "in this production.",
+                code="CUSTOM_SUBCATEGORY_NOT_FOUND",
+                field="custom_subcategory_id",
+            )
+    else:
+        custom_subcat, _ = _get_or_create_custom_subcategory_locked(
+            production,
+            dept_budget,
+            custom_subcat_name,
+            user=user,
+        )
 
-    return dept_tmpl, custom_dept, subcat_tmpl, custom_subcat_name
+    return dept_budget, subcat_tmpl, custom_subcat
 
 
 def _compute_equal_split_allocations(total_amount, days):
@@ -2724,12 +3710,21 @@ def _get_or_create_day_subcategory_for_shared_cost(day_dept, shared_cost):
         return ScheduleSubcategory.objects.create(
             day_department=day_dept,
             subcategory_template=tmpl,
+            custom_subcategory=None,
             name=tmpl.name,
             code=tmpl.code,
             sort_order=tmpl.sort_order,
         )
 
-    norm = _normalized_name(shared_cost.custom_subcategory_name)
+    csub = shared_cost.custom_subcategory
+    sub = ScheduleSubcategory.objects.filter(
+        day_department=day_dept,
+        custom_subcategory=csub,
+    ).first()
+    if sub is not None:
+        return sub
+
+    norm = _normalized_name(csub.name)
     sub = (
         ScheduleSubcategory.objects.filter(day_department=day_dept)
         .annotate(norm=Lower(Trim("name")))
@@ -2748,9 +3743,10 @@ def _get_or_create_day_subcategory_for_shared_cost(day_dept, shared_cost):
     return ScheduleSubcategory.objects.create(
         day_department=day_dept,
         subcategory_template=None,
-        name=shared_cost.custom_subcategory_name,
+        custom_subcategory=csub,
+        name=csub.name,
         code="",
-        sort_order=max_order + 10,
+        sort_order=max(csub.sort_order, max_order + 10),
     )
 
 
@@ -2832,8 +3828,7 @@ def _sync_shared_cost_allocations(
     for day, amount in day_allocations:
         day_dept, _ = _get_or_create_day_department(
             day,
-            department_template=shared_cost.department_template,
-            custom_department=shared_cost.custom_department,
+            department_budget=shared_cost.department_budget,
         )
         subcat = _get_or_create_day_subcategory_for_shared_cost(
             day_dept,
@@ -3077,10 +4072,11 @@ def create_shared_cost(
         payload.get("total_amount"),
         field_name="total_amount",
     )
-    dept_tmpl, custom_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
+    dept_budget, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
         schedule,
         payload,
+        user=user,
     )
     day_allocations = _validate_shared_cost_days_and_amounts(
         schedule,
@@ -3090,10 +4086,9 @@ def create_shared_cost(
 
     shared_cost = ScheduleSharedCost.objects.create(
         schedule=schedule,
-        department_template=dept_tmpl,
-        custom_department=custom_dept,
+        department_budget=dept_budget,
         subcategory_template=subcat_tmpl,
-        custom_subcategory_name=custom_subcat,
+        custom_subcategory=custom_subcat,
         title=title,
         total_amount=total_amount,
         allocation_method=payload.get(
@@ -3168,17 +4163,15 @@ def update_shared_cost(
         else shared_cost.total_amount
     )
 
-    dept_tmpl, custom_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
+    dept_budget, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
         schedule,
         payload,
         existing=shared_cost,
+        user=user,
     )
 
-    target_changed = (
-        dept_tmpl != shared_cost.department_template
-        or custom_dept != shared_cost.custom_department
-    )
+    target_changed = dept_budget != shared_cost.department_budget
     if target_changed:
         # Remove previous items if switching departments so no orphan items remain
         for old_alloc in shared_cost.allocations.select_related(
@@ -3224,10 +4217,9 @@ def update_shared_cost(
 
     shared_cost.title = title
     shared_cost.total_amount = total_amount
-    shared_cost.department_template = dept_tmpl
-    shared_cost.custom_department = custom_dept
+    shared_cost.department_budget = dept_budget
     shared_cost.subcategory_template = subcat_tmpl
-    shared_cost.custom_subcategory_name = custom_subcat
+    shared_cost.custom_subcategory = custom_subcat
     shared_cost.allocation_method = merged_payload["allocation_method"]
     if "notes" in payload:
         shared_cost.notes = (payload["notes"] or "").strip()
@@ -3399,15 +4391,15 @@ def get_schedule_comparison(production_id, schedule_id, organization):
         day_lines = 0
 
         for dd in day.day_departments.all():
-            dept_key = (
-                f"T:{dd.department_template_id}"
-                if dd.department_template_id
-                else f"C:{dd.custom_department_id}"
-            )
+            dept_budget = dd.department_budget
+            dept_key = f"DB:{dept_budget.id}"
             dept_entry = dept_map.setdefault(
                 dept_key,
                 {
                     "department_key": dept_key,
+                    "department_budget_id": dept_budget.id,
+                    "department_template_id": dept_budget.department_template_id,
+                    "is_custom": dept_budget.department_template_id is None,
                     "name": dd.name,
                     "code": dd.code,
                     "sort_order": dd.sort_order,

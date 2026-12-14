@@ -1,3 +1,1178 @@
-from django.test import TestCase
+from datetime import date
+from decimal import Decimal
 
-# Create your tests here.
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from accounts.models import Organization, OrganizationMembership, User
+from budgets.models import DepartmentBudget, DepartmentTemplate
+from productions.models import Production
+
+from .models import (
+    Schedule,
+    ScheduleCustomSubcategory,
+    ScheduleEstimateItem,
+    ScheduleEstimateRevision,
+    ScheduleSubcategory,
+    ScheduleSubcategoryTemplate,
+    ShootingDay,
+)
+
+
+class ScheduleModuleAPITestBase(APITestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(name="LEO Studios")
+        self.other_org = Organization.objects.create(name="Rival Pictures")
+
+        self.owner = User.objects.create_user(
+            username="sched_owner",
+            email="sched_owner@test.com",
+            password="TestPassword123!",
+        )
+        self.manager = User.objects.create_user(
+            username="sched_manager",
+            email="sched_manager@test.com",
+            password="TestPassword123!",
+        )
+        self.accountant = User.objects.create_user(
+            username="sched_accountant",
+            email="sched_accountant@test.com",
+            password="TestPassword123!",
+        )
+        self.outsider = User.objects.create_user(
+            username="sched_outsider",
+            email="sched_outsider@test.com",
+            password="TestPassword123!",
+        )
+        self.no_org_user = User.objects.create_user(
+            username="sched_noorg",
+            email="sched_noorg@test.com",
+            password="TestPassword123!",
+        )
+
+        OrganizationMembership.objects.create(
+            user=self.owner,
+            organization=self.org,
+            role=OrganizationMembership.Role.OWNER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.manager,
+            organization=self.org,
+            role=OrganizationMembership.Role.MANAGER,
+        )
+        OrganizationMembership.objects.create(
+            user=self.accountant,
+            organization=self.org,
+            role=OrganizationMembership.Role.ACCOUNTANT,
+        )
+        OrganizationMembership.objects.create(
+            user=self.outsider,
+            organization=self.other_org,
+            role=OrganizationMembership.Role.OWNER,
+        )
+
+        self.leo = Production.objects.create(
+            organization=self.org,
+            name="LEO",
+            code="LEO-001",
+            status=Production.Status.ACTIVE,
+            start_date=date(2026, 5, 1),
+            total_budget=Decimal("10000000.00"),
+        )
+        self.vikram = Production.objects.create(
+            organization=self.org,
+            name="VIKRAM",
+            code="VIK-001",
+            status=Production.Status.PLANNED,
+            start_date=date(2026, 8, 1),
+            total_budget=Decimal("5000000.00"),
+        )
+        self.completed_prod = Production.objects.create(
+            organization=self.org,
+            name="Completed Film",
+            code="CMP-001",
+            status=Production.Status.COMPLETED,
+            start_date=date(2026, 9, 1),
+            total_budget=Decimal("1000000.00"),
+        )
+        self.archived_prod = Production.objects.create(
+            organization=self.org,
+            name="Archived Film",
+            code="ARC-001",
+            status=Production.Status.ARCHIVED,
+            start_date=date(2026, 10, 1),
+            total_budget=Decimal("1000000.00"),
+        )
+        self.other_org_prod = Production.objects.create(
+            organization=self.other_org,
+            name="Other Org Film",
+            code="OTH-001",
+            status=Production.Status.ACTIVE,
+            start_date=date(2026, 11, 1),
+            total_budget=Decimal("2000000.00"),
+        )
+
+        self.camera_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+            code="CAMERA",
+            defaults={"name": "Camera", "sort_order": 10, "is_active": True},
+        )
+        self.lighting_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+            code="LIGHTING",
+            defaults={"name": "Lighting", "sort_order": 20, "is_active": True},
+        )
+        self.food_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+            code="FOOD",
+            defaults={"name": "Food", "sort_order": 30, "is_active": True},
+        )
+
+        self.cam_hire_tmpl, _ = ScheduleSubcategoryTemplate.objects.get_or_create(
+            department_template=self.camera_tmpl,
+            code="CAMERA_HIRE",
+            defaults={
+                "name": "Camera Hire",
+                "default_unit": "Day",
+                "sort_order": 10,
+                "is_active": True,
+            },
+        )
+        self.cam_batta_tmpl, _ = ScheduleSubcategoryTemplate.objects.get_or_create(
+            department_template=self.camera_tmpl,
+            code="CAMERA_BATTA",
+            defaults={
+                "name": "Camera Batta",
+                "default_unit": "Call Sheet",
+                "sort_order": 20,
+                "is_active": True,
+            },
+        )
+        self.light_hire_tmpl, _ = ScheduleSubcategoryTemplate.objects.get_or_create(
+            department_template=self.lighting_tmpl,
+            code="LIGHT_HIRE",
+            defaults={
+                "name": "Light Hire",
+                "default_unit": "Day",
+                "sort_order": 10,
+                "is_active": True,
+            },
+        )
+
+        # Budget departments owned by Budget Module for LEO
+        self.leo_camera_budget = DepartmentBudget.objects.create(
+            production=self.leo,
+            department_template=self.camera_tmpl,
+            name="Camera",
+            code="CAMERA",
+            allocated_amount=Decimal("1000000.00"),
+            is_active=True,
+            sort_order=10,
+        )
+        self.leo_lighting_budget = DepartmentBudget.objects.create(
+            production=self.leo,
+            department_template=self.lighting_tmpl,
+            name="Lighting",
+            code="LIGHTING",
+            allocated_amount=Decimal("500000.00"),
+            is_active=True,
+            sort_order=20,
+        )
+        self.leo_drone_budget = DepartmentBudget.objects.create(
+            production=self.leo,
+            department_template=None,
+            name="Drone Unit",
+            code="DRONE_UNIT",
+            allocated_amount=Decimal("250000.00"),
+            is_active=True,
+            sort_order=200,
+        )
+        self.leo_inactive_budget = DepartmentBudget.objects.create(
+            production=self.leo,
+            department_template=self.food_tmpl,
+            name="Food",
+            code="FOOD",
+            allocated_amount=Decimal("300000.00"),
+            is_active=False,
+            sort_order=30,
+        )
+
+        # Budget departments for VIKRAM & Completed & Other Org
+        self.vikram_camera_budget = DepartmentBudget.objects.create(
+            production=self.vikram,
+            department_template=self.camera_tmpl,
+            name="Camera",
+            code="CAMERA",
+            allocated_amount=Decimal("400000.00"),
+            is_active=True,
+            sort_order=10,
+        )
+        self.completed_camera_budget = DepartmentBudget.objects.create(
+            production=self.completed_prod,
+            department_template=self.camera_tmpl,
+            name="Camera",
+            code="CAMERA",
+            allocated_amount=Decimal("100000.00"),
+            is_active=True,
+            sort_order=10,
+        )
+        self.other_org_camera_budget = DepartmentBudget.objects.create(
+            production=self.other_org_prod,
+            department_template=self.camera_tmpl,
+            name="Camera",
+            code="CAMERA",
+            allocated_amount=Decimal("100000.00"),
+            is_active=True,
+            sort_order=10,
+        )
+
+    def _schedules_url(self, prod_id, suffix=""):
+        return f"/api/productions/{prod_id}/schedules/{suffix}"
+
+
+class ScheduleLibraryAndDepartmentsTest(ScheduleModuleAPITestBase):
+    def test_library_returns_builtin_templates_and_filters_by_department(self):
+        self.client.force_authenticate(self.accountant)
+        res = self.client.get("/api/schedules/library/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        cam_entry = next(d for d in res.data if d["id"] == self.camera_tmpl.id)
+        sub_names = {s["name"] for s in cam_entry["subcategories"]}
+        self.assertIn("Camera Hire", sub_names)
+        self.assertIn("Camera Batta", sub_names)
+
+        filtered = self.client.get(
+            f"/api/schedules/library/?department_template_id={self.camera_tmpl.id}"
+        )
+        self.assertEqual(filtered.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(filtered.data), 1)
+        self.assertEqual(filtered.data[0]["id"], self.camera_tmpl.id)
+
+    def test_available_departments_come_exclusively_from_active_budget_departments(self):
+        self.client.force_authenticate(self.manager)
+        res = self.client.get(self._schedules_url(self.leo.id, "departments/"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        dept_ids = {d["department_budget_id"] for d in res.data}
+        self.assertEqual(
+            dept_ids,
+            {
+                self.leo_camera_budget.id,
+                self.leo_lighting_budget.id,
+                self.leo_drone_budget.id,
+            },
+        )
+        self.assertNotIn(self.leo_inactive_budget.id, dept_ids)
+        self.assertNotIn(self.vikram_camera_budget.id, dept_ids)
+
+        drone_entry = next(
+            d for d in res.data if d["department_budget_id"] == self.leo_drone_budget.id
+        )
+        self.assertTrue(drone_entry["is_custom"])
+        self.assertIsNone(drone_entry["department_template_id"])
+
+
+class ScheduleLifecycleTest(ScheduleModuleAPITestBase):
+    def test_create_schedule_generates_exact_days_with_null_dates(self):
+        self.client.force_authenticate(self.owner)
+        res1 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 7},
+            format="json",
+        )
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res1.data["schedule_number"], 1)
+        self.assertEqual(res1.data["shooting_days_count"], 7)
+        self.assertEqual(len(res1.data["days"]), 7)
+        self.assertEqual([d["day_number"] for d in res1.data["days"]], list(range(1, 8)))
+        for day in res1.data["days"]:
+            self.assertIsNone(day["shoot_date"])
+            self.assertFalse(day["is_extension"])
+
+        # User-defined count > 7 (e.g., 10 days) and independent Schedule 2
+        res2 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 2", "planned_days_count": 10, "notes": "Second sked"},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res2.data["schedule_number"], 2)
+        self.assertEqual(res2.data["shooting_days_count"], 10)
+        self.assertEqual([d["day_number"] for d in res2.data["days"]], list(range(1, 11)))
+
+        # Duplicate CI name rejected in same production, allowed in different production
+        dup = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "  schedule 1  ", "planned_days_count": 5},
+            format="json",
+        )
+        self.assertEqual(dup.status_code, status.HTTP_400_BAD_REQUEST)
+
+        other_prod_same_name = self.client.post(
+            self._schedules_url(self.vikram.id),
+            {"name": "Schedule 1", "planned_days_count": 5},
+            format="json",
+        )
+        self.assertEqual(other_prod_same_name.status_code, status.HTTP_201_CREATED)
+
+    def test_extension_days_optional_dates_cancelled_day_archive_and_delete(self):
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 7},
+            format="json",
+        ).data
+        sid = sched["id"]
+        day1_id = sched["days"][0]["id"]
+        day2_id = sched["days"][1]["id"]
+        day4_id = sched["days"][3]["id"]
+
+        # Assign non-consecutive shooting dates and leave Day 3 null
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/"),
+                {"shoot_date": "2026-12-01"},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(self.leo.id, f"{sid}/days/{day2_id}/"),
+                {"shoot_date": "2026-12-02"},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(self.leo.id, f"{sid}/days/{day4_id}/"),
+                {"shoot_date": "2026-12-10"},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
+        # Add Camera with an item on Day 1
+        dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{day1_id}/departments/{dd['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        )
+        sub_id = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{day1_id}/departments/{dd['id']}/estimate/"
+            )
+        ).data["subcategories"][0]["id"]
+        self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{dd['id']}/subcategories/{sub_id}/items/",
+            ),
+            {
+                "item_name": "Alexa Mini",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "25000.00",
+            },
+            format="json",
+        )
+
+        # Add 2 extension days (Day 8, Day 9) copying structure without amounts
+        ext = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {
+                "count": 2,
+                "copy_structure_from_day_id": day1_id,
+                "include_amounts": False,
+            },
+            format="json",
+        )
+        self.assertEqual(ext.status_code, status.HTTP_201_CREATED)
+        self.assertEqual([d["day_number"] for d in ext.data], [8, 9])
+        self.assertTrue(all(d["is_extension"] for d in ext.data))
+        self.assertEqual(Decimal(ext.data[0]["daily_estimated_total"]), Decimal("0.00"))
+        self.assertEqual(len(ext.data[0]["departments"]), 1)
+
+        # Cancel Day 1 -> excluded from active estimated_total, preserved in cancelled_historical_total
+        cancel_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/"),
+            {"status": "CANCELLED", "reason": "Rain"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
+
+        detail = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(detail["date_range_start"], "2026-12-01")
+        self.assertEqual(detail["date_range_end"], "2026-12-10")
+        self.assertEqual(detail["scheduled_dates_count"], 3)
+        self.assertEqual(detail["extension_days_count"], 2)
+        self.assertEqual(Decimal(detail["estimated_total"]), Decimal("0.00"))
+        self.assertEqual(Decimal(detail["cancelled_historical_total"]), Decimal("25000.00"))
+
+        # Clear Day 4 date explicitly back to null
+        clear_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day4_id}/"),
+            {"shoot_date": None},
+            format="json",
+        )
+        self.assertIsNone(clear_res.data["shoot_date"])
+        detail_after_clear = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(detail_after_clear["date_range_end"], "2026-12-02")
+
+        # Non-empty schedule cannot be deleted; archive & restore instead
+        del_fail = self.client.delete(self._schedules_url(self.leo.id, f"{sid}/"))
+        self.assertEqual(del_fail.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id, f"{sid}/archive/")
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        listed_default = self.client.get(self._schedules_url(self.leo.id)).data
+        self.assertEqual(len(listed_default["schedules"]), 0)
+        listed_with_arch = self.client.get(
+            self._schedules_url(self.leo.id, "?include_archived=true")
+        ).data
+        self.assertEqual(len(listed_with_arch["schedules"]), 1)
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id, f"{sid}/restore/")
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
+        # Empty schedule CAN be deleted cleanly
+        empty_sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Temp Schedule", "planned_days_count": 3},
+            format="json",
+        ).data
+        self.assertEqual(
+            self.client.delete(
+                self._schedules_url(self.leo.id, f"{empty_sched['id']}/")
+            ).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+
+class ShootingInfoTest(ScheduleModuleAPITestBase):
+    def test_optional_shooting_info_has_zero_financial_effect(self):
+        self.client.force_authenticate(self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        day1_id = sched["days"][0]["id"]
+
+        res = self.client.put(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/shooting-info/"),
+            {
+                "call_sheet": {"call_time_label": "06:00 AM - 06:00 PM", "remarks": "Early call"},
+                "locations": [{"location_name": "AVM Studio Floor 2"}],
+                "scenes": [
+                    {
+                        "scene_number": "12A",
+                        "location_name": "AVM Studio Floor 2",
+                        "time_of_day": "DAY",
+                        "scene_description": "Hero entry",
+                    }
+                ],
+                "artists": [{"artist_name": "Vijay", "character_name": "Leo"}],
+                "equipment_requirements": [
+                    {"equipment_type": "CAMERA", "equipment_name": "Arri Alexa Mini", "quantity": 2}
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(res.data["daily_estimated_total"]), Decimal("0.00"))
+        self.assertEqual(res.data["shooting_info"]["call_sheet"]["call_time_label"], "06:00 AM - 06:00 PM")
+        self.assertEqual(len(res.data["shooting_info"]["scenes"]), 1)
+        self.assertEqual(len(res.data["shooting_info"]["artists"]), 1)
+        self.assertEqual(len(res.data["shooting_info"]["equipment_requirements"]), 1)
+
+
+class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
+    def test_budget_department_rules_and_budget_untouched(self):
+        self.client.force_authenticate(self.manager)
+        sched1 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 3},
+            format="json",
+        ).data
+        sid = sched1["id"]
+        day1_id = sched1["days"][0]["id"]
+        day2_id = sched1["days"][1]["id"]
+
+        # Built-in Budget dept works
+        r_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        )
+        self.assertEqual(r_cam.status_code, status.HTTP_201_CREATED)
+
+        # Custom Budget dept (Drone Unit) works, returns no built-in templates
+        r_drone = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": self.leo_drone_budget.id},
+            format="json",
+        )
+        self.assertEqual(r_drone.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(r_drone.data["is_custom"])
+        self.assertEqual(r_drone.data["available_subcategory_templates"], [])
+
+        # Built-in subcategory template rejected on custom Budget dept
+        r_bad_sub = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{day1_id}/departments/{r_drone.data['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(r_bad_sub.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Wrong department template rejected on Camera
+        r_wrong_tmpl = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{day1_id}/departments/{r_cam.data['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.light_hire_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(r_wrong_tmpl.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Duplicate dept on same day rejected
+        r_dup_dept = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        )
+        self.assertEqual(r_dup_dept.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Same dept allowed on Day 2
+        r_day2_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day2_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        )
+        self.assertEqual(r_day2_cam.status_code, status.HTTP_201_CREATED)
+
+        # Inactive or cross-production DepartmentBudget rejected
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+                {"department_budget_id": self.leo_inactive_budget.id},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+                {"department_budget_id": self.vikram_camera_budget.id},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_reusable_production_custom_subcategory_workflow(self):
+        self.client.force_authenticate(self.manager)
+        sched1 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 3},
+            format="json",
+        ).data
+        sched2 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 2", "planned_days_count": 2},
+            format="json",
+        ).data
+        vik_sched = self.client.post(
+            self._schedules_url(self.vikram.id),
+            {"name": "Schedule 1", "planned_days_count": 2},
+            format="json",
+        ).data
+
+        s1_d1 = sched1["days"][0]["id"]
+        s1_d2 = sched1["days"][1]["id"]
+        s2_d1 = sched2["days"][0]["id"]
+        v_d1 = vik_sched["days"][0]["id"]
+
+        dd_s1_d1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sched1['id']}/days/{s1_d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        dd_s1_d2 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sched1['id']}/days/{s1_d2}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        dd_s2_d1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sched2['id']}/days/{s2_d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        dd_vik = self.client.post(
+            self._schedules_url(self.vikram.id, f"{vik_sched['id']}/days/{v_d1}/departments/"),
+            {"department_budget_id": self.vikram_camera_budget.id},
+            format="json",
+        ).data
+
+        # 1. Create custom subcategory "Special Camera Rig" via Screen 4 Day 1
+        save_d1 = self.client.put(
+            self._schedules_url(
+                self.leo.id, f"{sched1['id']}/days/{s1_d1}/departments/{dd_s1_d1['id']}/estimate/"
+            ),
+            {
+                "subcategories": [
+                    {
+                        "name": "Special Camera Rig",
+                        "items": [
+                            {
+                                "item_name": "Special Rig Rental",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "8000.00",
+                            }
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(save_d1.status_code, status.HTTP_200_OK)
+        custom_sub_id = save_d1.data["subcategories"][0]["custom_subcategory_id"]
+        self.assertIsNotNone(custom_sub_id)
+        self.assertEqual(Decimal(save_d1.data["department_total"]), Decimal("8000.00"))
+
+        # Saved once in LEO's production custom subcategory library
+        self.assertEqual(
+            ScheduleCustomSubcategory.objects.filter(
+                production=self.leo, department_budget=self.leo_camera_budget
+            ).count(),
+            1,
+        )
+
+        # 2. Visible as available choice in Schedule 1 Day 2 and Schedule 2 Day 1, NOT auto-added!
+        est_s1_d2 = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sched1['id']}/days/{s1_d2}/departments/{dd_s1_d2['id']}/estimate/"
+            )
+        ).data
+        self.assertEqual(est_s1_d2["subcategories"], [])
+        self.assertEqual(
+            [c["name"] for c in est_s1_d2["available_custom_subcategories"]],
+            ["Special Camera Rig"],
+        )
+
+        est_s2_d1 = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sched2['id']}/days/{s2_d1}/departments/{dd_s2_d1['id']}/estimate/"
+            )
+        ).data
+        self.assertEqual(est_s2_d1["subcategories"], [])
+        self.assertEqual(
+            [c["id"] for c in est_s2_d1["available_custom_subcategories"]],
+            [custom_sub_id],
+        )
+
+        # 3. Invisible in another production (VIKRAM)
+        est_vik = self.client.get(
+            self._schedules_url(
+                self.vikram.id, f"{vik_sched['id']}/days/{v_d1}/departments/{dd_vik['id']}/estimate/"
+            )
+        ).data
+        self.assertEqual(est_vik["available_custom_subcategories"], [])
+
+        # 4. Select the reusable custom subcategory on Schedule 2 Day 1 with independent amount
+        add_s2_d1 = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sched2['id']}/days/{s2_d1}/departments/{dd_s2_d1['id']}/subcategories/",
+            ),
+            {"custom_subcategory_id": custom_sub_id},
+            format="json",
+        )
+        self.assertEqual(add_s2_d1.status_code, status.HTTP_201_CREATED)
+        s2_sub_id = add_s2_d1.data["id"]
+
+        self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sched2['id']}/days/{s2_d1}/departments/{dd_s2_d1['id']}/subcategories/{s2_sub_id}/items/",
+            ),
+            {
+                "item_name": "Special Rig Day 2",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "15000.00",
+            },
+            format="json",
+        )
+        d1_after = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sched1['id']}/days/{s1_d1}/departments/{dd_s1_d1['id']}/estimate/"
+            )
+        ).data
+        s2_after = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sched2['id']}/days/{s2_d1}/departments/{dd_s2_d1['id']}/estimate/"
+            )
+        ).data
+        self.assertEqual(Decimal(d1_after["department_total"]), Decimal("8000.00"))
+        self.assertEqual(Decimal(s2_after["department_total"]), Decimal("15000.00"))
+
+        # 5. Reject duplicate CI custom subcategory & built-in collision; verify Budget untouched
+        dup_custom = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_budget_id": self.leo_camera_budget.id,
+                "name": "special camera rig",
+            },
+            format="json",
+        )
+        self.assertEqual(dup_custom.status_code, status.HTTP_400_BAD_REQUEST)
+
+        collide_builtin = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_budget_id": self.leo_camera_budget.id,
+                "name": "Camera Hire",
+            },
+            format="json",
+        )
+        self.assertEqual(collide_builtin.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Cannot delete custom subcategory while used
+        in_use_del = self.client.delete(
+            self._schedules_url(self.leo.id, f"custom-subcategories/{custom_sub_id}/")
+        )
+        self.assertEqual(in_use_del.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Budget allocation remains completely unchanged
+        self.leo_camera_budget.refresh_from_db()
+        self.assertEqual(self.leo_camera_budget.allocated_amount, Decimal("1000000.00"))
+
+
+class EstimateCalculationAndTotalsTest(ScheduleModuleAPITestBase):
+    def test_all_six_calculation_modes_and_validations(self):
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1 = sched["days"][0]["id"]
+
+        dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+
+        res = self.client.put(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1}/departments/{dd['id']}/estimate/"
+            ),
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Fixed Deal",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "5000.00",
+                            },
+                            {
+                                "item_name": "Cooke S7/i",
+                                "calculation_mode": "QUANTITY_RATE",
+                                "quantity": "2",
+                                "unit": "Nos",
+                                "rate": "8000.00",
+                            },
+                            {
+                                "item_name": "Alexa Mini",
+                                "calculation_mode": "DAYS_RATE",
+                                "quantity": "1.5",
+                                "unit": "Day",
+                                "rate": "20000.00",
+                            },
+                        ],
+                    },
+                    {
+                        "subcategory_template_id": self.cam_batta_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "OT Hours",
+                                "calculation_mode": "HOURS_RATE",
+                                "quantity": "4",
+                                "unit": "Hour",
+                                "rate": "500.00",
+                            },
+                            {
+                                "item_name": "Focus Puller",
+                                "calculation_mode": "CALL_SHEET_RATE",
+                                "quantity": "2",
+                                "unit": "Call Sheet",
+                                "rate": "3000.00",
+                            },
+                            {
+                                "item_name": "DOP Full Package",
+                                "calculation_mode": "MULTI_COMPONENT",
+                                "base_mode": "CALL_SHEET_RATE",
+                                "quantity": "1",
+                                "rate": "10000.00",
+                                "components": [
+                                    {
+                                        "component_type": "CONVEYANCE",
+                                        "label": "Conveyance",
+                                        "amount": "500.00",
+                                    },
+                                    {
+                                        "component_type": "BREAKFAST",
+                                        "label": "Breakfast",
+                                        "amount": "200.00",
+                                    },
+                                    {
+                                        "component_type": "LUNCH",
+                                        "label": "Lunch",
+                                        "amount": "350.00",
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        # Sub 1 = 5000 + 16000 + 30000 = 51000
+        # Sub 2 = 2000 + 6000 + (10000 + 500 + 200 + 350 = 11050) = 19050
+        # Total = 70050.00
+        self.assertEqual(Decimal(res.data["subcategories"][0]["subtotal"]), Decimal("51000.00"))
+        self.assertEqual(Decimal(res.data["subcategories"][1]["subtotal"]), Decimal("19050.00"))
+        self.assertEqual(Decimal(res.data["department_total"]), Decimal("70050.00"))
+        self.assertEqual(Decimal(res.data["day_total"]), Decimal("70050.00"))
+
+        # Partial PATCH on one item merges missing fields cleanly
+        item_id = res.data["subcategories"][0]["items"][0]["id"]
+        patch_res = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1}/departments/{dd['id']}/items/{item_id}/"
+            ),
+            {"fixed_amount": "6500.00", "reason": "Negotiated adjustment"},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(patch_res.data["department_total"]), Decimal("71550.00"))
+
+        # Reject invalid inputs (negative / non-multi with components)
+        bad_neg = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1}/departments/{dd['id']}/subcategories/{res.data['subcategories'][0]['id']}/items/",
+            ),
+            {
+                "item_name": "Bad Neg",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "-10.00",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_neg.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_db_uniqueness_constraints_protect_concurrency(self):
+        s1 = Schedule.objects.create(production=self.leo, schedule_number=1, name="Sked 1")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Schedule.objects.create(production=self.leo, schedule_number=1, name="Sked Dup")
+
+        ShootingDay.objects.create(schedule=s1, day_number=1)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ShootingDay.objects.create(schedule=s1, day_number=1)
+
+
+class SharedCostTest(ScheduleModuleAPITestBase):
+    def test_equal_and_custom_shared_costs_prevent_double_counting(self):
+        self.client.force_authenticate(self.owner)
+        sched1 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 4},
+            format="json",
+        ).data
+        sched2 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 2", "planned_days_count": 2},
+            format="json",
+        ).data
+
+        sid = sched1["id"]
+        d1, d2, d3, d4 = [d["id"] for d in sched1["days"]]
+
+        # Create EQUAL_SPLIT across 3 days with remainder: 100.00 -> 33.33, 33.33, 33.34
+        sc_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Camera Generator Rental",
+                "department_budget_id": self.leo_camera_budget.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "total_amount": "100.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": [d1, d2, d3],
+            },
+            format="json",
+        )
+        self.assertEqual(sc_res.status_code, status.HTTP_201_CREATED)
+        allocs = [Decimal(a["allocated_amount"]) for a in sc_res.data["allocations"]]
+        self.assertEqual(allocs, [Decimal("33.33"), Decimal("33.33"), Decimal("33.34")])
+        self.assertEqual(sum(allocs), Decimal("100.00"))
+
+        # Schedule total equals 100.00 exactly (no double-counting!)
+        detail = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(Decimal(detail["estimated_total"]), Decimal("100.00"))
+
+        # Linked estimate item cannot be mutated directly via item PATCH/DELETE
+        day1_detail = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/")
+        ).data
+        day1_cam_dd_id = day1_detail["departments"][0]["id"]
+        linked_item_id = sc_res.data["allocations"][0]["estimate_item_id"]
+        locked_patch = self.client.patch(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1}/departments/{day1_cam_dd_id}/items/{linked_item_id}/",
+            ),
+            {"fixed_amount": "999.00"},
+            format="json",
+        )
+        self.assertEqual(locked_patch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Custom split mismatch rejected; valid custom split update via /shared-costs/<id>/ works
+        sc_id = sc_res.data["id"]
+        mismatch = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc_id}/"),
+            {
+                "total_amount": "30000.00",
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": d1, "allocated_amount": "10000.00"},
+                    {"shooting_day_id": d2, "allocated_amount": "10000.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(mismatch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        valid_upd = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc_id}/"),
+            {
+                "total_amount": "30000.00",
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": d1, "allocated_amount": "12000.00"},
+                    {"shooting_day_id": d2, "allocated_amount": "8000.00"},
+                    {"shooting_day_id": d3, "allocated_amount": "10000.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(valid_upd.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            Decimal(self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data["estimated_total"]),
+            Decimal("30000.00"),
+        )
+
+        # Reject cross-schedule shooting day and cancelled shooting day
+        s2_d1 = sched2["days"][0]["id"]
+        cross_sched = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Cross Schedule Attempt",
+                "department_budget_id": self.leo_lighting_budget.id,
+                "subcategory_template_id": self.light_hire_tmpl.id,
+                "total_amount": "5000.00",
+                "shooting_day_ids": [d4, s2_d1],
+            },
+            format="json",
+        )
+        self.assertEqual(cross_sched.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Delete shared cost cleans up allocations and brings total back to 0
+        self.assertEqual(
+            self.client.delete(
+                self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc_id}/")
+            ).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+        self.assertEqual(
+            Decimal(self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data["estimated_total"]),
+            Decimal("0.00"),
+        )
+
+
+class RevisionAndComparisonTest(ScheduleModuleAPITestBase):
+    def test_revision_immutability_and_comparison_not_recorded(self):
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1 = sched["days"][0]["id"]
+        dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+
+        saved = self.client.put(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1}/departments/{dd['id']}/estimate/"
+            ),
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Main Camera",
+                                "calculation_mode": "DAYS_RATE",
+                                "quantity": "1",
+                                "rate": "60000.00",
+                            }
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        ).data
+        item_id = saved["subcategories"][0]["items"][0]["id"]
+
+        # Revise estimate from 60,000 -> 70,000
+        self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1}/departments/{dd['id']}/items/{item_id}/"
+            ),
+            {"rate": "70000.00", "reason": "Additional monitor package"},
+            format="json",
+        )
+
+        revs_res = self.client.get(self._schedules_url(self.leo.id, f"{sid}/revisions/"))
+        self.assertEqual(revs_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(revs_res.data), 2)
+        latest_rev = revs_res.data[0]
+        self.assertEqual(latest_rev["action_type"], "ITEM_UPDATED")
+        self.assertEqual(Decimal(latest_rev["previous_amount"]), Decimal("60000.00"))
+        self.assertEqual(Decimal(latest_rev["new_amount"]), Decimal("70000.00"))
+        self.assertEqual(latest_rev["previous_state"]["rate"], "60000.00")
+
+        # ORM revision immutability
+        rev_obj = ScheduleEstimateRevision.objects.get(pk=latest_rev["id"])
+        with self.assertRaises(DjangoValidationError):
+            rev_obj.new_amount = Decimal("1.00")
+            rev_obj.save()
+        with self.assertRaises(DjangoValidationError):
+            rev_obj.delete()
+
+        # Screen 5 comparison preserves original & revised estimate, NOT_RECORDED actuals
+        comp = self.client.get(self._schedules_url(self.leo.id, f"{sid}/comparison/"))
+        self.assertEqual(comp.status_code, status.HTTP_200_OK)
+        self.assertFalse(comp.data["has_expense_module"])
+        self.assertEqual(Decimal(comp.data["summary"]["original_estimate"]), Decimal("60000.00"))
+        self.assertEqual(Decimal(comp.data["summary"]["revised_estimate"]), Decimal("70000.00"))
+        self.assertIsNone(comp.data["summary"]["actual_amount"])
+        self.assertIsNone(comp.data["summary"]["variance"])
+        self.assertEqual(comp.data["summary"]["recording_status"], "NOT_RECORDED")
+
+
+class PermissionsAndIsolationTest(ScheduleModuleAPITestBase):
+    def test_role_permissions_cross_org_and_production_status_guards(self):
+        # Unauthenticated
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.leo.id)).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        # No org membership
+        self.client.force_authenticate(self.no_org_user)
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.leo.id)).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Create schedule as Manager
+        self.client.force_authenticate(self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Manager Schedule", "planned_days_count": 3},
+            format="json",
+        )
+        self.assertEqual(sched.status_code, status.HTTP_201_CREATED)
+        sid = sched.data["id"]
+
+        # Accountant has read-only access
+        self.client.force_authenticate(self.accountant)
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.leo.id)).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id),
+                {"name": "Accountant Try", "planned_days_count": 3},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Cross-org returns 404
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.leo.id)).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.leo.id),
+                {"name": "Cross Org Try", "planned_days_count": 3},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # Completed and Archived productions are read-only
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(
+            self.client.get(self._schedules_url(self.completed_prod.id)).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.completed_prod.id),
+                {"name": "Blocked Completed", "planned_days_count": 3},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._schedules_url(self.archived_prod.id),
+                {"name": "Blocked Archived", "planned_days_count": 3},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )

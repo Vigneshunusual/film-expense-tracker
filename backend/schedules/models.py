@@ -2,8 +2,8 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
-from django.db.models import Q
+from django.db import models        #Used to create Django database models.
+from django.db.models import Q    #Creates database conditions.
 from django.db.models.functions import Lower, Trim
 
 from budgets.models import build_unique_budget_code
@@ -88,93 +88,6 @@ class ScheduleSubcategoryTemplate(models.Model):
 
     def __str__(self):
         return f"{self.department_template_id} - {self.name} ({self.code})"
-
-
-# ============================================================
-# PRODUCTION-SCOPED CUSTOM DEPARTMENT FOR SCHEDULES
-# ============================================================
-
-class ScheduleCustomDepartment(models.Model):
-    """
-    Production-scoped custom department created inside Schedule estimation.
-    Kept completely separate from budgets.DepartmentBudget allocations.
-    """
-
-    production = models.ForeignKey(
-        "productions.Production",
-        on_delete=models.PROTECT,
-        related_name="schedule_custom_departments",
-    )
-    name = models.CharField(max_length=150)
-    code = models.CharField(max_length=100, blank=True)
-    description = models.TextField(blank=True, default="")
-    is_active = models.BooleanField(default=True)
-    sort_order = models.PositiveIntegerField(default=0)
-    created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="created_schedule_custom_departments",
-    )
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["sort_order", "name"]
-        constraints = [
-            models.UniqueConstraint(
-                "production",
-                Lower(Trim("name")),
-                name="unique_sched_custom_dept_name_ci",
-            ),
-            models.UniqueConstraint(
-                "production",
-                Lower("code"),
-                name="unique_sched_custom_dept_code_ci",
-            ),
-        ]
-
-    def _normalize_fields(self):
-        if self.name:
-            self.name = self.name.strip()
-        self.description = (self.description or "").strip()
-
-        if self.code:
-            self.code = self.code.strip().upper()
-        elif self.name:
-            if self.production_id is not None:
-                existing_qs = ScheduleCustomDepartment.objects.filter(
-                    production_id=self.production_id
-                )
-            else:
-                existing_qs = ScheduleCustomDepartment.objects.none()
-            if self.pk:
-                existing_qs = existing_qs.exclude(pk=self.pk)
-            self.code = build_unique_budget_code(
-                self.name,
-                existing_qs,
-                fallback="DEPARTMENT",
-            )
-
-    def clean(self):
-        super().clean()
-        self._normalize_fields()
-        if not self.name:
-            raise ValidationError({"name": "Custom department name is required."})
-
-    def save(self, *args, **kwargs):
-        had_code = bool(self.code and self.code.strip())
-        self._normalize_fields()
-
-        update_fields = kwargs.get("update_fields")
-        if update_fields is not None and not had_code and self.code:
-            kwargs["update_fields"] = list(set(update_fields) | {"code"})
-
-        super().save(*args, **kwargs)
-
-    def __str__(self):
-        return f"{self.production_id} - {self.name} ({self.code})"
 
 
 # ============================================================
@@ -526,8 +439,9 @@ class ShootingDayEquipmentRequirement(models.Model):
 
 class ScheduleDayDepartment(models.Model):
     """
-    Department actively selected/estimated on a specific ShootingDay.
-    Created only when added by a user; never pre-filled with zero-value rows.
+    Department actively selected/estimated on a specific ShootingDay,
+    referencing an existing production-specific budgets.DepartmentBudget record
+    (built-in or custom). Never pre-filled with zero-value rows.
     """
 
     shooting_day = models.ForeignKey(
@@ -535,18 +449,9 @@ class ScheduleDayDepartment(models.Model):
         on_delete=models.CASCADE,
         related_name="day_departments",
     )
-    department_template = models.ForeignKey(
-        "budgets.DepartmentTemplate",
+    department_budget = models.ForeignKey(
+        "budgets.DepartmentBudget",
         on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="schedule_day_departments",
-    )
-    custom_department = models.ForeignKey(
-        ScheduleCustomDepartment,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
         related_name="schedule_day_departments",
     )
     name = models.CharField(max_length=150)
@@ -559,22 +464,9 @@ class ScheduleDayDepartment(models.Model):
     class Meta:
         ordering = ["sort_order", "name", "id"]
         constraints = [
-            models.CheckConstraint(
-                condition=(
-                    Q(department_template__isnull=False, custom_department__isnull=True)
-                    | Q(department_template__isnull=True, custom_department__isnull=False)
-                ),
-                name="sched_day_dept_single_source",
-            ),
             models.UniqueConstraint(
-                fields=["shooting_day", "department_template"],
-                condition=Q(department_template__isnull=False),
-                name="unique_sched_day_dept_template",
-            ),
-            models.UniqueConstraint(
-                fields=["shooting_day", "custom_department"],
-                condition=Q(custom_department__isnull=False),
-                name="unique_sched_day_custom_dept",
+                fields=["shooting_day", "department_budget"],
+                name="unique_sched_day_dept_budget",
             ),
             models.UniqueConstraint(
                 "shooting_day",
@@ -613,11 +505,9 @@ class ScheduleDayDepartment(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
-        has_tmpl = self.department_template_id is not None
-        has_custom = self.custom_department_id is not None
-        if has_tmpl == has_custom:
+        if not self.department_budget_id:
             raise ValidationError(
-                "Provide either department_template or custom_department, not both."
+                {"department_budget": "A production DepartmentBudget is required."}
             )
         if not self.name:
             raise ValidationError({"name": "Department name is required."})
@@ -636,8 +526,121 @@ class ScheduleDayDepartment(models.Model):
         return f"Day {self.shooting_day_id} - {self.name}"
 
 
+class ScheduleCustomSubcategory(models.Model):
+    """
+    Production-scoped reusable custom subcategory library belonging to one
+    Production and one budgets.DepartmentBudget (built-in or custom).
+    Available across all schedules and shooting days of that production,
+    without being auto-added to any day until explicitly selected.
+    """
+
+    production = models.ForeignKey(
+        "productions.Production",
+        on_delete=models.PROTECT,
+        related_name="schedule_custom_subcategories",
+    )
+    department_budget = models.ForeignKey(
+        "budgets.DepartmentBudget",
+        on_delete=models.PROTECT,
+        related_name="schedule_custom_subcategories",
+    )
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=100, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_schedule_custom_subcategories",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                "production",
+                "department_budget",
+                Lower(Trim("name")),
+                name="unique_sched_custom_subcat_name_ci",
+            ),
+            models.UniqueConstraint(
+                "production",
+                "department_budget",
+                Lower("code"),
+                name="unique_sched_custom_subcat_code_ci",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["production", "department_budget", "is_active"],
+                name="sched_csub_prod_dept_act_idx",
+            ),
+        ]
+
+    def _normalize_fields(self):
+        if self.name:
+            self.name = self.name.strip()
+
+        if self.code:
+            self.code = self.code.strip().upper()
+        elif self.name:
+            if self.production_id is not None and self.department_budget_id is not None:
+                existing_qs = ScheduleCustomSubcategory.objects.filter(
+                    production_id=self.production_id,
+                    department_budget_id=self.department_budget_id,
+                )
+            else:
+                existing_qs = ScheduleCustomSubcategory.objects.none()
+            if self.pk:
+                existing_qs = existing_qs.exclude(pk=self.pk)
+            self.code = build_unique_budget_code(
+                self.name,
+                existing_qs,
+                fallback="SUBCATEGORY",
+            )
+
+    def clean(self):
+        super().clean()
+        self._normalize_fields()
+        if not self.name:
+            raise ValidationError({"name": "Custom subcategory name is required."})
+        if (
+            self.production_id is not None
+            and self.department_budget_id is not None
+            and self.department_budget.production_id != self.production_id
+        ):
+            raise ValidationError(
+                {
+                    "department_budget": (
+                        "Selected department does not belong to this production."
+                    )
+                }
+            )
+
+    def save(self, *args, **kwargs):
+        had_code = bool(self.code and self.code.strip())
+        self._normalize_fields()
+
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and not had_code and self.code:
+            kwargs["update_fields"] = list(set(update_fields) | {"code"})
+
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.production_id} - {self.department_budget_id} - {self.name}"
+
+
 class ScheduleSubcategory(models.Model):
-    """Subcategory grouping within a ScheduleDayDepartment."""
+    """
+    Subcategory explicitly selected for a specific ScheduleDayDepartment,
+    referencing either a global ScheduleSubcategoryTemplate or a production-level
+    ScheduleCustomSubcategory.
+    """
 
     day_department = models.ForeignKey(
         ScheduleDayDepartment,
@@ -646,6 +649,13 @@ class ScheduleSubcategory(models.Model):
     )
     subcategory_template = models.ForeignKey(
         ScheduleSubcategoryTemplate,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="schedule_subcategories",
+    )
+    custom_subcategory = models.ForeignKey(
+        ScheduleCustomSubcategory,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
@@ -660,10 +670,22 @@ class ScheduleSubcategory(models.Model):
     class Meta:
         ordering = ["sort_order", "name", "id"]
         constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(subcategory_template__isnull=False, custom_subcategory__isnull=True)
+                    | Q(subcategory_template__isnull=True, custom_subcategory__isnull=False)
+                ),
+                name="sched_subcat_single_source",
+            ),
             models.UniqueConstraint(
                 fields=["day_department", "subcategory_template"],
                 condition=Q(subcategory_template__isnull=False),
                 name="unique_sched_subcat_template",
+            ),
+            models.UniqueConstraint(
+                fields=["day_department", "custom_subcategory"],
+                condition=Q(custom_subcategory__isnull=False),
+                name="unique_sched_subcat_custom",
             ),
             models.UniqueConstraint(
                 "day_department",
@@ -701,6 +723,12 @@ class ScheduleSubcategory(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
+        has_tmpl = self.subcategory_template_id is not None
+        has_custom = self.custom_subcategory_id is not None
+        if has_tmpl == has_custom:
+            raise ValidationError(
+                "Provide either subcategory_template or custom_subcategory, not both."
+            )
         if not self.name:
             raise ValidationError({"name": "Subcategory name is required."})
 
@@ -733,18 +761,9 @@ class ScheduleSharedCost(models.Model):
         on_delete=models.CASCADE,
         related_name="shared_costs",
     )
-    department_template = models.ForeignKey(
-        "budgets.DepartmentTemplate",
+    department_budget = models.ForeignKey(
+        "budgets.DepartmentBudget",
         on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="schedule_shared_costs",
-    )
-    custom_department = models.ForeignKey(
-        ScheduleCustomDepartment,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
         related_name="schedule_shared_costs",
     )
     subcategory_template = models.ForeignKey(
@@ -754,10 +773,12 @@ class ScheduleSharedCost(models.Model):
         blank=True,
         related_name="schedule_shared_costs",
     )
-    custom_subcategory_name = models.CharField(
-        max_length=150,
+    custom_subcategory = models.ForeignKey(
+        ScheduleCustomSubcategory,
+        on_delete=models.PROTECT,
+        null=True,
         blank=True,
-        default="",
+        related_name="schedule_shared_costs",
     )
     title = models.CharField(max_length=200)
     total_amount = models.DecimalField(max_digits=18, decimal_places=2)
@@ -782,18 +803,8 @@ class ScheduleSharedCost(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(department_template__isnull=False, custom_department__isnull=True)
-                    | Q(department_template__isnull=True, custom_department__isnull=False)
-                ),
-                name="sched_shared_cost_single_dept",
-            ),
-            models.CheckConstraint(
-                condition=(
-                    Q(subcategory_template__isnull=False, custom_subcategory_name="")
-                    | (
-                        Q(subcategory_template__isnull=True)
-                        & ~Q(custom_subcategory_name="")
-                    )
+                    Q(subcategory_template__isnull=False, custom_subcategory__isnull=True)
+                    | Q(subcategory_template__isnull=True, custom_subcategory__isnull=False)
                 ),
                 name="sched_shared_cost_single_subcat",
             ),
@@ -806,7 +817,6 @@ class ScheduleSharedCost(models.Model):
     def save(self, *args, **kwargs):
         if self.title:
             self.title = self.title.strip()
-        self.custom_subcategory_name = (self.custom_subcategory_name or "").strip()
         self.notes = (self.notes or "").strip()
         super().save(*args, **kwargs)
 
