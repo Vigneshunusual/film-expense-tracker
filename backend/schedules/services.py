@@ -2307,9 +2307,12 @@ def save_day_department_estimate(
     user=None,
 ):
     """
-    Atomically save Screen 4 subcategories, line items, and MULTI_COMPONENT
-    children for a ScheduleDayDepartment while protecting shared-cost items and
-    recording immutable ScheduleEstimateRevision entries.
+    Atomically replace the complete Screen 4 department estimate (subcategories,
+    line items, and MULTI_COMPONENT children) for a ScheduleDayDepartment.
+
+    Replacement semantics: callers must submit the complete current estimate
+    structure; any omitted existing subcategories or non-shared estimate items
+    are deleted atomically, and any validation failure rolls back the entire save.
     """
     production, schedule = _lock_writable_schedule(
         production_id,
@@ -2428,6 +2431,74 @@ def save_day_department_estimate(
                     field="subcategories",
                 )
             seen_subcat_ids.add(sub_id)
+
+            # Verify existing subcategory source matches submitted source & department
+            if sub_obj.subcategory_template_id is not None:
+                if (
+                    dept_template_id is None
+                    or sub_obj.subcategory_template.department_template_id != dept_template_id
+                ):
+                    raise _validation_error(
+                        f"Existing subcategory #{sub_id} template does not belong to "
+                        f"{day_dept.name}.",
+                        code="SUBCATEGORY_SOURCE_MISMATCH",
+                        field="subcategories",
+                    )
+                if custom_subcat is not None or (
+                    tmpl_id is not None and tmpl_id != sub_obj.subcategory_template_id
+                ):
+                    raise _validation_error(
+                        f'Subcategory "{sub_obj.name}" uses built-in template '
+                        f"#{sub_obj.subcategory_template_id} and cannot be reassigned "
+                        f"to a different source.",
+                        code="SUBCATEGORY_SOURCE_MISMATCH",
+                        field="subcategories",
+                    )
+                if tmpl_id is None:
+                    if sub_obj.subcategory_template_id in seen_tmpl_ids:
+                        raise _validation_error(
+                            f'Duplicate subcategory template "{sub_obj.name}".',
+                            code="DUPLICATE_SUBCATEGORY",
+                            field="subcategories",
+                        )
+                    seen_tmpl_ids.add(sub_obj.subcategory_template_id)
+            elif sub_obj.custom_subcategory_id is not None:
+                if (
+                    sub_obj.custom_subcategory.production_id != production.id
+                    or sub_obj.custom_subcategory.department_budget_id != dept_budget.id
+                ):
+                    raise _validation_error(
+                        f"Existing custom subcategory #{sub_id} does not belong to "
+                        f"{day_dept.name} in this production.",
+                        code="SUBCATEGORY_SOURCE_MISMATCH",
+                        field="subcategories",
+                    )
+                if sub_tmpl is not None or (
+                    custom_subcat_id is not None
+                    and custom_subcat_id != sub_obj.custom_subcategory_id
+                ):
+                    raise _validation_error(
+                        f'Subcategory "{sub_obj.name}" uses custom subcategory '
+                        f"#{sub_obj.custom_subcategory_id} and cannot be reassigned "
+                        f"to a different source.",
+                        code="SUBCATEGORY_SOURCE_MISMATCH",
+                        field="subcategories",
+                    )
+                if custom_subcat_id is None:
+                    if sub_obj.custom_subcategory_id in seen_custom_ids:
+                        raise _validation_error(
+                            f'Duplicate custom subcategory "{sub_obj.name}".',
+                            code="DUPLICATE_SUBCATEGORY",
+                            field="subcategories",
+                        )
+                    seen_custom_ids.add(sub_obj.custom_subcategory_id)
+            else:
+                raise _validation_error(
+                    f"Existing subcategory #{sub_id} has no valid source reference.",
+                    code="SUBCATEGORY_SOURCE_MISMATCH",
+                    field="subcategories",
+                )
+
             if not raw_sub_name:
                 raw_sub_name = sub_obj.name
             norm_sub_name = _normalized_name(raw_sub_name)

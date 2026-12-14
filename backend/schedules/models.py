@@ -185,6 +185,7 @@ class ShootingDay(models.Model):
 
     class Status(models.TextChoices):
         PLANNED = "PLANNED", "Planned"
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
         COMPLETED = "COMPLETED", "Completed"
         CANCELLED = "CANCELLED", "Cancelled"
 
@@ -505,9 +506,27 @@ class ScheduleDayDepartment(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
+        if not self.shooting_day_id:
+            raise ValidationError({"shooting_day": "A shooting day is required."})
         if not self.department_budget_id:
             raise ValidationError(
                 {"department_budget": "A production DepartmentBudget is required."}
+            )
+        if not self.shooting_day.schedule_id:
+            raise ValidationError(
+                {"shooting_day": "Shooting day must belong to a schedule."}
+            )
+        if (
+            self.department_budget.production_id
+            != self.shooting_day.schedule.production_id
+        ):
+            raise ValidationError(
+                {
+                    "department_budget": (
+                        "Selected Budget department does not belong to this "
+                        "schedule's production."
+                    )
+                }
             )
         if not self.name:
             raise ValidationError({"name": "Department name is required."})
@@ -729,6 +748,64 @@ class ScheduleSubcategory(models.Model):
             raise ValidationError(
                 "Provide either subcategory_template or custom_subcategory, not both."
             )
+        if not self.day_department_id:
+            raise ValidationError(
+                {"day_department": "A schedule day department is required."}
+            )
+
+        dept_budget = self.day_department.department_budget
+        schedule_prod_id = self.day_department.shooting_day.schedule.production_id
+        if dept_budget.production_id != schedule_prod_id:
+            raise ValidationError(
+                {
+                    "day_department": (
+                        "Selected day department belongs to a different production."
+                    )
+                }
+            )
+
+        if has_tmpl:
+            if dept_budget.department_template_id is None:
+                raise ValidationError(
+                    {
+                        "subcategory_template": (
+                            "Built-in subcategory templates cannot be used on a custom "
+                            "Budget department."
+                        )
+                    }
+                )
+            if (
+                self.subcategory_template.department_template_id
+                != dept_budget.department_template_id
+            ):
+                raise ValidationError(
+                    {
+                        "subcategory_template": (
+                            "Selected subcategory template does not belong to the "
+                            "selected department's template."
+                        )
+                    }
+                )
+        else:
+            if self.custom_subcategory.production_id != schedule_prod_id:
+                raise ValidationError(
+                    {
+                        "custom_subcategory": (
+                            "Selected custom subcategory belongs to a different "
+                            "production."
+                        )
+                    }
+                )
+            if self.custom_subcategory.department_budget_id != dept_budget.id:
+                raise ValidationError(
+                    {
+                        "custom_subcategory": (
+                            "Selected custom subcategory does not belong to this "
+                            "Budget department."
+                        )
+                    }
+                )
+
         if not self.name:
             raise ValidationError({"name": "Subcategory name is required."})
 

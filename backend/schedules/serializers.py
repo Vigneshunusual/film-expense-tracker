@@ -385,6 +385,12 @@ class DaySubcategoryBulkInputSerializer(serializers.Serializer):
 
 
 class SaveDayDepartmentEstimateSerializer(serializers.Serializer):
+    """
+    Full-replacement payload for Screen 4 Department Estimate PUT.
+    Callers must submit the complete list of subcategories and items; any omitted
+    existing subcategories or non-shared items are deleted atomically.
+    """
+
     subcategories = DaySubcategoryBulkInputSerializer(many=True)
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     reason = serializers.CharField(

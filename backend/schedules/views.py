@@ -470,7 +470,9 @@ class DayDepartmentEstimateView(APIView):
     """
     GET: Load Screen 4 Department Estimate Editor with available built-in templates,
          reusable production custom subcategories, and day-selected subcategories.
-    PUT: Atomically save bulk subcategories, line items, and components.
+    PUT: Atomically replace the complete department estimate (subcategories, line
+         items, and components). Omitted existing subcategories or non-shared items
+         are deleted atomically; failed validation rolls back all changes.
     """
 
     permission_classes = [IsAuthenticated, CanManageProductionSchedule]

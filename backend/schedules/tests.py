@@ -2,7 +2,9 @@ from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TransactionTestCase
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -13,6 +15,7 @@ from productions.models import Production
 from .models import (
     Schedule,
     ScheduleCustomSubcategory,
+    ScheduleDayDepartment,
     ScheduleEstimateItem,
     ScheduleEstimateRevision,
     ScheduleSubcategory,
@@ -1176,3 +1179,682 @@ class PermissionsAndIsolationTest(ScheduleModuleAPITestBase):
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+
+class EstimateSubcategorySourceAndPUTReplacementTests(ScheduleModuleAPITestBase):
+    def test_subcategory_source_validation_and_put_replacement_atomicity(self):
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 3},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1, d2 = sched["days"][0]["id"], sched["days"][1]["id"]
+
+        dd_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        dd_vik = None
+        vik_sched = self.client.post(
+            self._schedules_url(self.vikram.id),
+            {"name": "Vikram Sked", "planned_days_count": 1},
+            format="json",
+        ).data
+        vik_cam_custom = self.client.post(
+            self._schedules_url(self.vikram.id, "custom-subcategories/"),
+            {"department_budget_id": self.vikram_camera_budget.id, "name": "Vikram Rig"},
+            format="json",
+        ).data
+
+        leo_custom_sub_1 = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {"department_budget_id": self.leo_camera_budget.id, "name": "Special Rig A"},
+            format="json",
+        ).data
+        leo_custom_sub_2 = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {"department_budget_id": self.leo_camera_budget.id, "name": "Special Rig B"},
+            format="json",
+        ).data
+        leo_light_custom = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {"department_budget_id": self.leo_lighting_budget.id, "name": "Light Rig"},
+            format="json",
+        ).data
+
+        url = self._schedules_url(
+            self.leo.id, f"{sid}/days/{d1}/departments/{dd_cam['id']}/estimate/"
+        )
+
+        # Initial PUT with one built-in subcategory + one custom subcategory + two items each
+        saved = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Alexa Mini LF",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "25000.00",
+                            },
+                            {
+                                "item_name": "Cooke S7/i",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "15000.00",
+                            },
+                        ],
+                    },
+                    {
+                        "custom_subcategory_id": leo_custom_sub_1["id"],
+                        "items": [
+                            {
+                                "item_name": "Rig Base",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "8000.00",
+                            }
+                        ],
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(saved.status_code, status.HTTP_200_OK)
+        builtin_sub_id = saved.data["subcategories"][0]["id"]
+        custom_sub_row_id = saved.data["subcategories"][1]["id"]
+        item1_id = saved.data["subcategories"][0]["items"][0]["id"]
+
+        # 1. Valid update with matching built-in template ID & omitted source on custom ID
+        valid_upd = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": builtin_sub_id,
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "id": item1_id,
+                                "item_name": "Alexa Mini LF",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "26000.00",
+                            },
+                            {
+                                "item_name": "Cooke S7/i",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "15000.00",
+                            },
+                        ],
+                    },
+                    {
+                        "id": custom_sub_row_id,
+                        "custom_subcategory_id": leo_custom_sub_1["id"],
+                        "items": [
+                            {
+                                "item_name": "Rig Base",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "8000.00",
+                            }
+                        ],
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(valid_upd.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(valid_upd.data["department_total"]), Decimal("49000.00"))
+
+        # 2. Reject mismatched built-in template ID on existing built-in subcategory
+        bad_tmpl_swap = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": builtin_sub_id,
+                        "subcategory_template_id": self.cam_batta_tmpl.id,
+                        "items": [],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(bad_tmpl_swap.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 3. Reject custom subcategory ID submitted for existing built-in subcategory
+        bad_builtin_to_custom = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": builtin_sub_id,
+                        "custom_subcategory_id": leo_custom_sub_1["id"],
+                        "items": [],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(bad_builtin_to_custom.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 4. Reject different custom subcategory ID submitted for existing custom subcategory
+        bad_custom_swap = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": custom_sub_row_id,
+                        "custom_subcategory_id": leo_custom_sub_2["id"],
+                        "items": [],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(bad_custom_swap.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 5. Reject built-in template ID submitted for existing custom subcategory
+        bad_custom_to_builtin = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": custom_sub_row_id,
+                        "subcategory_template_id": self.cam_batta_tmpl.id,
+                        "items": [],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(bad_custom_to_builtin.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 6. Reject cross-department & cross-production sources
+        self.assertEqual(
+            self.client.put(
+                url,
+                {
+                    "subcategories": [
+                        {
+                            "id": builtin_sub_id,
+                            "subcategory_template_id": self.light_hire_tmpl.id,
+                            "items": [],
+                        }
+                    ]
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.put(
+                url,
+                {
+                    "subcategories": [
+                        {
+                            "id": custom_sub_row_id,
+                            "custom_subcategory_id": leo_light_custom["id"],
+                            "items": [],
+                        }
+                    ]
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.put(
+                url,
+                {
+                    "subcategories": [
+                        {
+                            "id": custom_sub_row_id,
+                            "custom_subcategory_id": vik_cam_custom["id"],
+                            "items": [],
+                        }
+                    ]
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Failed validations did not delete any existing subcategories or items!
+        after_failures = self.client.get(url).data
+        self.assertEqual(len(after_failures["subcategories"]), 2)
+        self.assertEqual(Decimal(after_failures["department_total"]), Decimal("49000.00"))
+
+        # 7. Validation failure mid-payload rolls back atomically (zero partial deletes!)
+        atomic_fail = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": builtin_sub_id,
+                        "items": [
+                            {
+                                "id": item1_id,
+                                "item_name": "Alexa Mini LF",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "1000.00",
+                            },
+                            {
+                                "item_name": "Bad Negative Item",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "-50.00",
+                            },
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(atomic_fail.status_code, status.HTTP_400_BAD_REQUEST)
+        after_atomic = self.client.get(url).data
+        self.assertEqual(len(after_atomic["subcategories"]), 2)
+        self.assertEqual(Decimal(after_atomic["department_total"]), Decimal("49000.00"))
+
+        # 8. Intentional PUT full-replacement removes omitted subcategory & omitted item
+        replaced = self.client.put(
+            url,
+            {
+                "subcategories": [
+                    {
+                        "id": builtin_sub_id,
+                        "items": [
+                            {
+                                "id": item1_id,
+                                "item_name": "Alexa Mini LF",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "26000.00",
+                            }
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(replaced.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(replaced.data["subcategories"]), 1)
+        self.assertEqual(len(replaced.data["subcategories"][0]["items"]), 1)
+        self.assertEqual(Decimal(replaced.data["department_total"]), Decimal("26000.00"))
+        self.assertTrue(
+            ScheduleEstimateRevision.objects.filter(
+                schedule_id=sid,
+                action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            ).exists()
+        )
+
+
+class ShootingDayInProgressAndModelValidationTests(ScheduleModuleAPITestBase):
+    def test_in_progress_shooting_day_status_workflow(self):
+        self.client.force_authenticate(self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 3},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1, d2, d3 = [d["id"] for d in sched["days"]]
+
+        # Transition Day 1 -> IN_PROGRESS, Day 2 -> COMPLETED; Day 3 stays PLANNED
+        res_ip = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/"),
+            {"status": ShootingDay.Status.IN_PROGRESS},
+            format="json",
+        )
+        self.assertEqual(res_ip.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ip.data["status"], "IN_PROGRESS")
+
+        res_comp = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d2}/"),
+            {"status": ShootingDay.Status.COMPLETED},
+            format="json",
+        )
+        self.assertEqual(res_comp.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_comp.data["status"], "COMPLETED")
+
+        # Day 1 IN_PROGRESS accepts department estimates and rolls into Schedule total
+        dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        self.client.put(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1}/departments/{dd['id']}/estimate/"
+            ),
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Camera Kit",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "32000.00",
+                            }
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        )
+        sched_detail = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(
+            [d["status"] for d in sched_detail["days"]],
+            ["IN_PROGRESS", "COMPLETED", "PLANNED"],
+        )
+        self.assertEqual(Decimal(sched_detail["estimated_total"]), Decimal("32000.00"))
+
+    def test_model_full_clean_enforces_production_and_department_ownership(self):
+        sched = Schedule.objects.create(production=self.leo, schedule_number=1, name="Sked 1")
+        day = ShootingDay.objects.create(schedule=sched, day_number=1)
+
+        # Valid same-production ScheduleDayDepartment passes full_clean()
+        valid_dd = ScheduleDayDepartment(
+            shooting_day=day,
+            department_budget=self.leo_camera_budget,
+            name="Camera",
+        )
+        valid_dd.full_clean()
+        valid_dd.save()
+
+        # Cross-production DepartmentBudget rejected on ScheduleDayDepartment.full_clean()
+        cross_prod_dd = ScheduleDayDepartment(
+            shooting_day=day,
+            department_budget=self.vikram_camera_budget,
+            name="Camera",
+        )
+        with self.assertRaises(DjangoValidationError):
+            cross_prod_dd.full_clean()
+
+        # Valid ScheduleSubcategory (built-in & custom) passes full_clean()
+        valid_builtin_sub = ScheduleSubcategory(
+            day_department=valid_dd,
+            subcategory_template=self.cam_hire_tmpl,
+            name="Camera Hire",
+        )
+        valid_builtin_sub.full_clean()
+
+        leo_custom = ScheduleCustomSubcategory.objects.create(
+            production=self.leo,
+            department_budget=self.leo_camera_budget,
+            name="Special Lens",
+        )
+        valid_custom_sub = ScheduleSubcategory(
+            day_department=valid_dd,
+            custom_subcategory=leo_custom,
+            name="Special Lens",
+        )
+        valid_custom_sub.full_clean()
+
+        # Cross-department built-in template rejected by full_clean()
+        wrong_dept_tmpl_sub = ScheduleSubcategory(
+            day_department=valid_dd,
+            subcategory_template=self.light_hire_tmpl,
+            name="Light Hire",
+        )
+        with self.assertRaises(DjangoValidationError):
+            wrong_dept_tmpl_sub.full_clean()
+
+        # Template attached to custom Budget department rejected by full_clean()
+        custom_dd = ScheduleDayDepartment.objects.create(
+            shooting_day=day,
+            department_budget=self.leo_drone_budget,
+            name="Drone Unit",
+        )
+        tmpl_on_custom_dd = ScheduleSubcategory(
+            day_department=custom_dd,
+            subcategory_template=self.cam_hire_tmpl,
+            name="Camera Hire",
+        )
+        with self.assertRaises(DjangoValidationError):
+            tmpl_on_custom_dd.full_clean()
+
+        # Cross-production & cross-department custom subcategory rejected by full_clean()
+        vik_custom = ScheduleCustomSubcategory.objects.create(
+            production=self.vikram,
+            department_budget=self.vikram_camera_budget,
+            name="Vikram Custom",
+        )
+        cross_prod_custom_sub = ScheduleSubcategory(
+            day_department=valid_dd,
+            custom_subcategory=vik_custom,
+            name="Vikram Custom",
+        )
+        with self.assertRaises(DjangoValidationError):
+            cross_prod_custom_sub.full_clean()
+
+        leo_light_custom = ScheduleCustomSubcategory.objects.create(
+            production=self.leo,
+            department_budget=self.leo_lighting_budget,
+            name="LEO Light Custom",
+        )
+        cross_dept_custom_sub = ScheduleSubcategory(
+            day_department=valid_dd,
+            custom_subcategory=leo_light_custom,
+            name="LEO Light Custom",
+        )
+        with self.assertRaises(DjangoValidationError):
+            cross_dept_custom_sub.full_clean()
+
+
+class ScheduleMigration0003SafetyTests(TransactionTestCase):
+    serialized_rollback = True
+
+    def test_migration_0003_preserves_builtin_and_custom_departments_forward_and_reverse(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("schedules", "0002_seed_subcategory_library")])
+            executor.loader.build_graph()
+            old_apps = executor.loader.project_state(
+                [("schedules", "0002_seed_subcategory_library")]
+            ).apps
+
+            OldOrg = old_apps.get_model("accounts", "Organization")
+            OldProd = old_apps.get_model("productions", "Production")
+            OldDeptTmpl = old_apps.get_model("budgets", "DepartmentTemplate")
+            OldDeptBudget = old_apps.get_model("budgets", "DepartmentBudget")
+            OldSubTmpl = old_apps.get_model("schedules", "ScheduleSubcategoryTemplate")
+            OldSched = old_apps.get_model("schedules", "Schedule")
+            OldDay = old_apps.get_model("schedules", "ShootingDay")
+            OldCustomDept = old_apps.get_model("schedules", "ScheduleCustomDepartment")
+            OldDayDept = old_apps.get_model("schedules", "ScheduleDayDepartment")
+            OldSharedCost = old_apps.get_model("schedules", "ScheduleSharedCost")
+
+            org = OldOrg.objects.create(name="Mig Safety Org")
+            prod_a = OldProd.objects.create(
+                organization=org,
+                name="Prod A",
+                code="MGA-01",
+                status="ACTIVE",
+                start_date=date(2026, 5, 1),
+                total_budget=Decimal("5000000.00"),
+            )
+            prod_b = OldProd.objects.create(
+                organization=org,
+                name="Prod B",
+                code="MGB-01",
+                status="PLANNED",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("2000000.00"),
+            )
+
+            cam_tmpl = OldDeptTmpl.objects.get(code="CAMERA")
+            light_tmpl = OldDeptTmpl.objects.get(code="LIGHTING")
+            cam_sub_tmpl = OldSubTmpl.objects.filter(department_template=cam_tmpl).first()
+
+            # Prod A already has Camera DepartmentBudget with non-zero allocation;
+            # Prod A does NOT yet have Lighting DepartmentBudget;
+            # Prod A and Prod B each have a custom ScheduleCustomDepartment.
+            prod_a_cam_budget = OldDeptBudget.objects.create(
+                production=prod_a,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+                allocated_amount=Decimal("900000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+            prod_b_cam_budget = OldDeptBudget.objects.create(
+                production=prod_b,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+                allocated_amount=Decimal("400000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+
+            custom_a = OldCustomDept.objects.create(
+                production=prod_a,
+                name="Aerial Drone Unit",
+                code="AERIAL_DRONE_UNIT",
+                description="Prod A Aerial Unit",
+                is_active=True,
+                sort_order=110,
+            )
+            custom_b = OldCustomDept.objects.create(
+                production=prod_b,
+                name="Underwater Unit",
+                code="UNDERWATER_UNIT",
+                description="Prod B Underwater Unit",
+                is_active=True,
+                sort_order=120,
+            )
+
+            sched_a = OldSched.objects.create(
+                production=prod_a, schedule_number=1, name="Sched A"
+            )
+            day_a = OldDay.objects.create(schedule=sched_a, day_number=1)
+            sched_b = OldSched.objects.create(
+                production=prod_b, schedule_number=1, name="Sched B"
+            )
+            day_b = OldDay.objects.create(schedule=sched_b, day_number=1)
+
+            dd_a_cam = OldDayDept.objects.create(
+                shooting_day=day_a,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+            )
+            dd_a_light = OldDayDept.objects.create(
+                shooting_day=day_a,
+                department_template=light_tmpl,
+                name="Lighting",
+                code="LIGHTING",
+            )
+            dd_a_custom = OldDayDept.objects.create(
+                shooting_day=day_a,
+                custom_department=custom_a,
+                name="Aerial Drone Unit",
+                code="AERIAL_DRONE_UNIT",
+            )
+            dd_b_custom = OldDayDept.objects.create(
+                shooting_day=day_b,
+                custom_department=custom_b,
+                name="Underwater Unit",
+                code="UNDERWATER_UNIT",
+            )
+            sc_a = OldSharedCost.objects.create(
+                schedule=sched_a,
+                department_template=cam_tmpl,
+                subcategory_template=cam_sub_tmpl,
+                title="Shared Camera Package",
+                total_amount=Decimal("50000.00"),
+            )
+            sc_b = OldSharedCost.objects.create(
+                schedule=sched_b,
+                custom_department=custom_b,
+                custom_subcategory_name="Tank Setup",
+                title="Shared Pool Cost",
+                total_amount=Decimal("25000.00"),
+            )
+
+            # Migrate forward 0002 -> 0003
+            executor.loader.build_graph()
+            executor.migrate(
+                [("schedules", "0003_remove_schedulecustomdepartment_created_by_and_more")]
+            )
+            apps_0003 = executor.loader.project_state(
+                [("schedules", "0003_remove_schedulecustomdepartment_created_by_and_more")]
+            ).apps
+
+            DeptBudget0003 = apps_0003.get_model("budgets", "DepartmentBudget")
+            DayDept0003 = apps_0003.get_model("schedules", "ScheduleDayDepartment")
+            Shared0003 = apps_0003.get_model("schedules", "ScheduleSharedCost")
+
+            # Existing built-in mapped without changing allocation; Prod B not mixed with Prod A
+            mapped_dd_a_cam = DayDept0003.objects.select_related("department_budget").get(
+                pk=dd_a_cam.pk
+            )
+            self.assertEqual(mapped_dd_a_cam.department_budget_id, prod_a_cam_budget.id)
+            self.assertNotEqual(mapped_dd_a_cam.department_budget_id, prod_b_cam_budget.id)
+            self.assertEqual(
+                mapped_dd_a_cam.department_budget.allocated_amount,
+                Decimal("900000.00"),
+            )
+
+            # Missing built-in Lighting created under Prod A cleanly
+            mapped_dd_a_light = DayDept0003.objects.select_related(
+                "department_budget"
+            ).get(pk=dd_a_light.pk)
+            self.assertEqual(mapped_dd_a_light.department_budget.production_id, prod_a.id)
+            self.assertEqual(
+                mapped_dd_a_light.department_budget.department_template_id, light_tmpl.id
+            )
+
+            # Custom departments mapped/created per production without cross-production mixing
+            mapped_dd_a_custom = DayDept0003.objects.select_related(
+                "department_budget"
+            ).get(pk=dd_a_custom.pk)
+            self.assertEqual(mapped_dd_a_custom.department_budget.production_id, prod_a.id)
+            self.assertIsNone(mapped_dd_a_custom.department_budget.department_template_id)
+            self.assertEqual(mapped_dd_a_custom.department_budget.name, "Aerial Drone Unit")
+
+            mapped_dd_b_custom = DayDept0003.objects.select_related(
+                "department_budget"
+            ).get(pk=dd_b_custom.pk)
+            self.assertEqual(mapped_dd_b_custom.department_budget.production_id, prod_b.id)
+            self.assertEqual(mapped_dd_b_custom.department_budget.name, "Underwater Unit")
+
+            mapped_sc_a = Shared0003.objects.get(pk=sc_a.pk)
+            self.assertEqual(mapped_sc_a.department_budget_id, prod_a_cam_budget.id)
+            mapped_sc_b = Shared0003.objects.get(pk=sc_b.pk)
+            self.assertEqual(
+                mapped_sc_b.department_budget_id, mapped_dd_b_custom.department_budget_id
+            )
+            self.assertEqual(DeptBudget0003.objects.filter(production_id=prod_a.id).count(), 3)
+
+            # Test reverse 0003 -> 0002 restores rows cleanly
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0002_seed_subcategory_library")])
+            apps_rev = executor.loader.project_state(
+                [("schedules", "0002_seed_subcategory_library")]
+            ).apps
+            RevDayDept = apps_rev.get_model("schedules", "ScheduleDayDepartment")
+            RevShared = apps_rev.get_model("schedules", "ScheduleSharedCost")
+
+            rev_a_cam = RevDayDept.objects.get(pk=dd_a_cam.pk)
+            self.assertEqual(rev_a_cam.department_template_id, cam_tmpl.id)
+            self.assertIsNone(rev_a_cam.custom_department_id)
+
+            rev_b_custom = RevDayDept.objects.select_related("custom_department").get(
+                pk=dd_b_custom.pk
+            )
+            self.assertIsNone(rev_b_custom.department_template_id)
+            self.assertEqual(rev_b_custom.custom_department.production_id, prod_b.id)
+            self.assertEqual(rev_b_custom.custom_department.name, "Underwater Unit")
+
+            rev_sc_b = RevShared.objects.select_related("custom_department").get(pk=sc_b.pk)
+            self.assertEqual(rev_sc_b.custom_department.name, "Underwater Unit")
+        finally:
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
