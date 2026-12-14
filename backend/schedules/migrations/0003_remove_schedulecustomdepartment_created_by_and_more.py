@@ -43,6 +43,64 @@ def _forwards_map_departments(apps, schema_editor):
             }
         return existing_codes_by_prod[production_id]
 
+    custom_dept_cache = {}
+
+    def _ensure_custom_department_budget(cdept):
+        if cdept.id in custom_dept_cache:
+            return custom_dept_cache[cdept.id]
+
+        production_id = cdept.production_id
+        prod_budgets = list(
+            DepartmentBudget.objects.filter(production_id=production_id).order_by("id")
+        )
+        norm_name = _normalize_name(cdept.name)
+        name_matches = [
+            db for db in prod_budgets if _normalize_name(db.name) == norm_name
+        ]
+        if len(name_matches) > 1:
+            raise RuntimeError(
+                f"Ambiguous multiple DepartmentBudget rows named '{cdept.name}' in "
+                f"production {production_id}."
+            )
+        if len(name_matches) == 1:
+            matched = name_matches[0]
+            if matched.department_template_id is not None:
+                raise RuntimeError(
+                    f"Ambiguous mapping: ScheduleCustomDepartment #{cdept.id} ('{cdept.name}') "
+                    f"collides with built-in DepartmentBudget #{matched.id}."
+                )
+            custom_dept_cache[cdept.id] = matched
+            return matched
+
+        codes_lower = _get_existing_codes(production_id)
+        raw_code = (cdept.code or "").strip().upper()
+        if not raw_code or raw_code.lower() in codes_lower:
+            final_code = _build_unique_code_historical(
+                cdept.name,
+                codes_lower,
+                fallback="CUSTOM_DEPT",
+            )
+        else:
+            final_code = raw_code[:100]
+            codes_lower.add(final_code.lower())
+
+        created = DepartmentBudget.objects.create(
+            production_id=production_id,
+            department_template_id=None,
+            name=cdept.name.strip(),
+            code=final_code,
+            description=(cdept.description or "").strip(),
+            allocated_amount=Decimal("0.00"),
+            is_active=cdept.is_active,
+            sort_order=cdept.sort_order,
+        )
+        custom_dept_cache[cdept.id] = created
+        return created
+
+    # 1. Migrate ALL ScheduleCustomDepartment rows first (referenced and unused)
+    for cdept in ScheduleCustomDepartment.objects.order_by("id"):
+        _ensure_custom_department_budget(cdept)
+
     def _resolve_or_create_department_budget(
         production_id,
         dept_template_id,
@@ -125,44 +183,7 @@ def _forwards_map_departments(apps, schema_editor):
                 f"{cdept.production_id}, expected {production_id}."
             )
 
-        norm_name = _normalize_name(cdept.name)
-        name_matches = [db for db in prod_budgets if _normalize_name(db.name) == norm_name]
-        if len(name_matches) > 1:
-            raise RuntimeError(
-                f"Ambiguous multiple DepartmentBudget rows named '{cdept.name}' in "
-                f"production {production_id}."
-            )
-        if len(name_matches) == 1:
-            matched = name_matches[0]
-            if matched.department_template_id is not None:
-                raise RuntimeError(
-                    f"Ambiguous mapping for {record_label}: custom department '{cdept.name}' "
-                    f"collides with built-in DepartmentBudget #{matched.id}."
-                )
-            return matched
-
-        codes_lower = _get_existing_codes(production_id)
-        raw_code = (cdept.code or "").strip().upper()
-        if not raw_code or raw_code.lower() in codes_lower:
-            final_code = _build_unique_code_historical(
-                cdept.name,
-                codes_lower,
-                fallback="CUSTOM_DEPT",
-            )
-        else:
-            final_code = raw_code[:100]
-            codes_lower.add(final_code.lower())
-
-        return DepartmentBudget.objects.create(
-            production_id=production_id,
-            department_template_id=None,
-            name=cdept.name.strip(),
-            code=final_code,
-            description=(cdept.description or "").strip(),
-            allocated_amount=Decimal("0.00"),
-            is_active=cdept.is_active,
-            sort_order=cdept.sort_order,
-        )
+        return _ensure_custom_department_budget(cdept)
 
     for day_dept in ScheduleDayDepartment.objects.select_related(
         "shooting_day__schedule"
@@ -285,6 +306,12 @@ def _backwards_restore_departments(apps, schema_editor):
             shared_cost.department_template_id = None
             shared_cost.custom_department_id = cdept.id
         shared_cost.save(update_fields=["department_template", "custom_department"])
+
+    # Restore custom DepartmentBudgets (including unused ones) without creating duplicates
+    for custom_db in DepartmentBudget.objects.filter(
+        department_template__isnull=True
+    ).order_by("id"):
+        _get_custom_dept_for_budget(custom_db.production_id, custom_db)
 
 
 class Migration(migrations.Migration):
