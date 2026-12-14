@@ -1652,7 +1652,7 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
         executor.migrate(
             [
                 ("budgets", "0007_unique_dept_budget_name_ci"),
-                ("schedules", "0005_alter_shootingday_status"),
+                ("schedules", "0006_cleanup_legacy_custom_dept_backup"),
             ]
         )
         super().setUpClass()
@@ -2026,30 +2026,30 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertEqual(rev_sc_b.custom_department.name, "Underwater Unit")
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
 
     def test_fresh_zero_to_latest_schedule_migration(self):
         executor = MigrationExecutor(connection)
         try:
             executor.migrate([("schedules", None)])
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
 
-            self.assertIn(
-                "schedules_custom_dept_mig_backup",
-                connection.introspection.table_names(),
-            )
+            table_names = set(connection.introspection.table_names())
+            self.assertNotIn("schedules_custom_dept_mig_backup", table_names)
+            self.assertNotIn("schedules_schedulecustomdepartment", table_names)
             self.assertGreater(ScheduleSubcategoryTemplate.objects.count(), 0)
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
 
     def test_reverse_compatibility_when_old_0003_applied_and_backup_table_missing(self):
         """
         Simulate a database that already applied the earlier version of 0003
-        (where schedules_custom_dept_mig_backup does not exist). Verify reverse
-        migration 0005 -> 0002 and subsequent forward 0002 -> 0005 succeed safely
-        while preserving Budget allocations and independent custom Budget departments.
+        (where schedules_custom_dept_mig_backup does not exist). Verify upgrading
+        to 0006 succeeds as a safe no-op, reversing 0006 -> 0002 restores active
+        ScheduleDayDepartment & ScheduleSharedCost relationships safely, and
+        re-migrating forward 0002 -> 0006 preserves all Budget & Schedule data.
         """
         executor = MigrationExecutor(connection)
         try:
@@ -2058,6 +2058,14 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             # Drop backup table to simulate a DB that applied an earlier 0003
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE IF EXISTS schedules_custom_dept_mig_backup;")
+            self.assertNotIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
+
+            # Applying 0006 on an older 0003 DB without backup table succeeds cleanly
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
             self.assertNotIn(
                 "schedules_custom_dept_mig_backup",
                 connection.introspection.table_names(),
@@ -2194,9 +2202,9 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
                 Decimal("320000.00"),
             )
 
-            # Re-migrate forward 0002 -> 0005 cleanly
+            # Re-migrate forward 0002 -> 0006 cleanly
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
 
             dd_cam.refresh_from_db()
             dd_steadicam.refresh_from_db()
@@ -2211,8 +2219,155 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertEqual(cam_budget.allocated_amount, Decimal("500000.00"))
             self.assertEqual(steadicam_budget.allocated_amount, Decimal("150000.00"))
             self.assertEqual(independent_vfx_budget.allocated_amount, Decimal("320000.00"))
+            self.assertNotIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
         finally:
             executor.loader.build_graph()
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+
+    def test_migration_0006_drops_existing_backup_table_and_preserves_reverse(self):
+        """
+        Simulate State 3 (DB with 0003-0005 applied and schedules_custom_dept_mig_backup
+        present). Verify 0006 drops the obsolete backup table without altering
+        Budget allocations or Schedule rows, and reverse 0006 -> 0002 still works.
+        """
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("schedules", None)])
+            executor.loader.build_graph()
             executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+            self.assertIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
+
+            org = Organization.objects.create(name="State3 Org")
+            prod = Production.objects.create(
+                organization=org,
+                name="State3 Film",
+                code="ST3-001",
+                status=Production.Status.ACTIVE,
+                start_date=date(2026, 8, 1),
+                total_budget=Decimal("3000000.00"),
+            )
+            cam_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+                code="CAMERA",
+                defaults={"name": "Camera", "sort_order": 10, "is_active": True},
+            )
+            cam_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+                allocated_amount=Decimal("600000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+            rig_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=None,
+                name="Camera Rig Unit",
+                code="CAMERA_RIG_UNIT",
+                allocated_amount=Decimal("220000.00"),
+                is_active=True,
+                sort_order=110,
+            )
+            indep_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=None,
+                name="Independent Custom Unit",
+                code="INDEPENDENT_CUSTOM_UNIT",
+                allocated_amount=Decimal("90000.00"),
+                is_active=True,
+                sort_order=150,
+            )
+
+            sched = Schedule.objects.create(
+                production=prod,
+                schedule_number=1,
+                name="State3 Schedule",
+            )
+            day1 = ShootingDay.objects.create(schedule=sched, day_number=1)
+            dd_cam = ScheduleDayDepartment.objects.create(
+                shooting_day=day1,
+                department_budget=cam_budget,
+                name="Camera",
+                code="CAMERA",
+            )
+            dd_rig = ScheduleDayDepartment.objects.create(
+                shooting_day=day1,
+                department_budget=rig_budget,
+                name="Camera Rig Unit",
+                code="CAMERA_RIG_UNIT",
+            )
+
+            from .models import ScheduleCustomSubcategory, ScheduleSharedCost
+
+            rig_csub = ScheduleCustomSubcategory.objects.create(
+                production=prod,
+                department_budget=rig_budget,
+                name="Rig Accessories",
+            )
+            sc_rig = ScheduleSharedCost.objects.create(
+                schedule=sched,
+                department_budget=rig_budget,
+                custom_subcategory=rig_csub,
+                title="Shared Rig Deal",
+                total_amount=Decimal("75000.00"),
+            )
+
+            # Apply 0006 -> backup table removed cleanly, all Budget & Schedule rows preserved
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            self.assertNotIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
+            cam_budget.refresh_from_db()
+            rig_budget.refresh_from_db()
+            indep_budget.refresh_from_db()
+            dd_cam.refresh_from_db()
+            dd_rig.refresh_from_db()
+            sc_rig.refresh_from_db()
+            self.assertEqual(cam_budget.allocated_amount, Decimal("600000.00"))
+            self.assertEqual(rig_budget.allocated_amount, Decimal("220000.00"))
+            self.assertEqual(indep_budget.allocated_amount, Decimal("90000.00"))
+            self.assertEqual(dd_cam.department_budget_id, cam_budget.id)
+            self.assertEqual(dd_rig.department_budget_id, rig_budget.id)
+            self.assertEqual(sc_rig.department_budget_id, rig_budget.id)
+
+            # Verify reverse 0006 -> 0002 succeeds even after backup table was deleted
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0002_seed_subcategory_library")])
+            apps_rev = executor.loader.project_state(
+                [("schedules", "0002_seed_subcategory_library")]
+            ).apps
+            RevDayDept = apps_rev.get_model("schedules", "ScheduleDayDepartment")
+            RevShared = apps_rev.get_model("schedules", "ScheduleSharedCost")
+            RevCustomDept = apps_rev.get_model("schedules", "ScheduleCustomDepartment")
+
+            rev_cam = RevDayDept.objects.get(pk=dd_cam.pk)
+            self.assertEqual(rev_cam.department_template_id, cam_tmpl.id)
+            rev_rig = RevDayDept.objects.select_related("custom_department").get(
+                pk=dd_rig.pk
+            )
+            self.assertEqual(rev_rig.custom_department.name, "Camera Rig Unit")
+            rev_sc = RevShared.objects.select_related("custom_department").get(
+                pk=sc_rig.pk
+            )
+            self.assertEqual(rev_sc.custom_department.name, "Camera Rig Unit")
+            self.assertEqual(rev_sc.custom_subcategory_name, "Rig Accessories")
+            self.assertFalse(
+                RevCustomDept.objects.filter(
+                    production_id=prod.id,
+                    name="Independent Custom Unit",
+                ).exists()
+            )
+        finally:
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
 
 
