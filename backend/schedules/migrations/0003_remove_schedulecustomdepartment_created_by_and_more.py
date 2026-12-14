@@ -6,6 +6,26 @@ import re
 import django.db.models.deletion
 from django.db import migrations, models
 
+BACKUP_TABLE_NAME = "schedules_custom_dept_mig_backup"
+
+CREATE_BACKUP_TABLE_SQL = f"""
+CREATE TABLE IF NOT EXISTS {BACKUP_TABLE_NAME} (
+    id BIGSERIAL PRIMARY KEY,
+    original_custom_dept_id BIGINT NOT NULL UNIQUE,
+    production_id BIGINT NOT NULL,
+    department_budget_id BIGINT NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    code VARCHAR(100) NOT NULL,
+    description TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL,
+    sort_order INTEGER NOT NULL,
+    created_by_id BIGINT NULL,
+    was_created BOOLEAN NOT NULL
+);
+"""
+
+DROP_BACKUP_TABLE_SQL = f"DROP TABLE IF EXISTS {BACKUP_TABLE_NAME};"
+
 
 def _normalize_name(value):
     return (value or "").strip().lower()
@@ -25,6 +45,20 @@ def _build_unique_code_historical(raw_name, existing_codes_lower, fallback="DEPT
 
 
 def _forwards_map_departments(apps, schema_editor):
+    """
+    Preserve ALL existing ScheduleDayDepartment, ScheduleSharedCost, and
+    ScheduleCustomDepartment records (referenced and unused) into production-scoped
+    budgets.DepartmentBudget rows.
+
+    Metadata Collision Policy (when matching an existing custom DepartmentBudget by CI name):
+    - Never overwrite DepartmentBudget.allocated_amount.
+    - Never create duplicate DepartmentBudget rows.
+    - Preserve existing Budget governance metadata: name, code, is_active, sort_order.
+    - Preserve non-blank Budget description; backfill description from
+      ScheduleCustomDepartment only when Budget description is blank.
+    - Snapshot every original ScheduleCustomDepartment in schedules_custom_dept_mig_backup
+      so reverse migration restores only original Schedule custom departments cleanly.
+    """
     DepartmentBudget = apps.get_model("budgets", "DepartmentBudget")
     DepartmentTemplate = apps.get_model("budgets", "DepartmentTemplate")
     ScheduleCustomDepartment = apps.get_model("schedules", "ScheduleCustomDepartment")
@@ -32,6 +66,7 @@ def _forwards_map_departments(apps, schema_editor):
     ScheduleSharedCost = apps.get_model("schedules", "ScheduleSharedCost")
 
     existing_codes_by_prod = {}
+    custom_dept_cache = {}
 
     def _get_existing_codes(production_id):
         if production_id not in existing_codes_by_prod:
@@ -43,7 +78,38 @@ def _forwards_map_departments(apps, schema_editor):
             }
         return existing_codes_by_prod[production_id]
 
-    custom_dept_cache = {}
+    def _record_custom_dept_backup(cdept, dept_budget_id, *, was_created):
+        with schema_editor.connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                INSERT INTO {BACKUP_TABLE_NAME} (
+                    original_custom_dept_id,
+                    production_id,
+                    department_budget_id,
+                    name,
+                    code,
+                    description,
+                    is_active,
+                    sort_order,
+                    created_by_id,
+                    was_created
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (original_custom_dept_id) DO NOTHING
+                """,
+                [
+                    cdept.id,
+                    cdept.production_id,
+                    dept_budget_id,
+                    cdept.name,
+                    cdept.code or "",
+                    cdept.description or "",
+                    bool(cdept.is_active),
+                    int(cdept.sort_order),
+                    cdept.created_by_id,
+                    bool(was_created),
+                ],
+            )
 
     def _ensure_custom_department_budget(cdept):
         if cdept.id in custom_dept_cache:
@@ -69,6 +135,15 @@ def _forwards_map_departments(apps, schema_editor):
                     f"Ambiguous mapping: ScheduleCustomDepartment #{cdept.id} ('{cdept.name}') "
                     f"collides with built-in DepartmentBudget #{matched.id}."
                 )
+            # Metadata Collision Policy:
+            # Preserve Budget allocated_amount, name, code, is_active, sort_order,
+            # and non-blank description; backfill blank Budget description if available.
+            sched_desc = (cdept.description or "").strip()
+            if not (matched.description or "").strip() and sched_desc:
+                matched.description = sched_desc
+                matched.save(update_fields=["description"])
+
+            _record_custom_dept_backup(cdept, matched.id, was_created=False)
             custom_dept_cache[cdept.id] = matched
             return matched
 
@@ -94,6 +169,7 @@ def _forwards_map_departments(apps, schema_editor):
             is_active=cdept.is_active,
             sort_order=cdept.sort_order,
         )
+        _record_custom_dept_backup(cdept, created.id, was_created=True)
         custom_dept_cache[cdept.id] = created
         return created
 
@@ -228,14 +304,22 @@ def _forwards_map_departments(apps, schema_editor):
 
 
 def _backwards_restore_departments(apps, schema_editor):
-    DepartmentBudget = apps.get_model("budgets", "DepartmentBudget")
+    """
+    Restore ONLY the original ScheduleCustomDepartment rows tracked in
+    schedules_custom_dept_mig_backup (plus any custom DepartmentBudget actively
+    referenced by a ScheduleDayDepartment or ScheduleSharedCost row so legacy FK
+    constraints remain valid). Independently created custom DepartmentBudget rows
+    are never deleted, modified, or duplicated into ScheduleCustomDepartment.
+    """
+    User = apps.get_model("accounts", "User")
     ScheduleCustomDepartment = apps.get_model("schedules", "ScheduleCustomDepartment")
     ScheduleDayDepartment = apps.get_model("schedules", "ScheduleDayDepartment")
     ScheduleSharedCost = apps.get_model("schedules", "ScheduleSharedCost")
 
     codes_by_prod = {}
+    restored_by_budget_id = {}
 
-    def _get_custom_dept_for_budget(production_id, dept_budget):
+    def _get_codes(production_id):
         if production_id not in codes_by_prod:
             codes_by_prod[production_id] = {
                 (code or "").lower()
@@ -243,12 +327,95 @@ def _backwards_restore_departments(apps, schema_editor):
                     production_id=production_id
                 ).values_list("code", flat=True)
             }
-        norm_name = _normalize_name(dept_budget.name)
-        for cdept in ScheduleCustomDepartment.objects.filter(production_id=production_id):
+        return codes_by_prod[production_id]
+
+    def _find_existing_custom_dept(production_id, name):
+        norm_name = _normalize_name(name)
+        for cdept in ScheduleCustomDepartment.objects.filter(
+            production_id=production_id
+        ).order_by("id"):
             if _normalize_name(cdept.name) == norm_name:
                 return cdept
+        return None
 
-        codes_lower = codes_by_prod[production_id]
+    # 1. Restore tracked original ScheduleCustomDepartment records with original metadata
+    with schema_editor.connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT
+                original_custom_dept_id,
+                production_id,
+                department_budget_id,
+                name,
+                code,
+                description,
+                is_active,
+                sort_order,
+                created_by_id
+            FROM {BACKUP_TABLE_NAME}
+            ORDER BY original_custom_dept_id
+            """
+        )
+        backup_rows = cursor.fetchall()
+
+    for (
+        orig_id,
+        production_id,
+        dept_budget_id,
+        name,
+        code,
+        description,
+        is_active,
+        sort_order,
+        created_by_id,
+    ) in backup_rows:
+        existing = _find_existing_custom_dept(production_id, name)
+        if existing is not None:
+            restored_by_budget_id.setdefault(dept_budget_id, existing)
+            continue
+
+        codes_lower = _get_codes(production_id)
+        raw_code = (code or "").strip().upper()
+        if not raw_code or raw_code.lower() in codes_lower:
+            final_code = _build_unique_code_historical(
+                name,
+                codes_lower,
+                fallback="CUSTOM_DEPT",
+            )
+        else:
+            final_code = raw_code[:100]
+            codes_lower.add(final_code.lower())
+
+        safe_created_by_id = (
+            created_by_id
+            if created_by_id is not None and User.objects.filter(pk=created_by_id).exists()
+            else None
+        )
+        create_kwargs = {
+            "production_id": production_id,
+            "name": name.strip(),
+            "code": final_code,
+            "description": description or "",
+            "is_active": bool(is_active),
+            "sort_order": sort_order,
+            "created_by_id": safe_created_by_id,
+        }
+        if not ScheduleCustomDepartment.objects.filter(pk=orig_id).exists():
+            create_kwargs["id"] = orig_id
+
+        restored = ScheduleCustomDepartment.objects.create(**create_kwargs)
+        restored_by_budget_id.setdefault(dept_budget_id, restored)
+
+    def _get_custom_dept_for_referenced_budget(production_id, dept_budget):
+        if dept_budget.id in restored_by_budget_id:
+            return restored_by_budget_id[dept_budget.id]
+
+        existing = _find_existing_custom_dept(production_id, dept_budget.name)
+        if existing is not None:
+            restored_by_budget_id[dept_budget.id] = existing
+            return existing
+
+        codes_lower = _get_codes(production_id)
         raw_code = (dept_budget.code or "").strip().upper()
         if not raw_code or raw_code.lower() in codes_lower:
             final_code = _build_unique_code_historical(
@@ -260,7 +427,7 @@ def _backwards_restore_departments(apps, schema_editor):
             final_code = raw_code[:100]
             codes_lower.add(final_code.lower())
 
-        return ScheduleCustomDepartment.objects.create(
+        cdept = ScheduleCustomDepartment.objects.create(
             production_id=production_id,
             name=dept_budget.name.strip(),
             code=final_code,
@@ -268,7 +435,10 @@ def _backwards_restore_departments(apps, schema_editor):
             is_active=dept_budget.is_active,
             sort_order=dept_budget.sort_order,
         )
+        restored_by_budget_id[dept_budget.id] = cdept
+        return cdept
 
+    # 2. Restore ScheduleDayDepartment & ScheduleSharedCost FKs
     for day_dept in ScheduleDayDepartment.objects.select_related(
         "shooting_day__schedule",
         "department_budget",
@@ -283,7 +453,7 @@ def _backwards_restore_departments(apps, schema_editor):
             day_dept.department_template_id = dept_budget.department_template_id
             day_dept.custom_department_id = None
         else:
-            cdept = _get_custom_dept_for_budget(production_id, dept_budget)
+            cdept = _get_custom_dept_for_referenced_budget(production_id, dept_budget)
             day_dept.department_template_id = None
             day_dept.custom_department_id = cdept.id
         day_dept.save(update_fields=["department_template", "custom_department"])
@@ -302,16 +472,23 @@ def _backwards_restore_departments(apps, schema_editor):
             shared_cost.department_template_id = dept_budget.department_template_id
             shared_cost.custom_department_id = None
         else:
-            cdept = _get_custom_dept_for_budget(production_id, dept_budget)
+            cdept = _get_custom_dept_for_referenced_budget(production_id, dept_budget)
             shared_cost.department_template_id = None
             shared_cost.custom_department_id = cdept.id
         shared_cost.save(update_fields=["department_template", "custom_department"])
 
-    # Restore custom DepartmentBudgets (including unused ones) without creating duplicates
-    for custom_db in DepartmentBudget.objects.filter(
-        department_template__isnull=True
-    ).order_by("id"):
-        _get_custom_dept_for_budget(custom_db.production_id, custom_db)
+    # 3. Synchronize PostgreSQL sequence if explicit original IDs were restored
+    if schema_editor.connection.vendor == "postgresql":
+        with schema_editor.connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT setval(
+                    pg_get_serial_sequence('schedules_schedulecustomdepartment', 'id'),
+                    COALESCE((SELECT MAX(id) FROM schedules_schedulecustomdepartment), 1),
+                    true
+                );
+                """
+            )
 
 
 class Migration(migrations.Migration):
@@ -359,6 +536,10 @@ class Migration(migrations.Migration):
         migrations.RemoveConstraint(
             model_name="schedulesharedcost",
             name="sched_shared_cost_single_dept",
+        ),
+        migrations.RunSQL(
+            sql=CREATE_BACKUP_TABLE_SQL,
+            reverse_sql=DROP_BACKUP_TABLE_SQL,
         ),
         migrations.RunSQL(
             sql="SET CONSTRAINTS ALL IMMEDIATE;",

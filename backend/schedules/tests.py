@@ -1722,6 +1722,26 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
                 is_active=True,
                 sort_order=140,
             )
+            prod_a_blank_desc_budget = OldDeptBudget.objects.create(
+                production=prod_a,
+                department_template=None,
+                name="Special Rain Rig",
+                code="SPECIAL_RAIN_RIG",
+                description="",
+                allocated_amount=Decimal("180000.00"),
+                is_active=False,
+                sort_order=145,
+            )
+            prod_a_independent_custom_budget = OldDeptBudget.objects.create(
+                production=prod_a,
+                department_template=None,
+                name="Budget-Only Special Dept",
+                code="BUDGET_ONLY_DEPT",
+                description="Created independently in Budget",
+                allocated_amount=Decimal("125000.00"),
+                is_active=True,
+                sort_order=160,
+            )
 
             custom_a = OldCustomDept.objects.create(
                 production=prod_a,
@@ -1751,9 +1771,17 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
                 production=prod_a,
                 name="underwater vfx",
                 code="UNDERWATER_VFX_DUP",
-                description="Should map to existing DepartmentBudget",
+                description="Different Schedule description",
+                is_active=False,
+                sort_order=999,
+            )
+            matching_blank_desc_custom_a = OldCustomDept.objects.create(
+                production=prod_a,
+                name="special rain rig",
+                code="RAIN_RIG_SCHED",
+                description="Backfilled from Schedule custom dept",
                 is_active=True,
-                sort_order=140,
+                sort_order=888,
             )
             custom_b = OldCustomDept.objects.create(
                 production=prod_b,
@@ -1891,7 +1919,7 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertFalse(migrated_inactive_a.is_active)
             self.assertEqual(migrated_inactive_a.code, "LEGACY_STANDBY")
 
-            # Existing matching DepartmentBudget preserved without duplicate or overwriting allocation
+            # Existing matching DepartmentBudget preserved: allocation & Budget metadata win
             existing_vfx_qs = DeptBudget0003.objects.filter(
                 production_id=prod_a.id,
                 name__iexact="Underwater VFX",
@@ -1899,17 +1927,47 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertEqual(existing_vfx_qs.count(), 1)
             preserved_vfx = existing_vfx_qs.first()
             self.assertEqual(preserved_vfx.id, prod_a_existing_custom_budget.id)
+            self.assertEqual(preserved_vfx.name, "Underwater VFX")
+            self.assertEqual(preserved_vfx.code, "UNDERWATER_VFX")
+            self.assertEqual(preserved_vfx.description, "Existing Budget custom dept")
+            self.assertTrue(preserved_vfx.is_active)
+            self.assertEqual(preserved_vfx.sort_order, 140)
             self.assertEqual(preserved_vfx.allocated_amount, Decimal("275000.00"))
 
-            # Prod A total = Camera + Lighting + Underwater VFX (pre-existing) + Aerial + Stunt + Legacy = 6
-            self.assertEqual(DeptBudget0003.objects.filter(production_id=prod_a.id).count(), 6)
+            # Matching DepartmentBudget with blank description backfills description only,
+            # while keeping Budget name, code, is_active, sort_order, and allocated_amount
+            rain_qs = DeptBudget0003.objects.filter(
+                production_id=prod_a.id,
+                name__iexact="Special Rain Rig",
+            )
+            self.assertEqual(rain_qs.count(), 1)
+            preserved_rain = rain_qs.first()
+            self.assertEqual(preserved_rain.id, prod_a_blank_desc_budget.id)
+            self.assertEqual(preserved_rain.name, "Special Rain Rig")
+            self.assertEqual(preserved_rain.code, "SPECIAL_RAIN_RIG")
+            self.assertEqual(preserved_rain.description, "Backfilled from Schedule custom dept")
+            self.assertFalse(preserved_rain.is_active)
+            self.assertEqual(preserved_rain.sort_order, 145)
+            self.assertEqual(preserved_rain.allocated_amount, Decimal("180000.00"))
 
-            # Test reverse 0003 -> 0002 restores rows cleanly without duplicate custom departments
+            # Independently existing custom DepartmentBudget preserved untouched
+            indep_budget = DeptBudget0003.objects.get(
+                pk=prod_a_independent_custom_budget.id
+            )
+            self.assertEqual(indep_budget.allocated_amount, Decimal("125000.00"))
+
+            # Prod A total = Camera + Lighting + Underwater VFX + Special Rain Rig
+            #              + Budget-Only Special Dept + Aerial + Stunt + Legacy = 8
+            self.assertEqual(DeptBudget0003.objects.filter(production_id=prod_a.id).count(), 8)
+
+            # Test reverse 0003 -> 0002 restores ONLY tracked original Schedule custom
+            # departments cleanly with exact original metadata & zero duplicates
             executor.loader.build_graph()
             executor.migrate([("schedules", "0002_seed_subcategory_library")])
             apps_rev = executor.loader.project_state(
                 [("schedules", "0002_seed_subcategory_library")]
             ).apps
+            RevDeptBudget = apps_rev.get_model("budgets", "DepartmentBudget")
             RevCustomDept = apps_rev.get_model("schedules", "ScheduleCustomDepartment")
             RevDayDept = apps_rev.get_model("schedules", "ScheduleDayDepartment")
             RevShared = apps_rev.get_model("schedules", "ScheduleSharedCost")
@@ -1921,13 +1979,26 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
                 ).count(),
                 1,
             )
-            self.assertEqual(
+            restored_matching_vfx = RevCustomDept.objects.get(
+                production_id=prod_a.id,
+                name__iexact="Underwater VFX",
+            )
+            self.assertEqual(restored_matching_vfx.code, "UNDERWATER_VFX_DUP")
+            self.assertFalse(restored_matching_vfx.is_active)
+            self.assertEqual(restored_matching_vfx.sort_order, 999)
+
+            # Independently existing custom DepartmentBudget was NOT restored into
+            # ScheduleCustomDepartment and was NOT deleted/modified in Budget
+            self.assertFalse(
                 RevCustomDept.objects.filter(
                     production_id=prod_a.id,
-                    name__iexact="Underwater VFX",
-                ).count(),
-                1,
+                    name="Budget-Only Special Dept",
+                ).exists()
             )
+            rev_indep_budget = RevDeptBudget.objects.get(
+                pk=prod_a_independent_custom_budget.id
+            )
+            self.assertEqual(rev_indep_budget.allocated_amount, Decimal("125000.00"))
 
             rev_a_cam = RevDayDept.objects.get(pk=dd_a_cam.pk)
             self.assertEqual(rev_a_cam.department_template_id, cam_tmpl.id)
