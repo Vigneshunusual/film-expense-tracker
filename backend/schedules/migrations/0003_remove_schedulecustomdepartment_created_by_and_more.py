@@ -338,25 +338,33 @@ def _backwards_restore_departments(apps, schema_editor):
                 return cdept
         return None
 
-    # 1. Restore tracked original ScheduleCustomDepartment records with original metadata
+    # 1. Restore tracked original ScheduleCustomDepartment records if backup table exists
+    #    (Databases that already ran an earlier version of 0003 will not have
+    #    schedules_custom_dept_mig_backup; handle that gracefully without crashing.)
     with schema_editor.connection.cursor() as cursor:
-        cursor.execute(
-            f"""
-            SELECT
-                original_custom_dept_id,
-                production_id,
-                department_budget_id,
-                name,
-                code,
-                description,
-                is_active,
-                sort_order,
-                created_by_id
-            FROM {BACKUP_TABLE_NAME}
-            ORDER BY original_custom_dept_id
-            """
+        existing_tables = set(
+            schema_editor.connection.introspection.table_names(cursor)
         )
-        backup_rows = cursor.fetchall()
+        if BACKUP_TABLE_NAME in existing_tables:
+            cursor.execute(
+                f"""
+                SELECT
+                    original_custom_dept_id,
+                    production_id,
+                    department_budget_id,
+                    name,
+                    code,
+                    description,
+                    is_active,
+                    sort_order,
+                    created_by_id
+                FROM {BACKUP_TABLE_NAME}
+                ORDER BY original_custom_dept_id
+                """
+            )
+            backup_rows = cursor.fetchall()
+        else:
+            backup_rows = []
 
     for (
         orig_id,

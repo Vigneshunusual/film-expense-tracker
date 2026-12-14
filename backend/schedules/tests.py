@@ -1646,6 +1646,17 @@ class ShootingDayInProgressAndModelValidationTests(ScheduleModuleAPITestBase):
 class ScheduleMigration0003SafetyTests(TransactionTestCase):
     serialized_rollback = True
 
+    @classmethod
+    def setUpClass(cls):
+        executor = MigrationExecutor(connection)
+        executor.migrate(
+            [
+                ("budgets", "0007_unique_dept_budget_name_ci"),
+                ("schedules", "0005_alter_shootingday_status"),
+            ]
+        )
+        super().setUpClass()
+
     def test_migration_0003_preserves_builtin_and_custom_departments_forward_and_reverse(
         self,
     ):
@@ -2016,4 +2027,192 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
         finally:
             executor.loader.build_graph()
             executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+    def test_fresh_zero_to_latest_schedule_migration(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("schedules", None)])
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+            self.assertIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
+            self.assertGreater(ScheduleSubcategoryTemplate.objects.count(), 0)
+        finally:
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+    def test_reverse_compatibility_when_old_0003_applied_and_backup_table_missing(self):
+        """
+        Simulate a database that already applied the earlier version of 0003
+        (where schedules_custom_dept_mig_backup does not exist). Verify reverse
+        migration 0005 -> 0002 and subsequent forward 0002 -> 0005 succeed safely
+        while preserving Budget allocations and independent custom Budget departments.
+        """
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+            # Drop backup table to simulate a DB that applied an earlier 0003
+            with connection.cursor() as cursor:
+                cursor.execute("DROP TABLE IF EXISTS schedules_custom_dept_mig_backup;")
+            self.assertNotIn(
+                "schedules_custom_dept_mig_backup",
+                connection.introspection.table_names(),
+            )
+
+            org = Organization.objects.create(name="Compat Org")
+            prod = Production.objects.create(
+                organization=org,
+                name="Compat Film",
+                code="CMP-099",
+                status=Production.Status.ACTIVE,
+                start_date=date(2026, 7, 1),
+                total_budget=Decimal("4000000.00"),
+            )
+            cam_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+                code="CAMERA",
+                defaults={"name": "Camera", "sort_order": 10, "is_active": True},
+            )
+            cam_sub_tmpl, _ = ScheduleSubcategoryTemplate.objects.get_or_create(
+                department_template=cam_tmpl,
+                code="CAMERA_HIRE",
+                defaults={
+                    "name": "Camera Hire",
+                    "default_unit": "Day",
+                    "sort_order": 10,
+                    "is_active": True,
+                },
+            )
+
+            cam_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+                allocated_amount=Decimal("500000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+            steadicam_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=None,
+                name="Steadicam Team",
+                code="STEADICAM_TEAM",
+                allocated_amount=Decimal("150000.00"),
+                is_active=True,
+                sort_order=120,
+            )
+            independent_vfx_budget = DepartmentBudget.objects.create(
+                production=prod,
+                department_template=None,
+                name="Independent VFX Unit",
+                code="INDEPENDENT_VFX_UNIT",
+                description="Budget-only custom unit",
+                allocated_amount=Decimal("320000.00"),
+                is_active=True,
+                sort_order=150,
+            )
+
+            sched = Schedule.objects.create(
+                production=prod,
+                schedule_number=1,
+                name="Compat Schedule",
+            )
+            day1 = ShootingDay.objects.create(schedule=sched, day_number=1)
+            dd_cam = ScheduleDayDepartment.objects.create(
+                shooting_day=day1,
+                department_budget=cam_budget,
+                name="Camera",
+                code="CAMERA",
+            )
+            dd_steadicam = ScheduleDayDepartment.objects.create(
+                shooting_day=day1,
+                department_budget=steadicam_budget,
+                name="Steadicam Team",
+                code="STEADICAM_TEAM",
+            )
+
+            # Create a custom subcategory & shared cost referencing Camera
+            from .models import ScheduleSharedCost
+
+            sc_cam = ScheduleSharedCost.objects.create(
+                schedule=sched,
+                department_budget=cam_budget,
+                subcategory_template=cam_sub_tmpl,
+                title="Shared Camera Rig",
+                total_amount=Decimal("45000.00"),
+            )
+
+            # Reverse all the way back to 0002 WITHOUT schedules_custom_dept_mig_backup
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0002_seed_subcategory_library")])
+            apps_rev = executor.loader.project_state(
+                [("schedules", "0002_seed_subcategory_library")]
+            ).apps
+
+            RevDeptBudget = apps_rev.get_model("budgets", "DepartmentBudget")
+            RevCustomDept = apps_rev.get_model("schedules", "ScheduleCustomDepartment")
+            RevDayDept = apps_rev.get_model("schedules", "ScheduleDayDepartment")
+            RevShared = apps_rev.get_model("schedules", "ScheduleSharedCost")
+
+            # Surviving day department & shared cost restored cleanly
+            rev_dd_cam = RevDayDept.objects.get(pk=dd_cam.pk)
+            self.assertEqual(rev_dd_cam.department_template_id, cam_tmpl.id)
+            self.assertIsNone(rev_dd_cam.custom_department_id)
+
+            rev_dd_steady = RevDayDept.objects.select_related("custom_department").get(
+                pk=dd_steadicam.pk
+            )
+            self.assertIsNone(rev_dd_steady.department_template_id)
+            self.assertEqual(rev_dd_steady.custom_department.production_id, prod.id)
+            self.assertEqual(rev_dd_steady.custom_department.name, "Steadicam Team")
+
+            rev_sc = RevShared.objects.get(pk=sc_cam.pk)
+            self.assertEqual(rev_sc.department_template_id, cam_tmpl.id)
+
+            # Independent unreferenced custom Budget department NOT duplicated into
+            # ScheduleCustomDepartment and NOT deleted/modified in Budget
+            self.assertFalse(
+                RevCustomDept.objects.filter(
+                    production_id=prod.id,
+                    name="Independent VFX Unit",
+                ).exists()
+            )
+            self.assertEqual(
+                RevDeptBudget.objects.get(pk=cam_budget.pk).allocated_amount,
+                Decimal("500000.00"),
+            )
+            self.assertEqual(
+                RevDeptBudget.objects.get(pk=steadicam_budget.pk).allocated_amount,
+                Decimal("150000.00"),
+            )
+            self.assertEqual(
+                RevDeptBudget.objects.get(pk=independent_vfx_budget.pk).allocated_amount,
+                Decimal("320000.00"),
+            )
+
+            # Re-migrate forward 0002 -> 0005 cleanly
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
+            dd_cam.refresh_from_db()
+            dd_steadicam.refresh_from_db()
+            sc_cam.refresh_from_db()
+            cam_budget.refresh_from_db()
+            steadicam_budget.refresh_from_db()
+            independent_vfx_budget.refresh_from_db()
+
+            self.assertEqual(dd_cam.department_budget_id, cam_budget.id)
+            self.assertEqual(dd_steadicam.department_budget_id, steadicam_budget.id)
+            self.assertEqual(sc_cam.department_budget_id, cam_budget.id)
+            self.assertEqual(cam_budget.allocated_amount, Decimal("500000.00"))
+            self.assertEqual(steadicam_budget.allocated_amount, Decimal("150000.00"))
+            self.assertEqual(independent_vfx_budget.allocated_amount, Decimal("320000.00"))
+        finally:
+            executor.loader.build_graph()
+            executor.migrate([("schedules", "0005_alter_shootingday_status")])
+
 
