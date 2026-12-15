@@ -1184,6 +1184,11 @@ class ScheduleEstimateRevision(models.Model):
         blank=True,
         related_name="revisions",
     )
+    estimate_item_id_snapshot = models.PositiveBigIntegerField(
+    null=True,
+    blank=True,
+    db_index=True,
+    )
     department_name_snapshot = models.CharField(max_length=150, blank=True, default="")
     subcategory_name_snapshot = models.CharField(max_length=150, blank=True, default="")
     item_name_snapshot = models.CharField(max_length=200, blank=True, default="")

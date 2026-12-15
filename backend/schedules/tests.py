@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, transaction
@@ -1652,7 +1653,7 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
         executor.migrate(
             [
                 ("budgets", "0007_unique_dept_budget_name_ci"),
-                ("schedules", "0006_cleanup_legacy_custom_dept_backup"),
+                ("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot"),
             ]
         )
         super().setUpClass()
@@ -2026,14 +2027,18 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertEqual(rev_sc_b.custom_department.name, "Underwater Unit")
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            executor.migrate(
+                [("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot")]
+            )
 
     def test_fresh_zero_to_latest_schedule_migration(self):
         executor = MigrationExecutor(connection)
         try:
             executor.migrate([("schedules", None)])
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            executor.migrate(
+                [("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot")]
+            )
 
             table_names = set(connection.introspection.table_names())
             self.assertNotIn("schedules_custom_dept_mig_backup", table_names)
@@ -2041,7 +2046,9 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             self.assertGreater(ScheduleSubcategoryTemplate.objects.count(), 0)
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            executor.migrate(
+                [("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot")]
+            )
 
     def test_reverse_compatibility_when_old_0003_applied_and_backup_table_missing(self):
         """
@@ -2225,7 +2232,9 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             )
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            executor.migrate(
+                [("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot")]
+            )
 
     def test_migration_0006_drops_existing_backup_table_and_preserves_reverse(self):
         """
@@ -2368,6 +2377,707 @@ class ScheduleMigration0003SafetyTests(TransactionTestCase):
             )
         finally:
             executor.loader.build_graph()
-            executor.migrate([("schedules", "0006_cleanup_legacy_custom_dept_backup")])
+            executor.migrate(
+                [("schedules", "0007_scheduleestimaterevision_estimate_item_id_snapshot")]
+            )
+
+
+class ScheduleComparisonRecoveryTests(ScheduleModuleAPITestBase):
+    """
+    Regression suite verifying Schedule Comparison original vs revised estimate
+    calculations across creations, updates, deletions, identical item names,
+    legacy pre-0007 NULL snapshots, ambiguous histories, and shared costs.
+    """
+
+    def _create_schedule_with_camera_day1(self):
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Schedule 1", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        return sid, d1_id, d2_id, dd1["id"]
+
+    def _get_comparison(self, sid):
+        res = self.client.get(self._schedules_url(self.leo.id, f"{sid}/comparison/"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return res.data
+
+    def _extract_item_id(self, estimate_payload, sub_id, index=-1):
+        for sub in estimate_payload["subcategories"]:
+            if sub["id"] == sub_id:
+                return sub["items"][index]["id"]
+        raise AssertionError(f"Subcategory {sub_id} not found in payload")
+
+    def test_test12_created_updated_deleted_and_totals_consistency(self):
+        """
+        Mirrors the Test 12 scenario:
+        - Camera Rental: 30,000 -> updated to 45,000
+        - Camera Crew Batta: 5,000 -> deleted
+        - Special Rig Rental: 12,000 -> unchanged
+        Verifies summary, department, subcategory, shooting day, and line items.
+        """
+        sid, d1_id, d2_id, dd1_id = self._create_schedule_with_camera_day1()
+
+        # Custom subcategory in Camera
+        rig_sub = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/"),
+            {"name": "Special Camera Rig"},
+            format="json",
+        )
+        self.assertEqual(rig_sub.status_code, status.HTTP_201_CREATED)
+        rig_custom_sub_id = rig_sub.data["custom_subcategory_id"]
+
+        saved = self.client.put(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/estimate/"),
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Camera Rental",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "30000.00",
+                            }
+                        ],
+                    },
+                    {
+                        "subcategory_template_id": self.cam_batta_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Camera Crew Batta",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "5000.00",
+                            }
+                        ],
+                    },
+                    {
+                        "id": rig_sub.data["id"],
+                        "custom_subcategory_id": rig_custom_sub_id,
+                        "items": [
+                            {
+                                "item_name": "Special Rig Rental",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "12000.00",
+                            }
+                        ],
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(saved.status_code, status.HTTP_200_OK)
+
+        by_sub_item = {
+            sub["name"]: sub["items"][0]["id"] for sub in saved.data["subcategories"]
+        }
+        rental_id = by_sub_item["Camera Hire"]
+        batta_id = by_sub_item["Camera Batta"]
+
+        # Verify revision snapshots populated on creation
+        create_rev = ScheduleEstimateRevision.objects.get(
+            estimate_item_id=batta_id,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+        )
+        self.assertEqual(create_rev.estimate_item_id_snapshot, batta_id)
+
+        # Update Camera Rental 30,000 -> 45,000
+        upd = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{rental_id}/"
+            ),
+            {"fixed_amount": "45000.00", "reason": "Upgraded package"},
+            format="json",
+        )
+        self.assertEqual(upd.status_code, status.HTTP_200_OK)
+
+        # Delete Camera Crew Batta 5,000
+        dele = self.client.delete(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{batta_id}/"
+            )
+        )
+        self.assertEqual(dele.status_code, status.HTTP_200_OK)
+
+        # Verify deletion revision kept snapshot ID while FK is NULL
+        del_rev = ScheduleEstimateRevision.objects.get(
+            estimate_item_id_snapshot=batta_id,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+        )
+        self.assertIsNone(del_rev.estimate_item_id)
+
+        comp = self._get_comparison(sid)
+        self.assertFalse(comp["has_expense_module"])
+        summary = comp["summary"]
+        self.assertEqual(Decimal(str(summary["original_estimate"])), Decimal("47000.00"))
+        self.assertEqual(Decimal(str(summary["revised_estimate"])), Decimal("57000.00"))
+        self.assertIsNone(summary["actual_amount"])
+        self.assertIsNone(summary["variance"])
+        self.assertEqual(summary["recording_status"], "NOT_RECORDED")
+        self.assertFalse(summary["has_ambiguous_history"])
+        self.assertEqual(summary["ambiguous_histories"], [])
+
+        # Shooting day totals (Day 1 = 47k / 57k, Day 2 = 0 / 0)
+        day1_row = next(d for d in comp["shooting_days"] if d["shooting_day_id"] == d1_id)
+        self.assertEqual(Decimal(str(day1_row["original_estimate"])), Decimal("47000.00"))
+        self.assertEqual(Decimal(str(day1_row["revised_estimate"])), Decimal("57000.00"))
+        self.assertIsNone(day1_row["actual_amount"])
+        self.assertIsNone(day1_row["variance"])
+        self.assertEqual(day1_row["recording_status"], "NOT_RECORDED")
+
+        # Department & Subcategory totals
+        self.assertEqual(len(comp["departments"]), 1)
+        cam_dept = comp["departments"][0]
+        self.assertEqual(Decimal(str(cam_dept["original_estimate"])), Decimal("47000.00"))
+        self.assertEqual(Decimal(str(cam_dept["revised_estimate"])), Decimal("57000.00"))
+        self.assertIsNone(cam_dept["actual_amount"])
+        self.assertIsNone(cam_dept["variance"])
+        self.assertEqual(cam_dept["recording_status"], "NOT_RECORDED")
+
+        sub_map = {s["name"]: s for s in cam_dept["subcategories"]}
+        self.assertEqual(Decimal(str(sub_map["Camera Hire"]["original_estimate"])), Decimal("30000.00"))
+        self.assertEqual(Decimal(str(sub_map["Camera Hire"]["revised_estimate"])), Decimal("45000.00"))
+        self.assertEqual(Decimal(str(sub_map["Camera Batta"]["original_estimate"])), Decimal("5000.00"))
+        self.assertEqual(Decimal(str(sub_map["Camera Batta"]["revised_estimate"])), Decimal("0.00"))
+        self.assertTrue(sub_map["Camera Batta"]["items"][0]["is_deleted"])
+        self.assertEqual(
+            Decimal(str(sub_map["Special Camera Rig"]["original_estimate"])),
+            Decimal("12000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(sub_map["Special Camera Rig"]["revised_estimate"])),
+            Decimal("12000.00"),
+        )
+
+    def test_multiple_updates_before_deletion_recovers_initial_amount_only(self):
+        sid, d1_id, _, dd1_id = self._create_schedule_with_camera_day1()
+        sub = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/"),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(sub.status_code, status.HTTP_201_CREATED)
+        sub_id = sub.data["id"]
+        item_res = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/{sub_id}/items/",
+            ),
+            {
+                "item_name": "Steadicam Rig",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "10000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(item_res.status_code, status.HTTP_201_CREATED)
+        item_id = self._extract_item_id(item_res.data, sub_id)
+
+        # Update 1: 10,000 -> 14,000; Update 2: 14,000 -> 18,000; then Delete
+        u1 = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item_id}/"
+            ),
+            {"fixed_amount": "14000.00"},
+            format="json",
+        )
+        self.assertEqual(u1.status_code, status.HTTP_200_OK)
+        u2 = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item_id}/"
+            ),
+            {"fixed_amount": "18000.00"},
+            format="json",
+        )
+        self.assertEqual(u2.status_code, status.HTTP_200_OK)
+        d_res = self.client.delete(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item_id}/"
+            )
+        )
+        self.assertEqual(d_res.status_code, status.HTTP_200_OK)
+
+        comp = self._get_comparison(sid)
+        self.assertEqual(Decimal(str(comp["summary"]["original_estimate"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["revised_estimate"])), Decimal("0.00"))
+        self.assertFalse(comp["summary"]["has_ambiguous_history"])
+
+    def test_multiple_deleted_items_with_identical_names_post_0007_no_double_count(self):
+        sid, d1_id, _, dd1_id = self._create_schedule_with_camera_day1()
+        sub = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/"),
+            {"subcategory_template_id": self.cam_batta_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(sub.status_code, status.HTTP_201_CREATED)
+        sub_id = sub.data["id"]
+        items_url = self._schedules_url(
+            self.leo.id,
+            f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/{sub_id}/items/",
+        )
+        r1 = self.client.post(
+            items_url,
+            {
+                "item_name": "Assistant Batta",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "3000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+        item1_id = self._extract_item_id(r1.data, sub_id, index=-1)
+
+        r2 = self.client.post(
+            items_url,
+            {
+                "item_name": "Assistant Batta",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "4500.00",
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, status.HTTP_201_CREATED)
+        item2_id = self._extract_item_id(r2.data, sub_id, index=-1)
+
+        r3 = self.client.post(
+            items_url,
+            {
+                "item_name": "Assistant Batta",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "2500.00",
+            },
+            format="json",
+        )
+        self.assertEqual(r3.status_code, status.HTTP_201_CREATED)
+        active_item_id = self._extract_item_id(r3.data, sub_id, index=-1)
+
+        # Update both then delete both; active item stays untouched
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(
+                    self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item1_id}/"
+                ),
+                {"fixed_amount": "3500.00"},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(
+                    self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item2_id}/"
+                ),
+                {"fixed_amount": "6000.00"},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.delete(
+                self._schedules_url(
+                    self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item1_id}/"
+                )
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.delete(
+                self._schedules_url(
+                    self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{item2_id}/"
+                )
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
+        comp = self._get_comparison(sid)
+        # 3,000 + 4,500 + 2,500 = 10,000 original; 2,500 revised
+        self.assertEqual(Decimal(str(comp["summary"]["original_estimate"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["revised_estimate"])), Decimal("2500.00"))
+        self.assertFalse(comp["summary"]["has_ambiguous_history"])
+        items = comp["departments"][0]["subcategories"][0]["items"]
+        self.assertEqual(len(items), 3)
+        active_entries = [i for i in items if not i.get("is_deleted")]
+        self.assertEqual(len(active_entries), 1)
+        self.assertEqual(active_entries[0]["id"], active_item_id)
+
+    def test_legacy_deleted_records_with_null_snapshot_multiple_updates_and_distinguishable_duplicates(self):
+        """
+        Tests legacy pre-0007 revisions where estimate_item=None and
+        estimate_item_id_snapshot=None:
+        - Single legacy item updated twice (7,000 -> 9,000 -> deleted) recovers 7,000
+        - Two identical-name legacy items distinguished by state continuity (notes) recover both
+        """
+        sid, d1_id, _, dd1_id = self._create_schedule_with_camera_day1()
+        sched = Schedule.objects.get(pk=sid)
+        day1 = ShootingDay.objects.get(pk=d1_id)
+        dd1 = ScheduleDayDepartment.objects.get(pk=dd1_id)
+
+        def _state(name, amount, notes="", rev_id_hint=None):
+            return {
+                "item_name": name,
+                "calculation_mode": "FIXED",
+                "quantity": "1.00",
+                "unit": "",
+                "rate": "0.00",
+                "fixed_amount": amount,
+                "estimated_amount": amount,
+                "original_estimated_amount": amount,
+                "notes": notes,
+            }
+
+        # Legacy chain A: updated before deletion
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="Legacy Rig",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("7000.00"),
+            previous_state=None,
+            new_state=_state("Legacy Rig", "7000.00", "A"),
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="Legacy Rig",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            previous_amount=Decimal("7000.00"),
+            new_amount=Decimal("9000.00"),
+            previous_state=_state("Legacy Rig", "7000.00", "A"),
+            new_state=_state("Legacy Rig", "9000.00", "A"),
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="Legacy Rig",
+            revision_number=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("9000.00"),
+            new_amount=None,
+            previous_state=_state("Legacy Rig", "9000.00", "A"),
+            new_state=None,
+            changed_by=self.owner,
+        )
+
+        # Two distinguishable identical-name legacy items (notes="Unit 1" vs "Unit 2")
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Focus Puller",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("2000.00"),
+            previous_state=None,
+            new_state=_state("Focus Puller", "2000.00", "Unit 1"),
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Focus Puller",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("2000.00"),
+            previous_state=None,
+            new_state=_state("Focus Puller", "2000.00", "Unit 2"),
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Focus Puller",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("2000.00"),
+            new_amount=None,
+            previous_state=_state("Focus Puller", "2000.00", "Unit 1"),
+            new_state=None,
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Focus Puller",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("2000.00"),
+            new_amount=None,
+            previous_state=_state("Focus Puller", "2000.00", "Unit 2"),
+            new_state=None,
+            changed_by=self.owner,
+        )
+
+        comp = self._get_comparison(sid)
+        # 7,000 + 2,000 + 2,000 = 11,000
+        self.assertEqual(Decimal(str(comp["summary"]["original_estimate"])), Decimal("11000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["revised_estimate"])), Decimal("0.00"))
+        self.assertFalse(comp["summary"]["has_ambiguous_history"])
+
+    def test_ambiguous_legacy_revision_histories_are_excluded_and_reported(self):
+        """
+        Two truly indistinguishable legacy items (same scope, name, amount, state,
+        no snapshot ID) followed by a legacy deletion must be flagged as ambiguous and
+        excluded rather than guessed or double-counted.
+        """
+        sid, d1_id, _, dd1_id = self._create_schedule_with_camera_day1()
+        sched = Schedule.objects.get(pk=sid)
+        day1 = ShootingDay.objects.get(pk=d1_id)
+        dd1 = ScheduleDayDepartment.objects.get(pk=dd1_id)
+
+        identical_state = {
+            "item_name": "Generic Lamp",
+            "calculation_mode": "FIXED",
+            "quantity": "1.00",
+            "unit": "",
+            "rate": "0.00",
+            "fixed_amount": "4000.00",
+            "estimated_amount": "4000.00",
+            "original_estimated_amount": "4000.00",
+            "notes": "",
+        }
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Generic Lamp",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("4000.00"),
+            previous_state=None,
+            new_state=identical_state,
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Generic Lamp",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("4000.00"),
+            previous_state=None,
+            new_state=identical_state,
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=sched,
+            shooting_day=day1,
+            day_department=dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=None,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Hire",
+            item_name_snapshot="Generic Lamp",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("4000.00"),
+            new_amount=None,
+            previous_state=identical_state,
+            new_state=None,
+            changed_by=self.owner,
+        )
+
+        comp = self._get_comparison(sid)
+        self.assertTrue(comp["summary"]["has_ambiguous_history"])
+        self.assertGreater(len(comp["summary"]["ambiguous_histories"]), 0)
+        self.assertEqual(Decimal(str(comp["summary"]["original_estimate"])), Decimal("0.00"))
+
+    def test_deleted_items_do_not_inflate_active_denominator_for_recording_status(self):
+        sid, d1_id, _, dd1_id = self._create_schedule_with_camera_day1()
+        hire_sub = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/"),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        batta_sub = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/"),
+            {"subcategory_template_id": self.cam_batta_tmpl.id},
+            format="json",
+        ).data
+        active_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/{hire_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Active Camera",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "20000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(active_resp.status_code, status.HTTP_201_CREATED)
+        active_id = self._extract_item_id(active_resp.data, hire_sub["id"])
+
+        deleted_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1_id}/subcategories/{batta_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Removed Batta",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "5000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(deleted_resp.status_code, status.HTTP_201_CREATED)
+        deleted_id = self._extract_item_id(deleted_resp.data, batta_sub["id"])
+
+        self.assertEqual(
+            self.client.delete(
+                self._schedules_url(
+                    self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{deleted_id}/"
+                )
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
+        mock_actuals = {
+            "has_expense_module": True,
+            "item_actuals": {active_id: Decimal("18000.00")},
+            "unplanned_expenses": [],
+        }
+        with patch(
+            "schedules.services.ScheduleActualExpenseAdapter.fetch_schedule_actuals",
+            return_value=mock_actuals,
+        ):
+            comp = self._get_comparison(sid)
+
+        # Because the only active line item has an actual recorded, status must be
+        # RECORDED (not PARTIALLY_RECORDED due to the deleted historical item).
+        self.assertEqual(comp["summary"]["recording_status"], "RECORDED")
+        self.assertEqual(Decimal(str(comp["summary"]["original_estimate"])), Decimal("25000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["revised_estimate"])), Decimal("20000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["actual_amount"])), Decimal("18000.00"))
+        self.assertEqual(Decimal(str(comp["summary"]["variance"])), Decimal("-2000.00"))
+
+    def test_shared_cost_creation_update_allocation_change_and_removal_no_double_count(self):
+        sid, d1_id, d2_id, _ = self._create_schedule_with_camera_day1()
+
+        # Create shared cost across Day 1 and Day 2 (EQUAL_SPLIT of 10,000 -> 5,000 + 5,000)
+        sc = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Camera Crane Package",
+                "department_budget_id": self.leo_camera_budget.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "allocation_method": "EQUAL_SPLIT",
+                "total_amount": "10000.00",
+                "shooting_day_ids": [d1_id, d2_id],
+            },
+            format="json",
+        )
+        self.assertEqual(sc.status_code, status.HTTP_201_CREATED)
+        sc_id = sc.data["id"]
+
+        comp1 = self._get_comparison(sid)
+        self.assertEqual(Decimal(str(comp1["summary"]["original_estimate"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp1["summary"]["revised_estimate"])), Decimal("10000.00"))
+
+        # Change allocation: drop Day 2, allocate full 14,000 CUSTOM to Day 1
+        upd = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc_id}/"),
+            {
+                "allocation_method": "CUSTOM",
+                "total_amount": "14000.00",
+                "allocations": [
+                    {"shooting_day_id": d1_id, "allocated_amount": "14000.00"}
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(upd.status_code, status.HTTP_200_OK)
+
+        comp2 = self._get_comparison(sid)
+        # Day 1 retains original 5,000 -> revised 14,000; Day 2 deleted allocation retains original 5,000 -> revised 0
+        self.assertEqual(Decimal(str(comp2["summary"]["original_estimate"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp2["summary"]["revised_estimate"])), Decimal("14000.00"))
+        self.assertFalse(comp2["summary"]["has_ambiguous_history"])
+
+        # Remove shared cost entirely
+        rem = self.client.delete(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc_id}/")
+        )
+        self.assertEqual(rem.status_code, status.HTTP_204_NO_CONTENT)
+
+        comp3 = self._get_comparison(sid)
+        # Original 10,000 preserved across both days; revised drops to 0 without double-counting
+        self.assertEqual(Decimal(str(comp3["summary"]["original_estimate"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp3["summary"]["revised_estimate"])), Decimal("0.00"))
+        self.assertIsNone(comp3["summary"]["actual_amount"])
+        self.assertIsNone(comp3["summary"]["variance"])
+        self.assertEqual(comp3["summary"]["recording_status"], "NOT_RECORDED")
+
 
 

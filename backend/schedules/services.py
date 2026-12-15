@@ -527,6 +527,7 @@ def create_estimate_revision(
         shooting_day=shooting_day,
         day_department=day_department,
         estimate_item=estimate_item,
+        estimate_item_id_snapshot=(estimate_item.pk if estimate_item is not None else None),
         department_name_snapshot=department_name,
         subcategory_name_snapshot=subcategory_name,
         item_name_snapshot=item_name,
@@ -4381,7 +4382,7 @@ def list_schedule_revisions(
     if day_department_id is not None:
         qs = qs.filter(day_department_id=day_department_id)
     if estimate_item_id is not None:
-        qs = qs.filter(estimate_item_id=estimate_item_id)
+        qs = qs.filter(Q(estimate_item_id=estimate_item_id) | Q(estimate_item_id_snapshot=estimate_item_id))
 
     return [
         {
@@ -4424,10 +4425,311 @@ class ScheduleActualExpenseAdapter:
         }
 
 
+_COMPARISON_CREATE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.INITIAL,
+        ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+        ScheduleEstimateRevision.ActionType.SHARED_COST_ALLOCATED,
+    }
+)
+_COMPARISON_UPDATE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+        ScheduleEstimateRevision.ActionType.SHARED_COST_UPDATED,
+    }
+)
+_COMPARISON_DELETE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+        ScheduleEstimateRevision.ActionType.SHARED_COST_REMOVED,
+    }
+)
+_COMPARISON_ITEM_ACTIONS = (
+    _COMPARISON_CREATE_ACTIONS
+    | _COMPARISON_UPDATE_ACTIONS
+    | _COMPARISON_DELETE_ACTIONS
+)
+
+
+def _extract_revision_initial_amount(rev):
+    if rev.new_amount is not None:
+        return rev.new_amount
+    if isinstance(rev.new_state, dict) and rev.new_state.get("estimated_amount") is not None:
+        return Decimal(str(rev.new_state["estimated_amount"])).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+    return None
+
+
+def _extract_revision_calc_mode(rev, fallback_rev=None):
+    for candidate in (rev, fallback_rev):
+        if candidate is None:
+            continue
+        for state in (candidate.new_state, candidate.previous_state):
+            if isinstance(state, dict) and state.get("calculation_mode"):
+                return state["calculation_mode"]
+    return ScheduleEstimateItem.CalculationMode.FIXED
+
+
+def _same_legacy_department_scope(track, rev):
+    if track["shooting_day_id"] != rev.shooting_day_id:
+        return False
+    if track["day_department_id"] is not None or rev.day_department_id is not None:
+        return track["day_department_id"] == rev.day_department_id
+    return track["department_name_norm"] == _normalized_name(
+        rev.department_name_snapshot
+    )
+
+
+def _recover_deleted_items_for_comparison(schedule, active_item_ids):
+    """
+    Reconstruct deleted estimate items (including pre-0007 records with
+    estimate_item_id=NULL and post-0007 records with estimate_item_id_snapshot)
+    from immutable ScheduleEstimateRevision history.
+
+    Guarantees:
+    - Never double-counts active items (revisions linked to active_item_ids are skipped).
+    - Recovers each deleted item's initial amount from its earliest creation revision,
+      never from ITEM_DELETED.previous_amount if updated earlier.
+    - Uses deterministic snapshot grouping when estimate_item_id_snapshot exists on
+      creation, and chronological state/revision-number continuity for legacy or
+      mixed pre/post-0007 histories.
+    - Marks ambiguous multi-match or orphaned legacy histories explicitly and excludes
+      ambiguous amounts instead of guessing or inventing values.
+    """
+    revs = list(
+        ScheduleEstimateRevision.objects.filter(
+            schedule=schedule,
+            action_type__in=_COMPARISON_ITEM_ACTIONS,
+        )
+        .select_related(
+            "shooting_day",
+            "day_department__department_budget__department_template",
+        )
+        .order_by("created_at", "id")
+    )
+
+    candidate_revs = []
+    for rev in revs:
+        if rev.shooting_day is not None and rev.shooting_day.status == ShootingDay.Status.CANCELLED:
+            continue
+        if (
+            rev.estimate_item_id in active_item_ids
+            or rev.estimate_item_id_snapshot in active_item_ids
+        ):
+            continue
+        candidate_revs.append(rev)
+
+    # 1. Partition complete post-0007 snapshot histories (creation revision has snapshot ID)
+    snapshot_groups = {}
+    complete_snapshot_ids = set()
+    for rev in candidate_revs:
+        snap_id = rev.estimate_item_id_snapshot
+        if snap_id is not None:
+            snapshot_groups.setdefault(snap_id, []).append(rev)
+            if rev.action_type in _COMPARISON_CREATE_ACTIONS:
+                complete_snapshot_ids.add(snap_id)
+
+    recovered_items = []
+    ambiguous_histories = []
+
+    for snap_id in sorted(complete_snapshot_ids):
+        grp = snapshot_groups[snap_id]
+        create_revs = [r for r in grp if r.action_type in _COMPARISON_CREATE_ACTIONS]
+        delete_revs = [r for r in grp if r.action_type in _COMPARISON_DELETE_ACTIONS]
+        if not delete_revs:
+            # Orphaned non-deleted group without active item: cannot confirm deletion
+            ambiguous_histories.append(
+                {
+                    "shooting_day_id": grp[0].shooting_day_id,
+                    "department_name": grp[0].department_name_snapshot,
+                    "subcategory_name": grp[0].subcategory_name_snapshot,
+                    "item_name": grp[-1].item_name_snapshot,
+                    "revision_ids": [r.id for r in grp],
+                    "reason": "Missing deletion revision for non-active snapshot item.",
+                }
+            )
+            continue
+
+        initial_rev = create_revs[0]
+        final_rev = delete_revs[-1]
+        init_amount = _extract_revision_initial_amount(initial_rev)
+        if init_amount is None:
+            ambiguous_histories.append(
+                {
+                    "shooting_day_id": initial_rev.shooting_day_id,
+                    "department_name": initial_rev.department_name_snapshot,
+                    "subcategory_name": initial_rev.subcategory_name_snapshot,
+                    "item_name": final_rev.item_name_snapshot,
+                    "revision_ids": [r.id for r in grp],
+                    "reason": "Creation revision is missing an initial amount.",
+                }
+            )
+            continue
+
+        recovered_items.append(
+            {
+                "id": snap_id,
+                "shooting_day_id": final_rev.shooting_day_id or initial_rev.shooting_day_id,
+                "day_department": final_rev.day_department or initial_rev.day_department,
+                "department_name": (
+                    final_rev.department_name_snapshot
+                    or initial_rev.department_name_snapshot
+                ),
+                "subcategory_name": (
+                    final_rev.subcategory_name_snapshot
+                    or initial_rev.subcategory_name_snapshot
+                ),
+                "item_name": (
+                    final_rev.item_name_snapshot or initial_rev.item_name_snapshot
+                ),
+                "calculation_mode": _extract_revision_calc_mode(initial_rev, final_rev),
+                "original_estimate": init_amount,
+            }
+        )
+
+    # 2. Deterministic chain matching for legacy (snapshot=None) & mixed pre/post-0007 revisions
+    legacy_revs = [
+        rev
+        for rev in candidate_revs
+        if rev.estimate_item_id_snapshot not in complete_snapshot_ids
+    ]
+
+    open_tracks = []
+    for rev in legacy_revs:
+        if rev.action_type in _COMPARISON_CREATE_ACTIONS:
+            init_amount = _extract_revision_initial_amount(rev)
+            open_tracks.append(
+                {
+                    "shooting_day_id": rev.shooting_day_id,
+                    "day_department_id": rev.day_department_id,
+                    "day_department": rev.day_department,
+                    "department_name_norm": _normalized_name(rev.department_name_snapshot),
+                    "snapshot_id": rev.estimate_item_id_snapshot,
+                    "initial_rev": rev,
+                    "initial_amount": init_amount,
+                    "latest_rev": rev,
+                    "latest_amount": rev.new_amount,
+                    "latest_state": rev.new_state,
+                    "next_rev_num": rev.revision_number + 1,
+                    "revision_ids": [rev.id],
+                    "ambiguous": init_amount is None,
+                    "closed": False,
+                }
+            )
+            continue
+
+        # UPDATE or DELETE revision
+        snap_id = rev.estimate_item_id_snapshot
+        matched_tracks = []
+        if snap_id is not None:
+            matched_tracks = [
+                t
+                for t in open_tracks
+                if not t["closed"] and t["snapshot_id"] == snap_id
+            ]
+
+        if not matched_tracks:
+            matched_tracks = [
+                t
+                for t in open_tracks
+                if not t["closed"]
+                and (t["snapshot_id"] is None or t["snapshot_id"] == snap_id)
+                and _same_legacy_department_scope(t, rev)
+                and t["next_rev_num"] == rev.revision_number
+                and t["latest_amount"] == rev.previous_amount
+                and t["latest_state"] == rev.previous_state
+            ]
+
+        if len(matched_tracks) == 1:
+            track = matched_tracks[0]
+            track["revision_ids"].append(rev.id)
+            if track["snapshot_id"] is None and snap_id is not None:
+                track["snapshot_id"] = snap_id
+            track["latest_rev"] = rev
+            track["next_rev_num"] += 1
+
+            if rev.action_type in _COMPARISON_UPDATE_ACTIONS:
+                track["latest_amount"] = rev.new_amount
+                track["latest_state"] = rev.new_state
+            else:
+                track["closed"] = True
+                if track["ambiguous"]:
+                    ambiguous_histories.append(
+                        {
+                            "shooting_day_id": rev.shooting_day_id,
+                            "department_name": rev.department_name_snapshot,
+                            "subcategory_name": rev.subcategory_name_snapshot,
+                            "item_name": rev.item_name_snapshot,
+                            "revision_ids": list(track["revision_ids"]),
+                            "reason": "Ambiguous or incomplete initial state in legacy revision chain.",
+                        }
+                    )
+                else:
+                    init_rev = track["initial_rev"]
+                    recovered_items.append(
+                        {
+                            "id": track["snapshot_id"],
+                            "shooting_day_id": rev.shooting_day_id or init_rev.shooting_day_id,
+                            "day_department": rev.day_department or init_rev.day_department,
+                            "department_name": (
+                                rev.department_name_snapshot
+                                or init_rev.department_name_snapshot
+                            ),
+                            "subcategory_name": (
+                                rev.subcategory_name_snapshot
+                                or init_rev.subcategory_name_snapshot
+                            ),
+                            "item_name": (
+                                rev.item_name_snapshot or init_rev.item_name_snapshot
+                            ),
+                            "calculation_mode": _extract_revision_calc_mode(init_rev, rev),
+                            "original_estimate": track["initial_amount"],
+                        }
+                    )
+        elif len(matched_tracks) > 1:
+            for t in matched_tracks:
+                t["ambiguous"] = True
+                t["revision_ids"].append(rev.id)
+                if rev.action_type in _COMPARISON_DELETE_ACTIONS:
+                    t["closed"] = True
+            ambiguous_histories.append(
+                {
+                    "shooting_day_id": rev.shooting_day_id,
+                    "department_name": rev.department_name_snapshot,
+                    "subcategory_name": rev.subcategory_name_snapshot,
+                    "item_name": rev.item_name_snapshot,
+                    "revision_ids": [rev.id],
+                    "reason": (
+                        "Multiple indistinguishable legacy item histories matched this "
+                        "revision; excluded to avoid double-counting or wrong attribution."
+                    ),
+                }
+            )
+        else:
+            ambiguous_histories.append(
+                {
+                    "shooting_day_id": rev.shooting_day_id,
+                    "department_name": rev.department_name_snapshot,
+                    "subcategory_name": rev.subcategory_name_snapshot,
+                    "item_name": rev.item_name_snapshot,
+                    "revision_ids": [rev.id],
+                    "reason": "Orphaned revision without a matching initial creation revision.",
+                }
+            )
+
+    return recovered_items, ambiguous_histories
+
+
 def get_schedule_comparison(production_id, schedule_id, organization):
     """
     Screen 5 read-only Estimate vs Actual comparison across departments,
     subcategories, line items, and shooting days.
+
+    Original Estimate preserves initial estimates across active, updated, and
+    deleted items (recovered deterministically from immutable revision history).
+    Revised Estimate reflects active line items only.
     """
     production = _get_production_or_404(production_id, organization)
     schedule = _get_schedule_or_404(production, schedule_id)
@@ -4444,7 +4746,8 @@ def get_schedule_comparison(production_id, schedule_id, organization):
         return recorded_sum, recorded_sum - revised, "RECORDED"
 
     dept_map = {}
-    day_rows = []
+    day_stats = {}
+    active_item_ids = set()
     sched_original = ZERO
     sched_revised = ZERO
     sched_actual_sum = ZERO
@@ -4500,6 +4803,7 @@ def get_schedule_comparison(production_id, schedule_id, organization):
                 )
 
                 for item in sub.items.all():
+                    active_item_ids.add(item.id)
                     orig = item.original_estimated_amount
                     rev = item.estimated_amount
                     item_actual = item_actuals.get(item.id)
@@ -4547,19 +4851,138 @@ def get_schedule_comparison(production_id, schedule_id, organization):
                         sched_actual_sum += item_actual
                         sched_recorded_lines += 1
 
+        day_stats[day.id] = {
+            "day": day,
+            "original_estimate": day_original,
+            "revised_estimate": day_revised,
+            "actual_sum": day_actual_sum,
+            "recorded_lines": day_recorded,
+            "total_lines": day_lines,
+        }
+
+    recovered_deleted, ambiguous_histories = _recover_deleted_items_for_comparison(
+        schedule,
+        active_item_ids,
+    )
+
+    prod_dept_budgets_by_name = None
+    for del_item in recovered_deleted:
+        day_id = del_item["shooting_day_id"]
+        if day_id not in day_stats:
+            continue
+        day_obj = day_stats[day_id]["day"]
+
+        dd = del_item["day_department"]
+        if dd is not None:
+            dept_budget = dd.department_budget
+            dept_key = f"DB:{dept_budget.id}"
+            dept_name = dd.name
+            dept_code = dd.code
+            dept_sort = dd.sort_order
+            dept_budget_id = dept_budget.id
+            dept_tmpl_id = dept_budget.department_template_id
+            is_custom = dept_tmpl_id is None
+        else:
+            if prod_dept_budgets_by_name is None:
+                prod_dept_budgets_by_name = {
+                    _normalized_name(db.name): db
+                    for db in DepartmentBudget.objects.filter(production=production)
+                }
+            dept_name = del_item["department_name"] or "Deleted Department"
+            matched_db = prod_dept_budgets_by_name.get(_normalized_name(dept_name))
+            if matched_db is not None:
+                dept_key = f"DB:{matched_db.id}"
+                dept_name = matched_db.name
+                dept_code = matched_db.code
+                dept_sort = matched_db.sort_order
+                dept_budget_id = matched_db.id
+                dept_tmpl_id = matched_db.department_template_id
+                is_custom = dept_tmpl_id is None
+            else:
+                dept_key = f"DEL:{_normalized_name(dept_name)}"
+                dept_code = ""
+                dept_sort = 9999
+                dept_budget_id = None
+                dept_tmpl_id = None
+                is_custom = True
+
+        dept_entry = dept_map.setdefault(
+            dept_key,
+            {
+                "department_key": dept_key,
+                "department_budget_id": dept_budget_id,
+                "department_template_id": dept_tmpl_id,
+                "is_custom": is_custom,
+                "name": dept_name,
+                "code": dept_code,
+                "sort_order": dept_sort,
+                "original_estimate": ZERO,
+                "revised_estimate": ZERO,
+                "actual_sum": ZERO,
+                "recorded_lines": 0,
+                "total_lines": 0,
+                "subcategories": {},
+            },
+        )
+
+        sub_name = del_item["subcategory_name"] or "General"
+        sub_key = _normalized_name(sub_name)
+        sub_entry = dept_entry["subcategories"].setdefault(
+            sub_key,
+            {
+                "name": sub_name,
+                "sort_order": 9999,
+                "original_estimate": ZERO,
+                "revised_estimate": ZERO,
+                "actual_sum": ZERO,
+                "recorded_lines": 0,
+                "total_lines": 0,
+                "items": [],
+            },
+        )
+
+        orig = del_item["original_estimate"]
+        sub_entry["items"].append(
+            {
+                "id": del_item["id"],
+                "shooting_day_id": day_obj.id,
+                "day_number": day_obj.day_number,
+                "shoot_date": day_obj.shoot_date,
+                "item_name": del_item["item_name"],
+                "calculation_mode": del_item["calculation_mode"],
+                "is_deleted": True,
+                "original_estimate": orig,
+                "revised_estimate": ZERO,
+                "actual_amount": None,
+                "variance": None,
+                "recording_status": "NOT_RECORDED",
+            }
+        )
+
+        # Deleted items contribute to Original Estimate only; never inflate Revised or active denominator
+        sub_entry["original_estimate"] += orig
+        dept_entry["original_estimate"] += orig
+        day_stats[day_id]["original_estimate"] += orig
+        sched_original += orig
+
+    day_rows = []
+    for day in days:
+        if day.id not in day_stats:
+            continue
+        ds = day_stats[day.id]
         day_actual, day_var, day_status = _resolve_status_and_variance(
-            day_revised,
-            day_actual_sum,
-            day_recorded,
-            day_lines,
+            ds["revised_estimate"],
+            ds["actual_sum"],
+            ds["recorded_lines"],
+            ds["total_lines"],
         )
         day_rows.append(
             {
                 "shooting_day_id": day.id,
                 "day_number": day.day_number,
                 "shoot_date": day.shoot_date,
-                "original_estimate": day_original,
-                "revised_estimate": day_revised,
+                "original_estimate": ds["original_estimate"],
+                "revised_estimate": ds["revised_estimate"],
                 "actual_amount": day_actual,
                 "variance": day_var,
                 "recording_status": day_status,
@@ -4638,6 +5061,8 @@ def get_schedule_comparison(production_id, schedule_id, organization):
                 if unplanned_expenses
                 else None
             ),
+            "has_ambiguous_history": bool(ambiguous_histories),
+            "ambiguous_histories": ambiguous_histories,
         },
         "departments": departments_out,
         "shooting_days": day_rows,
