@@ -1245,16 +1245,9 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 ]
             )
 
-    def test_migration_0008_allows_single_blank_and_preserves_codes_verbatim_while_rejecting_duplicates(
+    def test_migration_0008_allows_single_blank_and_space_and_preserves_codes_verbatim(
         self,
     ):
-        from importlib import import_module
-
-        mig_0008 = import_module(
-            "budgets.migrations.0008_productioncustomdepartment_and_departmentbudget_link"
-        )
-
-        # 1. Single blank code and non-normalized codes migrate cleanly with codes preserved verbatim.
         executor = MigrationExecutor(connection)
         try:
             executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
@@ -1292,6 +1285,13 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 code="",
                 allocated_amount=Decimal("10000.00"),
             )
+            single_space = Budget0007.objects.create(
+                production=prod1,
+                department_template=None,
+                name="Single Space Custom",
+                code=" ",
+                allocated_amount=Decimal("15000.00"),
+            )
             mixed_row = Budget0007.objects.create(
                 production=prod2,
                 department_template=None,
@@ -1323,11 +1323,14 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
             Budget0008 = apps_0008.get_model("budgets", "DepartmentBudget")
 
             b_blank = Budget0008.objects.get(pk=single_blank.pk)
+            b_space = Budget0008.objects.get(pk=single_space.pk)
             b_mixed = Budget0008.objects.get(pk=mixed_row.pk)
             cd_blank = Custom0008.objects.get(pk=b_blank.custom_department_id)
+            cd_space = Custom0008.objects.get(pk=b_space.custom_department_id)
             cd_mixed = Custom0008.objects.get(pk=b_mixed.custom_department_id)
 
             self.assertEqual(cd_blank.code, "")
+            self.assertEqual(cd_space.code, " ")
             self.assertEqual(cd_mixed.code, "  Mixed_Legacy_Code  ")
 
             # Reverse round-trip preserves exact verbatim codes on DepartmentBudget.
@@ -1339,6 +1342,10 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
             self.assertEqual(
                 Budget0007AfterRev.objects.get(pk=mixed_row.pk).code,
                 "  Mixed_Legacy_Code  ",
+            )
+            self.assertEqual(
+                Budget0007AfterRev.objects.get(pk=single_space.pk).code,
+                " ",
             )
         finally:
             executor.loader.build_graph()
@@ -1355,88 +1362,95 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 ]
             )
 
-        # 2. Duplicate normalized blank codes in the same production are rejected with exact IDs.
-        class _FakeBudgetQS:
-            def __init__(self, rows):
-                self._rows = rows
+    def test_migration_0008_real_db_rejects_duplicate_blank_codes_with_exact_ids(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+        constraint_removed = False
+        code_constraint = None
+        Budget0007 = None
+        try:
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+            executor.loader.build_graph()
+            apps_0007 = executor.loader.project_state(
+                [("budgets", "0007_unique_dept_budget_name_ci")]
+            ).apps
 
-            def order_by(self, *args):
-                return self._rows
+            Org0007 = apps_0007.get_model("accounts", "Organization")
+            Prod0007 = apps_0007.get_model("productions", "Production")
+            Budget0007 = apps_0007.get_model("budgets", "DepartmentBudget")
 
-            def values(self, *args):
-                return self
+            org = Org0007.objects.create(name="Dup Blank DB Org")
+            prod = Prod0007.objects.create(
+                organization=org,
+                name="Dup Blank DB Film",
+                code="DBDF-01",
+                status="ACTIVE",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("1000000.00"),
+            )
 
-            def annotate(self, **kwargs):
-                return self
+            # Simulate an unindexed legacy database containing two blank codes in one production.
+            code_constraint = next(
+                c
+                for c in Budget0007._meta.constraints
+                if c.name == "unique_dept_budget_code_ci"
+            )
+            with connection.schema_editor() as schema_editor:
+                schema_editor.remove_constraint(Budget0007, code_constraint)
+            constraint_removed = True
 
-            def filter(self, **kwargs):
-                return self
-
-            def __iter__(self):
-                return iter([])
-
-        class _FakeDeptBudgetModel:
-            def __init__(self, rows):
-                self._rows = rows
-                self.objects = self
-
-            def filter(self, **kwargs):
-                if kwargs.get("department_template__isnull") is True:
-                    return _FakeBudgetQS(self._rows)
-                return _FakeBudgetQS([])
-
-        class _FakeTmplModel:
-            def __init__(self):
-                self.objects = self
-
-            def filter(self, **kwargs):
-                return _FakeBudgetQS([])
-
-        class _FakeCustomModel:
-            def __init__(self):
-                self.objects = self
-
-            def create(self, **kwargs):  # pragma: no cover
-                raise AssertionError("Should not create when validation fails")
-
-        duplicate_blank_rows = [
-            SimpleNamespace(
-                pk=101,
-                production_id=42,
-                name="Custom Alpha",
+            blank_1 = Budget0007.objects.create(
+                production=prod,
+                department_template=None,
+                name="Legacy Custom One",
                 code="",
-                description="",
-                is_active=True,
-                sort_order=10,
-                created_at=None,
-                updated_at=None,
-            ),
-            SimpleNamespace(
-                pk=102,
-                production_id=42,
-                name="Custom Beta",
+                allocated_amount=Decimal("10000.00"),
+            )
+            blank_2 = Budget0007.objects.create(
+                production=prod,
+                department_template=None,
+                name="Legacy Custom Two",
                 code="",
-                description="",
-                is_active=True,
-                sort_order=20,
-                created_at=None,
-                updated_at=None,
-            ),
-        ]
+                allocated_amount=Decimal("20000.00"),
+            )
 
-        class _FakeApps:
-            def get_model(self, app_label, model_name):
-                if model_name == "DepartmentBudget":
-                    return _FakeDeptBudgetModel(duplicate_blank_rows)
-                if model_name == "DepartmentTemplate":
-                    return _FakeTmplModel()
-                return _FakeCustomModel()
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx:
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0008_productioncustomdepartment_and_departmentbudget_link",
+                        )
+                    ]
+                )
+            msg = str(ctx.exception)
+            self.assertIn(f"production_id={prod.id}", msg)
+            self.assertIn(f"[{blank_1.id}, {blank_2.id}]", msg)
 
-        with self.assertRaises(RuntimeError) as ctx:
-            mig_0008.forward_migrate_custom_departments(_FakeApps(), None)
-        msg = str(ctx.exception)
-        self.assertIn("production_id=42", msg)
-        self.assertIn("[101, 102]", msg)
+            Budget0007.objects.filter(pk__in=[blank_1.pk, blank_2.pk]).delete()
+        finally:
+            if (
+                constraint_removed
+                and Budget0007 is not None
+                and code_constraint is not None
+            ):
+                with connection.schema_editor() as schema_editor:
+                    schema_editor.add_constraint(Budget0007, code_constraint)
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
 
     def test_migration_0008_rejects_builtin_custom_name_collisions_with_ids_and_names(
         self,
