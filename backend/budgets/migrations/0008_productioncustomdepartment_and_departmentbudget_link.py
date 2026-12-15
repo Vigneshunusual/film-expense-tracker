@@ -39,14 +39,14 @@ def forward_migrate_custom_departments(apps, schema_editor):
     }
 
     empty_name_rows = []
-    empty_code_by_prod = defaultdict(list)
     names_by_prod = defaultdict(list)
     codes_by_prod = defaultdict(list)
     template_collisions = []
 
     for row in custom_budgets:
+        raw_code = row.code if row.code is not None else ""
         norm_name = (row.name or "").strip().lower()
-        norm_code = (row.code or "").strip().lower()
+        norm_code = raw_code.lower()
 
         if not norm_name:
             empty_name_rows.append(
@@ -65,26 +65,14 @@ def forward_migrate_custom_departments(apps, schema_editor):
                     f"(name={colliding_tmpl.name!r})"
                 )
 
-        if not norm_code:
-            empty_code_by_prod[row.production_id].append(row.pk)
-        else:
-            codes_by_prod[(row.production_id, norm_code)].append(
-                (row.pk, row.code)
-            )
+        codes_by_prod[(row.production_id, norm_code)].append(
+            (row.pk, raw_code)
+        )
 
     errors = []
     if empty_name_rows:
         errors.append(
             "empty custom department names: " + "; ".join(empty_name_rows)
-        )
-    if empty_code_by_prod:
-        details = [
-            f"production_id={prod_id}, department_budget_ids={ids}"
-            for prod_id, ids in sorted(empty_code_by_prod.items())
-        ]
-        errors.append(
-            "blank custom department codes cannot be safely migrated under "
-            "unique_prod_custom_dept_code_ci: " + "; ".join(details)
         )
     dup_names = [
         f"production_id={prod_id}, name={norm_name!r}, "
@@ -102,7 +90,10 @@ def forward_migrate_custom_departments(apps, schema_editor):
         if len(entries) > 1
     ]
     if dup_codes:
-        errors.append("duplicate custom department codes: " + "; ".join(dup_codes))
+        errors.append(
+            "duplicate custom department codes (including blank codes): "
+            + "; ".join(dup_codes)
+        )
 
     if template_collisions:
         errors.append(
@@ -116,10 +107,11 @@ def forward_migrate_custom_departments(apps, schema_editor):
         )
 
     for row in custom_budgets:
+        raw_code = row.code if row.code is not None else ""
         custom = ProductionCustomDepartment.objects.create(
             production_id=row.production_id,
             name=(row.name or "").strip(),
-            code=(row.code or "").strip().upper(),
+            code=raw_code,
             description=(row.description or "").strip(),
             is_active=row.is_active,
             sort_order=row.sort_order,
@@ -163,7 +155,7 @@ def reverse_migrate_custom_departments(apps, schema_editor):
         custom = row.custom_department
         DepartmentBudget.objects.filter(pk=row.pk).update(
             name=(custom.name or "").strip(),
-            code=(custom.code or "").strip().upper(),
+            code=custom.code if custom.code is not None else "",
             custom_department_id=None,
         )
 
