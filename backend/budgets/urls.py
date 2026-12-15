@@ -5,6 +5,9 @@ from .views import (
     DepartmentBudgetManageView,
     DepartmentBudgetRestoreView,
     ProductionBudgetOverviewView,
+    ProductionCustomDepartmentDetailView,
+    ProductionCustomDepartmentListCreateView,
+    ProductionCustomDepartmentRestoreView,
 )
 
 urlpatterns = [
@@ -27,5 +30,20 @@ urlpatterns = [
         "departments/<int:department_id>/restore/",
         DepartmentBudgetRestoreView.as_view(),
         name="department-budget-restore",
+    ),
+    path(
+        "custom-departments/",
+        ProductionCustomDepartmentListCreateView.as_view(),
+        name="production-custom-department-list-create",
+    ),
+    path(
+        "custom-departments/<int:custom_dept_id>/",
+        ProductionCustomDepartmentDetailView.as_view(),
+        name="production-custom-department-detail",
+    ),
+    path(
+        "custom-departments/<int:custom_dept_id>/restore/",
+        ProductionCustomDepartmentRestoreView.as_view(),
+        name="production-custom-department-restore",
     ),
 ]

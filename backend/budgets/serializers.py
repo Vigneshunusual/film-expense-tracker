@@ -47,14 +47,23 @@ class ProductionBudgetSummarySerializer(serializers.Serializer):
 
 class BudgetOverviewDepartmentSerializer(serializers.Serializer):
     department_budget_id = serializers.IntegerField(allow_null=True)
+    department_key = serializers.CharField()
+    source_type = serializers.CharField()
     department_template_id = serializers.IntegerField(allow_null=True)
+    custom_department_id = serializers.IntegerField(allow_null=True)
     name = serializers.CharField()
     code = serializers.CharField()
     description = serializers.CharField(allow_blank=True)
     is_custom = serializers.BooleanField()
     is_selected = serializers.BooleanField()
     is_active = serializers.BooleanField()
-    allocated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    is_department_active = serializers.BooleanField()
+    has_budget_allocation = serializers.BooleanField()
+    allocated_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        allow_null=True,
+    )
     sort_order = serializers.IntegerField()
 
 
@@ -63,14 +72,60 @@ class ProductionBudgetOverviewSerializer(serializers.Serializer):
     departments = BudgetOverviewDepartmentSerializer(many=True)
 
 
+class ProductionCustomDepartmentOutputSerializer(serializers.Serializer):
+    department_key = serializers.CharField()
+    source_type = serializers.CharField()
+    production_id = serializers.IntegerField()
+    department_template_id = serializers.IntegerField(allow_null=True)
+    custom_department_id = serializers.IntegerField(allow_null=True)
+    department_budget_id = serializers.IntegerField(allow_null=True)
+    name = serializers.CharField()
+    code = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
+    is_custom = serializers.BooleanField()
+    is_active = serializers.BooleanField()
+    is_department_active = serializers.BooleanField()
+    is_allocation_active = serializers.BooleanField()
+    has_budget_allocation = serializers.BooleanField()
+    allocated_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        allow_null=True,
+    )
+    sort_order = serializers.IntegerField()
+    created_at = serializers.DateTimeField(allow_null=True)
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
+class DepartmentSelectionOutputSerializer(
+    ProductionCustomDepartmentOutputSerializer
+):
+    id = serializers.IntegerField(
+        source="department_budget_id",
+        allow_null=True,
+    )
+
+
 class DepartmentBudgetSerializer(serializers.ModelSerializer):
     production_id = serializers.IntegerField(read_only=True)
+    department_budget_id = serializers.IntegerField(
+        source="id",
+        read_only=True,
+    )
     department_template_id = serializers.IntegerField(
         read_only=True,
         allow_null=True,
     )
+    custom_department_id = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+    )
+    department_key = serializers.SerializerMethodField()
+    source_type = serializers.SerializerMethodField()
     description = serializers.SerializerMethodField()
     is_custom = serializers.SerializerMethodField()
+    is_department_active = serializers.SerializerMethodField()
+    has_budget_allocation = serializers.SerializerMethodField()
     allocated_amount = serializers.DecimalField(
         max_digits=18,
         decimal_places=2,
@@ -81,37 +136,74 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         model = DepartmentBudget
         fields = [
             "id",
+            "department_budget_id",
+            "department_key",
+            "source_type",
             "production_id",
             "department_template_id",
+            "custom_department_id",
             "name",
             "code",
             "description",
             "is_custom",
+            "has_budget_allocation",
             "allocated_amount",
             "is_active",
+            "is_department_active",
             "sort_order",
             "created_at",
             "updated_at",
         ]
         read_only_fields = fields
 
+    def get_department_key(self, obj):
+        if obj.department_template_id is not None:
+            return f"DT:{obj.department_template_id}"
+        if obj.custom_department_id is not None:
+            return f"CD:{obj.custom_department_id}"
+        return f"DB:{obj.id}"
+
+    def get_source_type(self, obj):
+        return "CUSTOM" if obj.custom_department_id is not None else "BUILTIN"
+
     def get_description(self, obj):
         return resolve_department_description(obj)
 
     def get_is_custom(self, obj):
-        return obj.department_template_id is None
+        return obj.custom_department_id is not None
+
+    def get_is_department_active(self, obj):
+        if obj.custom_department_id is not None and obj.custom_department:
+            return obj.custom_department.is_active
+        if obj.department_template_id is not None and obj.department_template:
+            return obj.department_template.is_active
+        return True
+
+    def get_has_budget_allocation(self, obj):
+        return True
 
 
 class ManageDepartmentListItemSerializer(serializers.Serializer):
     id = serializers.IntegerField(allow_null=True)
+    department_budget_id = serializers.IntegerField(allow_null=True)
+    department_key = serializers.CharField()
+    source_type = serializers.CharField()
     production_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
+    custom_department_id = serializers.IntegerField(allow_null=True)
     name = serializers.CharField()
     code = serializers.CharField(allow_blank=True)
     description = serializers.CharField(allow_blank=True)
     is_custom = serializers.BooleanField()
-    allocated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    has_budget_allocation = serializers.BooleanField()
+    allocated_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        allow_null=True,
+    )
     is_active = serializers.BooleanField()
+    is_department_active = serializers.BooleanField()
+    is_allocation_active = serializers.BooleanField()
     status = serializers.ChoiceField(
         choices=["ACTIVE", "NOT_ADDED", "INACTIVE"]
     )
@@ -120,8 +212,77 @@ class ManageDepartmentListItemSerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField(allow_null=True)
 
 
+class ProductionCustomDepartmentCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=150,
+    )
+    description = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default="",
+        max_length=MAX_DESCRIPTION_LENGTH,
+    )
+    sort_order = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=0,
+    )
+
+    def validate_name(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("Department name is required.")
+        return cleaned
+
+    def validate_description(self, value):
+        return (value or "").strip()
+
+
+class ProductionCustomDepartmentUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        max_length=150,
+    )
+    description = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=MAX_DESCRIPTION_LENGTH,
+    )
+    sort_order = serializers.IntegerField(
+        required=False,
+        allow_null=False,
+        min_value=0,
+    )
+
+    def validate_name(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("Department name is required.")
+        return cleaned
+
+    def validate_description(self, value):
+        return (value or "").strip()
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError(
+                "Provide at least one field to update (name, description, or sort_order)."
+            )
+        return attrs
+
+
 class DepartmentBudgetCreateSerializer(serializers.Serializer):
     department_template_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    custom_department_id = serializers.IntegerField(
         required=False,
         allow_null=True,
         min_value=1,
@@ -146,22 +307,26 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         template_id = attrs.get("department_template_id")
+        custom_id = attrs.get("custom_department_id")
         cleaned_name = (attrs.get("name") or "").strip()
         cleaned_description = (attrs.get("description") or "").strip()
 
-        if template_id is not None and cleaned_name:
+        provided = sum(
+            [
+                template_id is not None,
+                custom_id is not None,
+                bool(cleaned_name),
+            ]
+        )
+        if provided != 1:
             raise serializers.ValidationError(
-                "Provide either department_template_id or name, not both."
+                "Provide exactly one of department_template_id, custom_department_id, or a custom department name."
             )
-        if template_id is None and not cleaned_name:
-            raise serializers.ValidationError(
-                "Provide either department_template_id or a custom department name."
-            )
-        if template_id is not None and cleaned_description:
+        if (template_id is not None or custom_id is not None) and cleaned_description:
             raise serializers.ValidationError(
                 {
                     "description": (
-                        "Description can only be provided for custom departments."
+                        "Description can only be provided when creating a custom department."
                     )
                 }
             )
@@ -194,6 +359,11 @@ class BulkDepartmentAllocationItemSerializer(serializers.Serializer):
         allow_null=True,
         min_value=1,
     )
+    custom_department_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
     allocated_amount = serializers.DecimalField(
         required=True,
         max_digits=18,
@@ -205,14 +375,14 @@ class BulkDepartmentAllocationItemSerializer(serializers.Serializer):
     def validate(self, attrs):
         dept_id = attrs.get("id")
         template_id = attrs.get("department_template_id")
+        custom_id = attrs.get("custom_department_id")
 
-        if dept_id is not None and template_id is not None:
+        provided = sum(
+            val is not None for val in (dept_id, template_id, custom_id)
+        )
+        if provided != 1:
             raise serializers.ValidationError(
-                "Provide either id or department_template_id for each item, not both."
-            )
-        if dept_id is None and template_id is None:
-            raise serializers.ValidationError(
-                "Each item must provide either id or department_template_id."
+                "Each item must provide exactly one of id, department_template_id, or custom_department_id."
             )
 
         return attrs
@@ -227,10 +397,12 @@ class BulkDepartmentAllocationUpdateSerializer(serializers.Serializer):
     def validate_departments(self, items):
         seen_ids = set()
         seen_template_ids = set()
+        seen_custom_ids = set()
 
         for item in items:
             dept_id = item.get("id")
             template_id = item.get("department_template_id")
+            custom_id = item.get("custom_department_id")
 
             if dept_id is not None:
                 if dept_id in seen_ids:
@@ -245,5 +417,12 @@ class BulkDepartmentAllocationUpdateSerializer(serializers.Serializer):
                         "Duplicate department_template_id values are not allowed in a single save request."
                     )
                 seen_template_ids.add(template_id)
+
+            if custom_id is not None:
+                if custom_id in seen_custom_ids:
+                    raise serializers.ValidationError(
+                        "Duplicate custom_department_id values are not allowed in a single save request."
+                    )
+                seen_custom_ids.add(custom_id)
 
         return items

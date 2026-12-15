@@ -9,7 +9,11 @@ from rest_framework.test import APITestCase
 from accounts.models import Organization, OrganizationMembership, User
 from productions.models import Production
 
-from .models import DepartmentBudget, DepartmentTemplate
+from .models import (
+    DepartmentBudget,
+    DepartmentTemplate,
+    ProductionCustomDepartment,
+)
 from .services import NOT_CONFIGURED_MESSAGE
 
 
@@ -249,22 +253,24 @@ class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
         )
         self.assertEqual(patch_resp.status_code, status.HTTP_403_FORBIDDEN)
 
-        # MANAGER can view and manage ACTIVE & PLANNED productions.
+        # MANAGER can select identity (no DepartmentBudget created) and allocate positively.
         self.client.force_authenticate(user=self.manager)
 
-        mgr_create = self.client.post(
+        mgr_select = self.client.post(
             f"/api/productions/{self.movie_b.id}/budgets/departments/",
             {"department_template_id": self.camera_tmpl.id},
             format="json",
         )
-        self.assertEqual(mgr_create.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(mgr_select.status_code, status.HTTP_200_OK)
+        self.assertIsNone(mgr_select.data["department_budget_id"])
+        self.assertFalse(mgr_select.data["has_budget_allocation"])
 
         mgr_patch = self.client.patch(
             f"/api/productions/{self.movie_b.id}/budgets/",
             {
                 "departments": [
                     {
-                        "id": mgr_create.data["id"],
+                        "department_template_id": self.camera_tmpl.id,
                         "allocated_amount": "250000.00",
                     }
                 ]
@@ -280,12 +286,22 @@ class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
     def test_removed_legacy_detail_restore_and_subcategory_urls_return_404(self):
         self.client.force_authenticate(user=self.owner)
 
-        created = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
+        self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "100000.00",
+                    }
+                ]
+            },
             format="json",
         )
-        dept_id = created.data["id"]
+        dept_id = DepartmentBudget.objects.get(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+        ).id
 
         # The department list endpoint returns ACTIVE records plus NOT_ADDED templates.
         list_resp = self.client.get(
@@ -365,14 +381,16 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         self.assertFalse(initial.data["summary"]["is_read_only"])
         self.assertGreaterEqual(len(initial.data["departments"]), 19)
 
-        # Select Camera built-in (201), then re-select idempotently (200).
+        # Select Camera built-in twice: never creates DepartmentBudget.
         select_1 = self.client.post(
             f"/api/productions/{self.movie_a.id}/budgets/departments/",
             {"department_template_id": self.camera_tmpl.id},
             format="json",
         )
-        self.assertEqual(select_1.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(select_1.data["allocated_amount"], "0.00")
+        self.assertEqual(select_1.status_code, status.HTTP_200_OK)
+        self.assertIsNone(select_1.data["department_budget_id"])
+        self.assertFalse(select_1.data["has_budget_allocation"])
+        self.assertIsNone(select_1.data["allocated_amount"])
         self.assertFalse(select_1.data["is_custom"])
 
         select_2 = self.client.post(
@@ -381,18 +399,25 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             format="json",
         )
         self.assertEqual(select_2.status_code, status.HTTP_200_OK)
-        self.assertEqual(select_2.data["id"], select_1.data["id"])
+        self.assertIsNone(select_2.data["department_budget_id"])
 
-        # Create custom department strictly for Movie A.
+        # Create custom department strictly for Movie A (zero DepartmentBudget created).
         custom = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
             {"name": "Drone Unit"},
             format="json",
         )
         self.assertEqual(custom.status_code, status.HTTP_201_CREATED)
         self.assertTrue(custom.data["is_custom"])
         self.assertEqual(custom.data["code"], "DRONE_UNIT")
-        self.assertEqual(custom.data["allocated_amount"], "0.00")
+        self.assertIsNone(custom.data["department_budget_id"])
+        self.assertFalse(custom.data["has_budget_allocation"])
+        self.assertIsNone(custom.data["allocated_amount"])
+        drone_cd_id = custom.data["custom_department_id"]
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
+        )
 
         # Movie B must NOT see Movie A's custom department.
         movie_b_overview = self.client.get(
@@ -405,17 +430,17 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         }
         self.assertNotIn("Drone Unit", movie_b_names)
 
-        # Bulk PATCH saving existing Camera, custom Drone Unit, and Food.
+        # Bulk PATCH explicitly allocates Camera, custom Drone Unit, and Food.
         save_resp = self.client.patch(
             f"/api/productions/{self.movie_a.id}/budgets/",
             {
                 "departments": [
                     {
-                        "id": select_1.data["id"],
+                        "department_template_id": self.camera_tmpl.id,
                         "allocated_amount": "500000.00",
                     },
                     {
-                        "id": custom.data["id"],
+                        "custom_department_id": drone_cd_id,
                         "allocated_amount": "100000.00",
                     },
                     {
@@ -456,13 +481,16 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             "Drone Unit",
         )
 
-        # Clearing an allocation via bulk PATCH by setting it to 0.00.
+        # Clearing an existing active allocation via bulk PATCH by setting it to 0.00.
+        drone_budget_id = filtered_search.data["departments"][0][
+            "department_budget_id"
+        ]
         clear_one = self.client.patch(
             f"/api/productions/{self.movie_a.id}/budgets/",
             {
                 "departments": [
                     {
-                        "id": custom.data["id"],
+                        "id": drone_budget_id,
                         "allocated_amount": "0.00",
                     },
                 ]
@@ -476,21 +504,36 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         )
 
     def test_bulk_patch_validation_atomicity_and_cross_reference_duplicates(self):
+        other_cd = ProductionCustomDepartment.objects.create(
+            production=self.other_movie,
+            name="Rival Unit",
+        )
         other_dept = DepartmentBudget.objects.create(
             production=self.other_movie,
+            custom_department=other_cd,
             name="Rival Unit",
         )
 
         self.client.force_authenticate(user=self.owner)
 
-        cam = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {"department_template_id": self.camera_tmpl.id},
+        self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "50000.00",
+                    }
+                ]
+            },
             format="json",
         )
-        cam_id = cam.data["id"]
+        cam_id = DepartmentBudget.objects.get(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+        ).id
 
-        # Reject empty departments list, negative, > 2 decimals, and foreign ID.
+        # Reject empty departments list, negative, > 2 decimals, new zero, and foreign IDs.
         for bad_payload in (
             {"departments": []},
             {"departments": [{"id": cam_id, "allocated_amount": "-10.00"}]},
@@ -498,7 +541,23 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             {
                 "departments": [
                     {
+                        "department_template_id": self.food_tmpl.id,
+                        "allocated_amount": "0.00",
+                    }
+                ]
+            },
+            {
+                "departments": [
+                    {
                         "id": other_dept.id,
+                        "allocated_amount": "1000.00",
+                    }
+                ]
+            },
+            {
+                "departments": [
+                    {
+                        "custom_department_id": other_cd.id,
                         "allocated_amount": "1000.00",
                     }
                 ]
@@ -557,7 +616,7 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         self.assertEqual(over.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(
             DepartmentBudget.objects.get(pk=cam_id).allocated_amount,
-            Decimal("0.00"),
+            Decimal("50000.00"),
         )
         self.assertFalse(
             DepartmentBudget.objects.filter(
@@ -576,21 +635,44 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             f"/api/productions/{self.movie_unconfigured.id}/budgets/departments/"
         )
 
-        # Selecting/creating a 0.00 department is allowed before total_budget is set.
-        created = self.client.post(
+        # Selecting built-in or creating custom works without DepartmentBudget.
+        selected = self.client.post(
             unconf_depts,
             {"department_template_id": self.camera_tmpl.id},
             format="json",
         )
-        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(selected.status_code, status.HTTP_200_OK)
+        self.assertIsNone(selected.data["department_budget_id"])
 
-        # Saving 0.00 via PATCH succeeds; positive allocation is blocked.
+        # Saving a new 0.00 allocation is rejected (ZERO_ALLOCATION_NOT_ALLOWED),
+        # while an existing zero record can still be saved at 0.00, and positive allocation is blocked.
+        new_zero = self.client.patch(
+            unconf_overview,
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "0.00",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(new_zero.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("ZERO_ALLOCATION_NOT_ALLOWED", str(new_zero.data))
+
+        existing_zero = DepartmentBudget.objects.create(
+            production=self.movie_unconfigured,
+            department_template=self.camera_tmpl,
+            name=self.camera_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+        )
         save_zero = self.client.patch(
             unconf_overview,
             {
                 "departments": [
                     {
-                        "id": created.data["id"],
+                        "id": existing_zero.id,
                         "allocated_amount": "0.00",
                     },
                 ]
@@ -604,7 +686,7 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             {
                 "departments": [
                     {
-                        "id": created.data["id"],
+                        "id": existing_zero.id,
                         "allocated_amount": "5000.00",
                     },
                 ]
@@ -739,8 +821,13 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
 
     def test_custom_department_description_persistence_and_permissions(self):
         # Legacy custom department with empty description keeps returning "".
+        legacy_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Legacy Custom",
+        )
         legacy_custom = DepartmentBudget.objects.create(
             production=self.movie_a,
+            custom_department=legacy_cd,
             name="Legacy Custom",
         )
 
@@ -748,7 +835,7 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
 
         # Create custom department with description (leading/trailing spaces trimmed).
         misc_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
             {
                 "name": "Misc",
                 "description": (
@@ -764,14 +851,17 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             "General production expenses not covered by predefined departments."
         )
         self.assertEqual(misc_resp.data["description"], expected_desc)
+        self.assertIsNone(misc_resp.data["department_budget_id"])
         self.assertEqual(
-            DepartmentBudget.objects.get(pk=misc_resp.data["id"]).description,
+            ProductionCustomDepartment.objects.get(
+                pk=misc_resp.data["custom_department_id"]
+            ).description,
             expected_desc,
         )
 
         # Custom department without description defaults cleanly to "".
         no_desc_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
             {"name": "Helicopter Unit"},
             format="json",
         )
@@ -878,32 +968,33 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             f"/api/productions/{self.movie_b.id}/budgets/departments/"
         )
 
-        cam_a = self.client.post(
-            depts_a_url,
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
+        cam_a = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+            name=self.camera_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+            sort_order=self.camera_tmpl.sort_order,
         )
-        cam_b = self.client.post(
-            depts_b_url,
-            {"department_template_id": self.camera_tmpl.id},
-            format="json",
+        cam_b = DepartmentBudget.objects.create(
+            production=self.movie_b,
+            department_template=self.camera_tmpl,
+            name=self.camera_tmpl.name,
+            allocated_amount=Decimal("0.00"),
+            sort_order=self.camera_tmpl.sort_order,
         )
         drone_a = self.client.post(
-            depts_a_url,
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
             {
                 "name": "Drone Unit",
                 "description": "Initial drone desc",
             },
             format="json",
         )
-
-        self.assertEqual(cam_a.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(cam_b.status_code, status.HTTP_201_CREATED)
         self.assertEqual(drone_a.status_code, status.HTTP_201_CREATED)
 
         original_tmpl_desc = self.camera_tmpl.description
-        cam_a_id = cam_a.data["id"]
-        drone_a_id = drone_a.data["id"]
+        cam_a_id = cam_a.id
+        drone_cd_id = drone_a.data["custom_department_id"]
 
         # Update built-in Camera description only for Movie A.
         edit_builtin = self.client.patch(
@@ -969,9 +1060,9 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             "Main unit Sony Venice cinema cameras.",
         )
 
-        # Edit custom department description.
+        # Edit unallocated custom department description via custom-departments detail endpoint.
         edit_custom = self.client.patch(
-            f"{depts_a_url}{drone_a_id}/",
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{drone_cd_id}/",
             {"description": "Aerial gimbal and FPV operators."},
             format="json",
         )
@@ -983,6 +1074,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             edit_custom.data["description"],
             "Aerial gimbal and FPV operators.",
         )
+        self.assertIsNone(edit_custom.data["department_budget_id"])
 
         # Descriptions over 1,000 characters are rejected.
         too_long = self.client.patch(
@@ -1033,9 +1125,15 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             is_active=True,
             sort_order=self.food_tmpl.sort_order,
         )
+        drone_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Drone Unit",
+            description="Aerial crew",
+            sort_order=500,
+        )
         drone_a = DepartmentBudget.objects.create(
             production=self.movie_a,
-            department_template=None,
+            custom_department=drone_cd,
             name="Drone Unit",
             description="Aerial crew",
             allocated_amount=Decimal("0.00"),
@@ -1461,7 +1559,8 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertEqual(first_virtual["production_id"], self.movie_a.id)
         self.assertIsNotNone(first_virtual["department_template_id"])
         self.assertFalse(first_virtual["is_custom"])
-        self.assertEqual(first_virtual["allocated_amount"], "0.00")
+        self.assertFalse(first_virtual["has_budget_allocation"])
+        self.assertIsNone(first_virtual["allocated_amount"])
         self.assertFalse(first_virtual["is_active"])
         self.assertEqual(first_virtual["status"], "NOT_ADDED")
         self.assertIsNone(first_virtual["created_at"])
@@ -1476,9 +1575,15 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             is_active=True,
             sort_order=self.camera_tmpl.sort_order,
         )
+        aerial_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Aerial Rig",
+            description="Custom rig",
+            sort_order=500,
+        )
         DepartmentBudget.objects.create(
             production=self.movie_a,
-            department_template=None,
+            custom_department=aerial_cd,
             name="Aerial Rig",
             description="Custom rig",
             allocated_amount=Decimal("0.00"),
@@ -1493,9 +1598,15 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             is_active=False,
             sort_order=self.lighting_tmpl.sort_order,
         )
+        stunt_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Stunt Rig",
+            is_active=False,
+            sort_order=510,
+        )
         DepartmentBudget.objects.create(
             production=self.movie_a,
-            department_template=None,
+            custom_department=stunt_cd,
             name="Stunt Rig",
             allocated_amount=Decimal("0.00"),
             is_active=False,
@@ -1572,17 +1683,45 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         )
         original_tmpl_desc = self.lighting_tmpl.description
 
-        # Add a NOT_ADDED built-in template at ₹0, then save production description.
-        added = self.client.post(
+        # Selecting a NOT_ADDED built-in returns identity with zero DB writes;
+        # allocation happens later only when explicitly saved via PATCH.
+        selected = self.client.post(
             depts_a_url,
             {"department_template_id": self.lighting_tmpl.id},
             format="json",
         )
-        self.assertEqual(added.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(added.data["allocated_amount"], "0.00")
+        self.assertEqual(selected.status_code, status.HTTP_200_OK)
+        self.assertIsNone(selected.data["department_budget_id"])
+        self.assertFalse(selected.data["has_budget_allocation"])
+        self.assertIsNone(selected.data["allocated_amount"])
+        self.assertEqual(
+            DepartmentBudget.objects.filter(
+                production=self.movie_a,
+                department_template=self.lighting_tmpl,
+            ).count(),
+            0,
+        )
+
+        # Positive explicit allocation creates the DepartmentBudget row, then description override applies to Movie A only.
+        self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/",
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.lighting_tmpl.id,
+                        "allocated_amount": "150000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        lighting_budget = DepartmentBudget.objects.get(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+        )
 
         patched = self.client.patch(
-            f"{depts_a_url}{added.data['id']}/",
+            f"{depts_a_url}{lighting_budget.id}/",
             {"description": "Movie A Arri SkyPanel setup"},
             format="json",
         )
@@ -1627,16 +1766,26 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         overview_a_url = f"/api/productions/{self.movie_a.id}/budgets/"
 
         # Existing active custom, inactive custom, and inactive built-in records.
-        DepartmentBudget.objects.create(
+        drone_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_a,
-            department_template=None,
             name="Drone Unit",
-            allocated_amount=Decimal("0.00"),
             is_active=True,
         )
         DepartmentBudget.objects.create(
             production=self.movie_a,
-            department_template=None,
+            custom_department=drone_cd,
+            name="Drone Unit",
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+        )
+        stunt_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Stunt Crew",
+            is_active=False,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=stunt_cd,
             name="Stunt Crew",
             allocated_amount=Decimal("0.00"),
             is_active=False,
@@ -1669,7 +1818,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             "  food  ",
         ):
             resp = self.client.post(
-                depts_a_url,
+                f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
                 {"name": duplicate_name},
                 format="json",
             )
@@ -1682,18 +1831,17 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
 
         # Different production may create the same custom department name independently.
         other_prod_resp = self.client.post(
-            depts_b_url,
+            f"/api/productions/{self.movie_b.id}/budgets/custom-departments/",
             {"name": "Drone Unit"},
             format="json",
         )
         self.assertEqual(other_prod_resp.status_code, status.HTTP_201_CREATED)
 
-        # Database UniqueConstraint enforces unconditional LOWER(TRIM(name)) uniqueness.
+        # Database UniqueConstraint enforces unconditional LOWER(TRIM(name)) uniqueness on custom depts & budgets.
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                DepartmentBudget.objects.create(
+                ProductionCustomDepartment.objects.create(
                     production=self.movie_a,
-                    department_template=None,
                     name="  drone unit  ",
                     code="DRONE_UNIT_DUPE_CODE",
                 )
@@ -1704,7 +1852,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             return_value=False,
         ):
             concurrent_resp = self.client.post(
-                depts_a_url,
+                f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
                 {"name": "  drone unit  "},
                 format="json",
             )
@@ -1715,37 +1863,36 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertIn("DUPLICATE_DEPARTMENT_NAME", str(concurrent_resp.data))
 
         # Restoring an inactive custom record whose name conflicts with a global
-        # template is rejected, while restoring an inactive built-in succeeds.
+        # template is rejected, while restoring an inactive built-in allocation succeeds.
+        conflicting_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Sound",
+            code="CUSTOM_SOUND_CONFLICT",
+            is_active=False,
+        )
         conflicting_custom = DepartmentBudget.objects.create(
             production=self.movie_a,
-            department_template=None,
+            custom_department=conflicting_cd,
             name="Sound",
             code="CUSTOM_SOUND_CONFLICT",
             allocated_amount=Decimal("0.00"),
             is_active=False,
         )
         sound_restore = self.client.post(
-            f"{depts_a_url}{conflicting_custom.id}/restore/"
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{conflicting_cd.id}/restore/"
         )
         self.assertEqual(sound_restore.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("DUPLICATE_DEPARTMENT_NAME", str(sound_restore.data))
 
-        # Legacy non-zero inactive built-in cannot be reactivated through POST, PATCH, or restore.
-        post_legacy = self.client.post(
-            depts_a_url,
-            {"department_template_id": self.lighting_tmpl.id},
-            format="json",
-        )
-        self.assertEqual(post_legacy.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("RESTORE_REQUIRES_ZERO_ALLOCATION", str(post_legacy.data))
-
+        # POST selection never silently reactivates; legacy non-zero inactive built-in
+        # is rejected by PATCH and explicit restore.
         patch_legacy = self.client.patch(
             overview_a_url,
             {
                 "departments": [
                     {
                         "department_template_id": self.lighting_tmpl.id,
-                        "allocated_amount": "0.00",
+                        "allocated_amount": "1000.00",
                     }
                 ]
             },
@@ -1771,12 +1918,203 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertFalse(legacy_lighting.is_active)
         self.assertEqual(legacy_lighting.allocated_amount, Decimal("50000.00"))
 
-        # Inactive built-in with ₹0.00 saved allocation CAN be reactivated cleanly.
-        food_post = self.client.post(
-            depts_a_url,
-            {"department_template_id": self.food_tmpl.id},
+        # Inactive built-in with ₹0.00 saved allocation CAN be reactivated via explicit /restore/.
+        food_restore = self.client.post(
+            f"{depts_a_url}{inactive_food.id}/restore/"
+        )
+        self.assertEqual(food_restore.status_code, status.HTTP_200_OK)
+        self.assertEqual(food_restore.data["id"], inactive_food.id)
+        self.assertTrue(food_restore.data["is_active"])
+
+
+class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
+    def test_custom_department_create_select_allocate_deactivate_restore_and_permissions(
+        self,
+    ):
+        member_user = User.objects.create_user(
+            username="budget_member",
+            email="budget_member@test.com",
+            password="TestPassword123!",
+        )
+        OrganizationMembership.objects.create(
+            user=member_user,
+            organization=self.org,
+            role="MEMBER",
+        )
+
+        custom_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/"
+        )
+        depts_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        overview_url = f"/api/productions/{self.movie_a.id}/budgets/"
+
+        # ACCOUNTANT (read-only) and MEMBER (no access) cannot create/modify custom depts.
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.post(
+                custom_url, {"name": "Software"}, format="json"
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.get(custom_url).status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.client.force_authenticate(user=member_user)
+        self.assertEqual(
+            self.client.get(custom_url).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(
+                custom_url, {"name": "Software"}, format="json"
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # OWNER creates "Software" custom department -> NO DepartmentBudget row created.
+        self.client.force_authenticate(user=self.owner)
+        created = self.client.post(
+            custom_url,
+            {"name": "Software", "description": "Software department"},
             format="json",
         )
-        self.assertEqual(food_post.status_code, status.HTTP_200_OK)
-        self.assertEqual(food_post.data["id"], inactive_food.id)
-        self.assertTrue(food_post.data["is_active"])
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        cd_id = created.data["custom_department_id"]
+        self.assertEqual(created.data["department_key"], f"CD:{cd_id}")
+        self.assertEqual(created.data["source_type"], "CUSTOM")
+        self.assertIsNone(created.data["department_template_id"])
+        self.assertIsNone(created.data["department_budget_id"])
+        self.assertFalse(created.data["has_budget_allocation"])
+        self.assertIsNone(created.data["allocated_amount"])
+        self.assertTrue(created.data["is_active"])
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
+        )
+
+        # Available in GET /budgets/departments/ & /budgets/, and selectable without DepartmentBudget creation.
+        listed = self.client.get(depts_url)
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        sw_item = next(
+            d for d in listed.data if d["custom_department_id"] == cd_id
+        )
+        self.assertEqual(sw_item["status"], "ACTIVE")
+        self.assertIsNone(sw_item["department_budget_id"])
+        self.assertFalse(sw_item["has_budget_allocation"])
+
+        selected = self.client.post(
+            depts_url,
+            {"custom_department_id": cd_id},
+            format="json",
+        )
+        self.assertEqual(selected.status_code, status.HTTP_200_OK)
+        self.assertIsNone(selected.data["department_budget_id"])
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
+        )
+
+        # Explicit positive allocation creates ONE DepartmentBudget row.
+        alloc = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": cd_id,
+                        "allocated_amount": "50000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(alloc.status_code, status.HTTP_200_OK)
+        self.assertEqual(alloc.data["summary"]["total_allocated"], "50000.00")
+        db_row = DepartmentBudget.objects.get(
+            production=self.movie_a, custom_department_id=cd_id
+        )
+        self.assertEqual(
+            ProductionCustomDepartment.objects.filter(
+                production=self.movie_a
+            ).count(),
+            1,
+        )
+
+        # Updating custom dept metadata via PATCH keeps allocated_amount intact.
+        meta_upd = self.client.patch(
+            f"{custom_url}{cd_id}/",
+            {"description": "Updated software licenses"},
+            format="json",
+        )
+        self.assertEqual(meta_upd.status_code, status.HTTP_200_OK)
+        self.assertEqual(meta_upd.data["allocated_amount"], "50000.00")
+        db_row.refresh_from_db()
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+
+        # Deactivating custom dept rejects selection & allocation edits, preserves ₹50,000.
+        deact = self.client.delete(f"{custom_url}{cd_id}/")
+        self.assertEqual(deact.status_code, status.HTTP_200_OK)
+        self.assertFalse(deact.data["is_active"])
+
+        self.assertEqual(
+            self.client.post(
+                depts_url,
+                {"custom_department_id": cd_id},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.patch(
+                overview_url,
+                {
+                    "departments": [
+                        {
+                            "custom_department_id": cd_id,
+                            "allocated_amount": "60000.00",
+                        }
+                    ]
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Cross-production restore & ACCOUNTANT restore denied.
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.post(f"{custom_url}{cd_id}/restore/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(user=self.owner)
+        self.assertEqual(
+            self.client.post(
+                f"/api/productions/{self.movie_b.id}/budgets/custom-departments/{cd_id}/restore/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # MANAGER explicitly restores Software -> ₹50,000 preserved and edits work again.
+        self.client.force_authenticate(user=self.manager)
+        restored = self.client.post(f"{custom_url}{cd_id}/restore/")
+        self.assertEqual(restored.status_code, status.HTTP_200_OK)
+        self.assertTrue(restored.data["is_active"])
+        self.assertEqual(restored.data["allocated_amount"], "50000.00")
+
+        updated_alloc = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": cd_id,
+                        "allocated_amount": "75000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(updated_alloc.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            updated_alloc.data["summary"]["total_allocated"], "75000.00"
+        )

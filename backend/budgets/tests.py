@@ -16,6 +16,7 @@ from productions.models import Production
 from .models import (
     DepartmentBudget,
     DepartmentTemplate,
+    ProductionCustomDepartment,
     build_unique_budget_code,
     generate_budget_code,
 )
@@ -28,8 +29,16 @@ from .services import (
     _to_non_negative_decimal,
     add_or_create_department_budget,
     bulk_update_production_budgets,
+    create_production_custom_department,
+    deactivate_production_custom_department,
     get_production_allocated_total,
     get_production_budget_overview,
+    list_production_custom_departments,
+    list_production_department_budgets,
+    restore_department_budget,
+    restore_production_custom_department,
+    soft_delete_department_budget,
+    update_production_custom_department,
     validate_production_total_budget_update,
 )
 
@@ -91,19 +100,19 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         self.assertEqual(generate_budget_code("   ", fallback="DEPT"), "DEPT")
         self.assertEqual(len(generate_budget_code("A" * 150, max_length=90)), 90)
 
-        DepartmentBudget.objects.create(
+        ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             name="Drone Unit",
             code="DRONE_UNIT",
         )
-        DepartmentBudget.objects.create(
+        ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             name="Drone Unit Alpha",
             code="DRONE_UNIT_2",
         )
         next_code = build_unique_budget_code(
             "Drone Unit",
-            DepartmentBudget.objects.filter(production=self.movie_a),
+            ProductionCustomDepartment.objects.filter(production=self.movie_a),
             fallback="DEPARTMENT",
         )
         self.assertEqual(next_code, "DRONE_UNIT_3")
@@ -125,7 +134,8 @@ class BudgetModelAndCodeGenerationTests(TestCase):
 
         bad_neg = DepartmentBudget(
             production=self.movie_a,
-            name="Negative Test",
+            department_template=self.lighting_tmpl,
+            name="Lighting",
             allocated_amount=Decimal("-1.00"),
         )
         with self.assertRaises(DjangoValidationError):
@@ -135,27 +145,81 @@ class BudgetModelAndCodeGenerationTests(TestCase):
             with transaction.atomic():
                 DepartmentBudget.objects.create(
                     production=self.movie_a,
+                    department_template=self.lighting_tmpl,
                     name="DB Negative Check",
                     allocated_amount=Decimal("-0.01"),
                 )
 
-    def test_custom_department_isolated_per_production(self):
-        custom = DepartmentBudget.objects.create(
+        # Single-source identity CheckConstraint: neither or both rejected in DB & clean().
+        neither = DepartmentBudget(production=self.movie_a, name="Neither")
+        with self.assertRaises(DjangoValidationError):
+            neither.full_clean()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                DepartmentBudget.objects.create(
+                    production=self.movie_a,
+                    name="DB Neither Check",
+                )
+
+        drone_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_a,
-            department_template=None,
             name="Drone Unit",
-            allocated_amount=Decimal("250000.00"),
         )
-        self.assertEqual(custom.code, "DRONE_UNIT")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                DepartmentBudget.objects.create(
+                    production=self.movie_a,
+                    department_template=self.lighting_tmpl,
+                    custom_department=drone_cd,
+                    name="DB Both Check",
+                )
+
+        # Duplicate custom code per production (case-insensitive) rejected by DB constraint.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductionCustomDepartment.objects.create(
+                    production=self.movie_a,
+                    name="Another Drone Name",
+                    code="drone_unit",
+                )
+
+        # Cross-production custom_department rejected on clean().
+        foreign_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_b,
+            name="Foreign Rig",
+        )
+        cross_prod_budget = DepartmentBudget(
+            production=self.movie_a,
+            custom_department=foreign_cd,
+            name="Foreign Rig",
+            allocated_amount=Decimal("1000.00"),
+        )
+        with self.assertRaises(DjangoValidationError):
+            cross_prod_budget.full_clean()
+
+    def test_custom_department_isolated_per_production(self):
+        custom_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Drone Unit",
+        )
+        self.assertEqual(custom_cd.code, "DRONE_UNIT")
         self.assertFalse(
             DepartmentTemplate.objects.filter(name__iexact="Drone Unit").exists()
         )
         self.assertFalse(
-            DepartmentBudget.objects.filter(
+            ProductionCustomDepartment.objects.filter(
                 production=self.movie_b,
                 name__iexact="Drone Unit",
             ).exists()
         )
+        custom = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=custom_cd,
+            name="Drone Unit",
+            allocated_amount=Decimal("250000.00"),
+        )
+        self.assertIsNone(custom.department_template_id)
+        self.assertEqual(custom.custom_department_id, custom_cd.id)
 
     def test_protected_foreign_keys_and_inactive_exclusion(self):
         cam = DepartmentBudget.objects.create(
@@ -304,6 +368,7 @@ class BudgetServiceV1Tests(TestCase):
         )
 
     def test_add_or_create_department_and_null_budget_selection(self):
+        # Built-in selection creates zero DepartmentBudget rows.
         cam, created = add_or_create_department_budget(
             self.movie_unconfigured.id,
             self.org,
@@ -311,19 +376,19 @@ class BudgetServiceV1Tests(TestCase):
             reuse_existing_active=True,
             return_created=True,
         )
-        self.assertTrue(created)
-        self.assertEqual(cam.allocated_amount, ZERO)
-
-        same_cam, created_again = add_or_create_department_budget(
-            self.movie_unconfigured.id,
-            self.org,
-            department_template_id=self.camera_tmpl.id,
-            reuse_existing_active=True,
-            return_created=True,
+        self.assertFalse(created)
+        self.assertIsNone(cam["department_budget_id"])
+        self.assertFalse(cam["has_budget_allocation"])
+        self.assertIsNone(cam["allocated_amount"])
+        self.assertEqual(cam["department_key"], f"DT:{self.camera_tmpl.id}")
+        self.assertEqual(
+            DepartmentBudget.objects.filter(
+                production=self.movie_unconfigured
+            ).count(),
+            0,
         )
-        self.assertFalse(created_again)
-        self.assertEqual(same_cam.id, cam.id)
 
+        # Custom creation creates ONLY ProductionCustomDepartment (zero DepartmentBudget).
         custom, custom_created = add_or_create_department_budget(
             self.movie_unconfigured.id,
             self.org,
@@ -331,62 +396,85 @@ class BudgetServiceV1Tests(TestCase):
             return_created=True,
         )
         self.assertTrue(custom_created)
-        self.assertIsNone(custom.department_template_id)
-        self.assertEqual(custom.allocated_amount, ZERO)
+        self.assertIsNone(custom["department_template_id"])
+        self.assertIsNotNone(custom["custom_department_id"])
+        self.assertIsNone(custom["department_budget_id"])
+        self.assertFalse(custom["has_budget_allocation"])
+        self.assertIsNone(custom["allocated_amount"])
+        self.assertEqual(
+            ProductionCustomDepartment.objects.filter(
+                production=self.movie_unconfigured
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            DepartmentBudget.objects.filter(
+                production=self.movie_unconfigured
+            ).count(),
+            0,
+        )
 
-        # Case-insensitive duplicate active name is rejected.
+        # Selecting the existing active custom department also creates zero DepartmentBudget rows.
+        selected_custom, sel_created = add_or_create_department_budget(
+            self.movie_unconfigured.id,
+            self.org,
+            custom_department_id=custom["custom_department_id"],
+            return_created=True,
+        )
+        self.assertFalse(sel_created)
+        self.assertEqual(
+            selected_custom["custom_department_id"],
+            custom["custom_department_id"],
+        )
+        self.assertIsNone(selected_custom["department_budget_id"])
+
+        # Case-insensitive duplicate active name (against built-in or custom) is rejected.
         with self.assertRaises(DRFValidationError):
             add_or_create_department_budget(
                 self.movie_unconfigured.id,
                 self.org,
                 name="camera",
             )
+        with self.assertRaises(DRFValidationError):
+            add_or_create_department_budget(
+                self.movie_unconfigured.id,
+                self.org,
+                name="  drone unit ",
+            )
 
     def test_bulk_update_atomicity_duplicate_guard_and_null_budget_rules(self):
-        cam = add_or_create_department_budget(
-            self.movie_active.id,
-            self.org,
-            department_template_id=self.camera_tmpl.id,
-        )
-        drone = add_or_create_department_budget(
+        drone = create_production_custom_department(
             self.movie_active.id,
             self.org,
             name="Drone Unit",
         )
-        other_dept = add_or_create_department_budget(
+        other_cd = create_production_custom_department(
             self.other_movie.id,
             self.other_org,
             name="Other Custom",
         )
+        other_dept = DepartmentBudget.objects.create(
+            production=self.other_movie,
+            custom_department_id=other_cd["custom_department_id"],
+            name="Other Custom",
+            allocated_amount=Decimal("5000.00"),
+        )
 
-        # Cross-reference duplicates must fail in BOTH orders.
-        with self.assertRaises(DRFValidationError):
-            bulk_update_production_budgets(
-                self.movie_active.id,
-                self.org,
-                departments=[
-                    {"id": cam.id, "allocated_amount": "100000.00"},
-                    {
-                        "department_template_id": self.camera_tmpl.id,
-                        "allocated_amount": "200000.00",
-                    },
-                ],
-            )
-
-        with self.assertRaises(DRFValidationError):
+        # New zero-value allocation is rejected when no DepartmentBudget exists yet.
+        with self.assertRaises(DRFValidationError) as zero_exc:
             bulk_update_production_budgets(
                 self.movie_active.id,
                 self.org,
                 departments=[
                     {
                         "department_template_id": self.camera_tmpl.id,
-                        "allocated_amount": "200000.00",
-                    },
-                    {"id": cam.id, "allocated_amount": "100000.00"},
+                        "allocated_amount": "0.00",
+                    }
                 ],
             )
+        self.assertIn("ZERO_ALLOCATION_NOT_ALLOWED", str(zero_exc.exception))
 
-        # Foreign production department ID must be rejected.
+        # Foreign production DepartmentBudget ID and foreign custom_department_id rejected.
         with self.assertRaises(DRFValidationError):
             bulk_update_production_budgets(
                 self.movie_active.id,
@@ -395,14 +483,31 @@ class BudgetServiceV1Tests(TestCase):
                     {"id": other_dept.id, "allocated_amount": "10000.00"},
                 ],
             )
+        with self.assertRaises(DRFValidationError):
+            bulk_update_production_budgets(
+                self.movie_active.id,
+                self.org,
+                departments=[
+                    {
+                        "custom_department_id": other_cd["custom_department_id"],
+                        "allocated_amount": "10000.00",
+                    },
+                ],
+            )
 
-        # Valid bulk save updating existing custom + existing builtin + untouched template.
+        # Valid bulk save creating built-in + custom + untouched template DepartmentBudgets.
         overview = bulk_update_production_budgets(
             self.movie_active.id,
             self.org,
             departments=[
-                {"id": cam.id, "allocated_amount": "500000.00"},
-                {"id": drone.id, "allocated_amount": "100000.00"},
+                {
+                    "department_template_id": self.camera_tmpl.id,
+                    "allocated_amount": "500000.00",
+                },
+                {
+                    "custom_department_id": drone["custom_department_id"],
+                    "allocated_amount": "100000.00",
+                },
                 {
                     "department_template_id": self.food_tmpl.id,
                     "allocated_amount": "400000.00",
@@ -415,6 +520,80 @@ class BudgetServiceV1Tests(TestCase):
         self.assertEqual(overview["summary"]["unallocated"], Decimal("4000000.00"))
         self.assertEqual(overview["summary"]["department_count"], 3)
         self.assertEqual(overview["summary"]["allocation_status"], "UNDER_ALLOCATED")
+        self.assertEqual(
+            ProductionCustomDepartment.objects.filter(
+                production=self.movie_active
+            ).count(),
+            1,
+        )
+
+        cam = DepartmentBudget.objects.get(
+            production=self.movie_active,
+            department_template=self.camera_tmpl,
+        )
+        drone_budget = DepartmentBudget.objects.get(
+            production=self.movie_active,
+            custom_department_id=drone["custom_department_id"],
+        )
+
+        # Cross-reference duplicates must fail in BOTH orders (for both built-in & custom).
+        with self.assertRaises(DRFValidationError):
+            bulk_update_production_budgets(
+                self.movie_active.id,
+                self.org,
+                departments=[
+                    {"id": cam.id, "allocated_amount": "100000.00"},
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "200000.00",
+                    },
+                ],
+            )
+        with self.assertRaises(DRFValidationError):
+            bulk_update_production_budgets(
+                self.movie_active.id,
+                self.org,
+                departments=[
+                    {
+                        "custom_department_id": drone["custom_department_id"],
+                        "allocated_amount": "200000.00",
+                    },
+                    {"id": drone_budget.id, "allocated_amount": "100000.00"},
+                ],
+            )
+
+        # Updating custom allocation via custom_department_id reuses the exact same DepartmentBudget row.
+        reused = bulk_update_production_budgets(
+            self.movie_active.id,
+            self.org,
+            departments=[
+                {
+                    "custom_department_id": drone["custom_department_id"],
+                    "allocated_amount": "150000.00",
+                }
+            ],
+        )
+        self.assertEqual(
+            reused["summary"]["total_allocated"], Decimal("1050000.00")
+        )
+        drone_budget.refresh_from_db()
+        self.assertEqual(drone_budget.allocated_amount, Decimal("150000.00"))
+        self.assertEqual(
+            DepartmentBudget.objects.filter(
+                production=self.movie_active,
+                custom_department_id=drone["custom_department_id"],
+            ).count(),
+            1,
+        )
+
+        # Existing active allocation can be zeroed cleanly.
+        bulk_update_production_budgets(
+            self.movie_active.id,
+            self.org,
+            departments=[{"id": drone_budget.id, "allocated_amount": "0.00"}],
+        )
+        drone_budget.refresh_from_db()
+        self.assertEqual(drone_budget.allocated_amount, ZERO)
 
         # Over-budget save must roll back cleanly (no partial updates).
         with self.assertRaises(DRFValidationError):
@@ -439,11 +618,12 @@ class BudgetServiceV1Tests(TestCase):
             ).exists()
         )
 
-        # NULL total_budget: saving 0.00 is permitted, positive allocation is rejected.
-        unconf_cam = add_or_create_department_budget(
-            self.movie_unconfigured.id,
-            self.org,
-            department_template_id=self.camera_tmpl.id,
+        # NULL total_budget: new 0.00 rejected, existing active record zeroing works, positive rejected.
+        unconf_cam = DepartmentBudget.objects.create(
+            production=self.movie_unconfigured,
+            department_template=self.camera_tmpl,
+            name="Camera",
+            allocated_amount=ZERO,
         )
         zero_overview = bulk_update_production_budgets(
             self.movie_unconfigured.id,
@@ -456,9 +636,99 @@ class BudgetServiceV1Tests(TestCase):
             bulk_update_production_budgets(
                 self.movie_unconfigured.id,
                 self.org,
-                departments=[{"id": unconf_cam.id, "allocated_amount": "100.00"}],
+                departments=[
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "100.00",
+                    }
+                ],
             )
         self.assertIn(NOT_CONFIGURED_MESSAGE, str(exc_ctx.exception))
+
+    def test_inactive_custom_department_vs_inactive_allocation_separation(self):
+        # Create custom dept Software without creating DepartmentBudget.
+        software = create_production_custom_department(
+            self.movie_active.id,
+            self.org,
+            name="Software",
+            description="Editing licenses",
+        )
+        cd_id = software["custom_department_id"]
+
+        # Positive allocation creates single DepartmentBudget.
+        bulk_update_production_budgets(
+            self.movie_active.id,
+            self.org,
+            departments=[
+                {"custom_department_id": cd_id, "allocated_amount": "50000.00"}
+            ],
+        )
+        db_row = DepartmentBudget.objects.get(
+            production=self.movie_active, custom_department_id=cd_id
+        )
+
+        # Deactivating custom department keeps DepartmentBudget.is_active & allocated_amount intact.
+        deactivated = deactivate_production_custom_department(
+            self.movie_active.id,
+            cd_id,
+            self.org,
+        )
+        self.assertFalse(deactivated["is_active"])
+        db_row.refresh_from_db()
+        self.assertTrue(db_row.is_active)
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+
+        # Inactive custom department rejects increase, reduction, zeroing, or new allocation by id OR custom_department_id.
+        for bad_amt in ("75000.00", "25000.00", "0.00"):
+            for item_payload in (
+                {"custom_department_id": cd_id, "allocated_amount": bad_amt},
+                {"id": db_row.id, "allocated_amount": bad_amt},
+            ):
+                with self.assertRaises(DRFValidationError) as exc:
+                    bulk_update_production_budgets(
+                        self.movie_active.id,
+                        self.org,
+                        departments=[item_payload],
+                    )
+                self.assertIn("INACTIVE_CUSTOM_DEPARTMENT", str(exc.exception))
+
+        db_row.refresh_from_db()
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+
+        # Explicit restore restores identity without altering allocated_amount.
+        restored = restore_production_custom_department(
+            self.movie_active.id,
+            cd_id,
+            self.org,
+        )
+        self.assertTrue(restored["is_active"])
+        self.assertEqual(restored["allocated_amount"], Decimal("50000.00"))
+
+        # Zero existing allocation -> soft-delete DepartmentBudget -> keep custom dept active.
+        bulk_update_production_budgets(
+            self.movie_active.id,
+            self.org,
+            departments=[{"custom_department_id": cd_id, "allocated_amount": "0.00"}],
+        )
+        soft_delete_department_budget(self.movie_active.id, db_row.id, self.org)
+        cd_obj = ProductionCustomDepartment.objects.get(pk=cd_id)
+        db_row.refresh_from_db()
+        self.assertTrue(cd_obj.is_active)
+        self.assertFalse(db_row.is_active)
+
+        # Deactivating custom dept while DepartmentBudget is inactive, then restoring custom dept,
+        # must NOT silently reactivate DepartmentBudget.
+        deactivate_production_custom_department(self.movie_active.id, cd_id, self.org)
+        with self.assertRaises(DRFValidationError):
+            restore_department_budget(self.movie_active.id, db_row.id, self.org)
+        restore_production_custom_department(self.movie_active.id, cd_id, self.org)
+        db_row.refresh_from_db()
+        self.assertFalse(db_row.is_active)
+
+        # Explicit Budget allocation restore reactivates DepartmentBudget.
+        restore_department_budget(self.movie_active.id, db_row.id, self.org)
+        db_row.refresh_from_db()
+        self.assertTrue(db_row.is_active)
 
     def test_completed_and_archived_readonly_and_overview_filters(self):
         for ro_movie in (self.movie_completed, self.movie_archived):
@@ -603,30 +873,43 @@ class BudgetConcurrencyTests(TransactionTestCase):
 
     def test_concurrent_builtin_department_selection_creates_single_row(self):
         barrier = Barrier(2)
-        returned_ids = []
+        returned_budget_ids = []
+        errors = []
 
-        def _select_worker():
+        def _alloc_worker():
             try:
                 barrier.wait(timeout=5)
-                dept = add_or_create_department_budget(
+                overview = bulk_update_production_budgets(
                     self.movie.id,
                     self.org,
-                    department_template_id=self.camera_tmpl.id,
-                    reuse_existing_active=True,
+                    departments=[
+                        {
+                            "department_template_id": self.camera_tmpl.id,
+                            "allocated_amount": "100000.00",
+                        }
+                    ],
                 )
-                returned_ids.append(dept.id)
+                cam_entry = next(
+                    d
+                    for d in overview["departments"]
+                    if d["department_template_id"] == self.camera_tmpl.id
+                )
+                returned_budget_ids.append(cam_entry["department_budget_id"])
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
             finally:
                 connections.close_all()
 
-        t1 = Thread(target=_select_worker)
-        t2 = Thread(target=_select_worker)
+        t1 = Thread(target=_alloc_worker)
+        t2 = Thread(target=_alloc_worker)
         t1.start()
         t2.start()
         t1.join(timeout=10)
         t2.join(timeout=10)
 
-        self.assertEqual(len(returned_ids), 2)
-        self.assertEqual(returned_ids[0], returned_ids[1])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(returned_budget_ids), 2)
+        self.assertEqual(returned_budget_ids[0], returned_budget_ids[1])
         self.assertEqual(
             DepartmentBudget.objects.filter(
                 production=self.movie,
@@ -735,4 +1018,150 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
             self.assertGreaterEqual(NewDeptTmpl.objects.count(), 19)
         finally:
             executor.loader.build_graph()
-            executor.migrate([("budgets", "0005_remove_subcategory_models")])
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0008_backfills_custom_departments_preserves_pks_and_guards_reverse(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+            executor.loader.build_graph()
+            apps_0007 = executor.loader.project_state(
+                [("budgets", "0007_unique_dept_budget_name_ci")]
+            ).apps
+
+            Org0007 = apps_0007.get_model("accounts", "Organization")
+            Prod0007 = apps_0007.get_model("productions", "Production")
+            Tmpl0007 = apps_0007.get_model("budgets", "DepartmentTemplate")
+            Budget0007 = apps_0007.get_model("budgets", "DepartmentBudget")
+
+            org = Org0007.objects.create(name="Mig 0008 Org")
+            prod = Prod0007.objects.create(
+                organization=org,
+                name="Mig 0008 Film",
+                code="M08-01",
+                status="ACTIVE",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            cam_tmpl = Tmpl0007.objects.get(code="CAMERA")
+
+            cam_row = Budget0007.objects.create(
+                production=prod,
+                department_template=cam_tmpl,
+                name="Camera",
+                code="CAMERA",
+                allocated_amount=Decimal("200000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+            drone_row = Budget0007.objects.create(
+                production=prod,
+                department_template=None,
+                name="Drone Unit",
+                code="DRONE_UNIT",
+                description="Aerial rig",
+                allocated_amount=Decimal("50000.00"),
+                is_active=True,
+                sort_order=200,
+            )
+            zero_custom = Budget0007.objects.create(
+                production=prod,
+                department_template=None,
+                name="Zero Legacy Custom",
+                code="ZERO_LEGACY_CUSTOM",
+                allocated_amount=Decimal("0.00"),
+                is_active=False,
+                sort_order=210,
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+            apps_0008 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            ).apps
+            Custom0008 = apps_0008.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0008 = apps_0008.get_model("budgets", "DepartmentBudget")
+
+            # Existing PKs, allocations (including 0.00), and custom identity links preserved.
+            m_cam = Budget0008.objects.get(pk=cam_row.pk)
+            m_drone = Budget0008.objects.get(pk=drone_row.pk)
+            m_zero = Budget0008.objects.get(pk=zero_custom.pk)
+
+            self.assertEqual(m_cam.allocated_amount, Decimal("200000.00"))
+            self.assertEqual(m_drone.allocated_amount, Decimal("50000.00"))
+            self.assertEqual(m_zero.allocated_amount, Decimal("0.00"))
+            self.assertFalse(m_zero.is_active)
+
+            self.assertIsNotNone(m_drone.custom_department_id)
+            self.assertIsNotNone(m_zero.custom_department_id)
+            cd_drone = Custom0008.objects.get(pk=m_drone.custom_department_id)
+            self.assertEqual(cd_drone.name, "Drone Unit")
+            self.assertEqual(cd_drone.code, "DRONE_UNIT")
+            self.assertEqual(cd_drone.description, "Aerial rig")
+            self.assertTrue(cd_drone.is_active)
+
+            # Reverse succeeds cleanly when every custom dept has a linked DepartmentBudget.
+            executor.loader.build_graph()
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+
+            # Migrate forward again, add an unallocated custom department, and verify reverse refuses.
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+            Custom0008.objects.create(
+                production_id=prod.id,
+                name="Software Unallocated",
+                code="SOFTWARE_UNALLOCATED",
+                is_active=True,
+                sort_order=220,
+            )
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError):
+                executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
