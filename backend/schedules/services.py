@@ -4451,15 +4451,146 @@ _COMPARISON_ITEM_ACTIONS = (
 )
 
 
-def _extract_revision_initial_amount(rev):
-    if rev.new_amount is not None:
-        return rev.new_amount
-    if isinstance(rev.new_state, dict) and rev.new_state.get("estimated_amount") is not None:
-        return Decimal(str(rev.new_state["estimated_amount"])).quantize(
-            Decimal("0.01"),
-            rounding=ROUND_HALF_UP,
+def _parse_quantized_decimal(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _validate_revision_state_amount(state, expected_amount, *, expect_dict=True):
+    if state is None:
+        return not expect_dict
+    if not isinstance(state, dict):
+        return False
+    if "estimated_amount" not in state or state["estimated_amount"] is None:
+        return False
+    parsed_est = _parse_quantized_decimal(state["estimated_amount"])
+    if parsed_est is None or parsed_est != expected_amount:
+        return False
+    if (
+        "base_amount" in state
+        and state["base_amount"] is not None
+        and "components_total" in state
+        and state["components_total"] is not None
+    ):
+        parsed_base = _parse_quantized_decimal(state["base_amount"])
+        parsed_comp = _parse_quantized_decimal(state["components_total"])
+        if parsed_base is None or parsed_comp is None:
+            return False
+        if (parsed_base + parsed_comp).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        ) != parsed_est:
+            return False
+    return True
+
+
+def _validate_creation_revision(rev):
+    if rev.revision_number is None or rev.revision_number < 1:
+        return False, "Invalid revision number on creation revision."
+    if rev.previous_amount is not None or rev.previous_state is not None:
+        return False, "Creation revision must not contain previous amount or state."
+    if rev.new_amount is None or rev.new_amount < ZERO:
+        return False, "Creation revision has missing or negative initial amount."
+    if not _validate_revision_state_amount(
+        rev.new_state, rev.new_amount, expect_dict=True
+    ):
+        return False, "Creation revision amount is inconsistent with new_state."
+    return True, ""
+
+
+def _validate_transition_revision(prev_rev, rev):
+    if rev.revision_number is None or rev.revision_number < 1:
+        return False, "Invalid revision number in item history."
+    if rev.revision_number != prev_rev.revision_number + 1:
+        if rev.revision_number == prev_rev.revision_number:
+            return False, "Duplicate revision number in item history."
+        if rev.revision_number < prev_rev.revision_number:
+            return False, "Incorrect revision chronology in revision numbers."
+        return False, "Missing revision number gap in item history."
+
+    if (
+        prev_rev.shooting_day_id is not None
+        and rev.shooting_day_id is not None
+        and rev.shooting_day_id != prev_rev.shooting_day_id
+    ):
+        return False, "Inconsistent shooting day across item revision chain."
+
+    if rev.previous_amount is None or rev.previous_amount != prev_rev.new_amount:
+        return False, "Revision previous_amount does not match preceding new_amount."
+
+    if rev.previous_state != prev_rev.new_state:
+        return False, "Revision previous_state does not match preceding new_state."
+
+    if not _validate_revision_state_amount(
+        rev.previous_state, rev.previous_amount, expect_dict=True
+    ):
+        return False, "Revision previous_amount is inconsistent with previous_state."
+
+    if rev.action_type in _COMPARISON_UPDATE_ACTIONS:
+        if rev.new_amount is None or rev.new_amount < ZERO:
+            return False, "Update revision has missing or negative new_amount."
+        if not _validate_revision_state_amount(
+            rev.new_state, rev.new_amount, expect_dict=True
+        ):
+            return False, "Update revision new_amount is inconsistent with new_state."
+    elif rev.action_type in _COMPARISON_DELETE_ACTIONS:
+        if rev.new_amount is not None or rev.new_state is not None:
+            return False, "Deletion revision must not contain new_amount or new_state."
+    else:
+        return False, "Unexpected revision action type in item history."
+
+    return True, ""
+
+
+def _validate_snapshot_revision_chain(grp):
+    """
+    Validate the complete snapshot-ID revision chain for a deleted item:
+    creation/update/deletion counts, chronology, per-item revision_number +1
+    continuity, previous/new state & amount chaining, and internal consistency.
+    """
+    if not grp:
+        return False, "Empty revision history."
+
+    create_revs = [r for r in grp if r.action_type in _COMPARISON_CREATE_ACTIONS]
+    delete_revs = [r for r in grp if r.action_type in _COMPARISON_DELETE_ACTIONS]
+
+    if not create_revs:
+        return False, "Missing creation revision for snapshot item."
+    if len(create_revs) > 1:
+        return False, "Duplicate creation revisions found in snapshot history."
+    if not delete_revs:
+        return False, "Missing deletion revision for non-active snapshot item."
+    if len(delete_revs) > 1:
+        return False, "Duplicate deletion revisions found in snapshot history."
+
+    if grp[0].action_type not in _COMPARISON_CREATE_ACTIONS:
+        return (
+            False,
+            "Incorrect revision chronology: creation must be the first revision.",
         )
-    return None
+    if grp[-1].action_type not in _COMPARISON_DELETE_ACTIONS:
+        return (
+            False,
+            "Incorrect revision chronology or revision recorded after deletion.",
+        )
+
+    for mid_rev in grp[1:-1]:
+        if mid_rev.action_type not in _COMPARISON_UPDATE_ACTIONS:
+            return False, "Unexpected non-update revision inside snapshot history."
+
+    valid_create, reason = _validate_creation_revision(grp[0])
+    if not valid_create:
+        return False, reason
+
+    for idx in range(1, len(grp)):
+        valid_step, reason = _validate_transition_revision(grp[idx - 1], grp[idx])
+        if not valid_step:
+            return False, reason
+
+    return True, ""
 
 
 def _extract_revision_calc_mode(rev, fallback_rev=None):
@@ -4490,13 +4621,13 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
 
     Guarantees:
     - Never double-counts active items (revisions linked to active_item_ids are skipped).
-    - Recovers each deleted item's initial amount from its earliest creation revision,
-      never from ITEM_DELETED.previous_amount if updated earlier.
-    - Uses deterministic snapshot grouping when estimate_item_id_snapshot exists on
-      creation, and chronological state/revision-number continuity for legacy or
-      mixed pre/post-0007 histories.
-    - Marks ambiguous multi-match or orphaned legacy histories explicitly and excludes
-      ambiguous amounts instead of guessing or inventing values.
+    - Validates complete snapshot-ID revision chains (chronology, revision-number
+      continuity, state/amount chaining, and creation/deletion consistency) before
+      recovering any item.
+    - Uses deterministic state/revision-number continuity for legacy (snapshot=None)
+      and mixed pre/post-0007 histories.
+    - Marks malformed, orphaned, or ambiguous histories explicitly and excludes them
+      from financial totals instead of guessing or inventing values.
     """
     revs = list(
         ScheduleEstimateRevision.objects.filter(
@@ -4521,7 +4652,7 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
             continue
         candidate_revs.append(rev)
 
-    # 1. Partition complete post-0007 snapshot histories (creation revision has snapshot ID)
+    # 1. Partition post-0007 snapshot histories that contain a creation revision
     snapshot_groups = {}
     complete_snapshot_ids = set()
     for rev in candidate_revs:
@@ -4536,38 +4667,22 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
 
     for snap_id in sorted(complete_snapshot_ids):
         grp = snapshot_groups[snap_id]
-        create_revs = [r for r in grp if r.action_type in _COMPARISON_CREATE_ACTIONS]
-        delete_revs = [r for r in grp if r.action_type in _COMPARISON_DELETE_ACTIONS]
-        if not delete_revs:
-            # Orphaned non-deleted group without active item: cannot confirm deletion
+        is_valid, invalid_reason = _validate_snapshot_revision_chain(grp)
+        if not is_valid:
             ambiguous_histories.append(
                 {
                     "shooting_day_id": grp[0].shooting_day_id,
                     "department_name": grp[0].department_name_snapshot,
                     "subcategory_name": grp[0].subcategory_name_snapshot,
-                    "item_name": grp[-1].item_name_snapshot,
+                    "item_name": grp[-1].item_name_snapshot or grp[0].item_name_snapshot,
                     "revision_ids": [r.id for r in grp],
-                    "reason": "Missing deletion revision for non-active snapshot item.",
+                    "reason": invalid_reason,
                 }
             )
             continue
 
-        initial_rev = create_revs[0]
-        final_rev = delete_revs[-1]
-        init_amount = _extract_revision_initial_amount(initial_rev)
-        if init_amount is None:
-            ambiguous_histories.append(
-                {
-                    "shooting_day_id": initial_rev.shooting_day_id,
-                    "department_name": initial_rev.department_name_snapshot,
-                    "subcategory_name": initial_rev.subcategory_name_snapshot,
-                    "item_name": final_rev.item_name_snapshot,
-                    "revision_ids": [r.id for r in grp],
-                    "reason": "Creation revision is missing an initial amount.",
-                }
-            )
-            continue
-
+        initial_rev = grp[0]
+        final_rev = grp[-1]
         recovered_items.append(
             {
                 "id": snap_id,
@@ -4585,7 +4700,7 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
                     final_rev.item_name_snapshot or initial_rev.item_name_snapshot
                 ),
                 "calculation_mode": _extract_revision_calc_mode(initial_rev, final_rev),
-                "original_estimate": init_amount,
+                "original_estimate": initial_rev.new_amount,
             }
         )
 
@@ -4597,9 +4712,10 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
     ]
 
     open_tracks = []
+    closed_tracks = []
     for rev in legacy_revs:
         if rev.action_type in _COMPARISON_CREATE_ACTIONS:
-            init_amount = _extract_revision_initial_amount(rev)
+            valid_create, create_reason = _validate_creation_revision(rev)
             open_tracks.append(
                 {
                     "shooting_day_id": rev.shooting_day_id,
@@ -4608,13 +4724,14 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
                     "department_name_norm": _normalized_name(rev.department_name_snapshot),
                     "snapshot_id": rev.estimate_item_id_snapshot,
                     "initial_rev": rev,
-                    "initial_amount": init_amount,
+                    "initial_amount": rev.new_amount if valid_create else None,
                     "latest_rev": rev,
                     "latest_amount": rev.new_amount,
                     "latest_state": rev.new_state,
-                    "next_rev_num": rev.revision_number + 1,
+                    "next_rev_num": (rev.revision_number + 1) if rev.revision_number is not None else None,
                     "revision_ids": [rev.id],
-                    "ambiguous": init_amount is None,
+                    "ambiguous": not valid_create,
+                    "ambiguity_reason": "" if valid_create else create_reason,
                     "closed": False,
                 }
             )
@@ -4629,6 +4746,28 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
                 for t in open_tracks
                 if not t["closed"] and t["snapshot_id"] == snap_id
             ]
+            if not matched_tracks:
+                closed_same_snap = [
+                    t for t in closed_tracks if t["snapshot_id"] == snap_id
+                ]
+                if closed_same_snap:
+                    for t in closed_same_snap:
+                        t["ambiguous"] = True
+                        t["revision_ids"].append(rev.id)
+                        t["ambiguity_reason"] = (
+                            "Revision recorded after item deletion."
+                        )
+                    ambiguous_histories.append(
+                        {
+                            "shooting_day_id": rev.shooting_day_id,
+                            "department_name": rev.department_name_snapshot,
+                            "subcategory_name": rev.subcategory_name_snapshot,
+                            "item_name": rev.item_name_snapshot,
+                            "revision_ids": [rev.id],
+                            "reason": "Revision recorded after item deletion.",
+                        }
+                    )
+                    continue
 
         if not matched_tracks:
             matched_tracks = [
@@ -4647,15 +4786,23 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
             track["revision_ids"].append(rev.id)
             if track["snapshot_id"] is None and snap_id is not None:
                 track["snapshot_id"] = snap_id
+
+            valid_step, step_reason = _validate_transition_revision(
+                track["latest_rev"], rev
+            )
+            if not valid_step:
+                track["ambiguous"] = True
+                if not track["ambiguity_reason"]:
+                    track["ambiguity_reason"] = step_reason
+
             track["latest_rev"] = rev
-            track["next_rev_num"] += 1
+            if track["next_rev_num"] is not None:
+                track["next_rev_num"] += 1
 
             if rev.action_type in _COMPARISON_UPDATE_ACTIONS:
                 track["latest_amount"] = rev.new_amount
                 track["latest_state"] = rev.new_state
-            else:
-                track["closed"] = True
-                if track["ambiguous"]:
+                if not valid_step:
                     ambiguous_histories.append(
                         {
                             "shooting_day_id": rev.shooting_day_id,
@@ -4663,35 +4810,21 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
                             "subcategory_name": rev.subcategory_name_snapshot,
                             "item_name": rev.item_name_snapshot,
                             "revision_ids": list(track["revision_ids"]),
-                            "reason": "Ambiguous or incomplete initial state in legacy revision chain.",
+                            "reason": step_reason,
                         }
                     )
-                else:
-                    init_rev = track["initial_rev"]
-                    recovered_items.append(
-                        {
-                            "id": track["snapshot_id"],
-                            "shooting_day_id": rev.shooting_day_id or init_rev.shooting_day_id,
-                            "day_department": rev.day_department or init_rev.day_department,
-                            "department_name": (
-                                rev.department_name_snapshot
-                                or init_rev.department_name_snapshot
-                            ),
-                            "subcategory_name": (
-                                rev.subcategory_name_snapshot
-                                or init_rev.subcategory_name_snapshot
-                            ),
-                            "item_name": (
-                                rev.item_name_snapshot or init_rev.item_name_snapshot
-                            ),
-                            "calculation_mode": _extract_revision_calc_mode(init_rev, rev),
-                            "original_estimate": track["initial_amount"],
-                        }
-                    )
+            else:
+                track["closed"] = True
+                closed_tracks.append(track)
         elif len(matched_tracks) > 1:
             for t in matched_tracks:
                 t["ambiguous"] = True
                 t["revision_ids"].append(rev.id)
+                if not t["ambiguity_reason"]:
+                    t["ambiguity_reason"] = (
+                        "Multiple indistinguishable legacy item histories matched this "
+                        "revision; excluded to avoid double-counting or wrong attribution."
+                    )
                 if rev.action_type in _COMPARISON_DELETE_ACTIONS:
                     t["closed"] = True
             ambiguous_histories.append(
@@ -4716,6 +4849,45 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
                     "item_name": rev.item_name_snapshot,
                     "revision_ids": [rev.id],
                     "reason": "Orphaned revision without a matching initial creation revision.",
+                }
+            )
+
+    for track in closed_tracks:
+        final_rev = track["latest_rev"]
+        init_rev = track["initial_rev"]
+        if track["ambiguous"]:
+            ambiguous_histories.append(
+                {
+                    "shooting_day_id": final_rev.shooting_day_id,
+                    "department_name": final_rev.department_name_snapshot,
+                    "subcategory_name": final_rev.subcategory_name_snapshot,
+                    "item_name": final_rev.item_name_snapshot,
+                    "revision_ids": list(track["revision_ids"]),
+                    "reason": (
+                        track["ambiguity_reason"]
+                        or "Ambiguous or incomplete initial state in legacy revision chain."
+                    ),
+                }
+            )
+        else:
+            recovered_items.append(
+                {
+                    "id": track["snapshot_id"],
+                    "shooting_day_id": final_rev.shooting_day_id or init_rev.shooting_day_id,
+                    "day_department": final_rev.day_department or init_rev.day_department,
+                    "department_name": (
+                        final_rev.department_name_snapshot
+                        or init_rev.department_name_snapshot
+                    ),
+                    "subcategory_name": (
+                        final_rev.subcategory_name_snapshot
+                        or init_rev.subcategory_name_snapshot
+                    ),
+                    "item_name": (
+                        final_rev.item_name_snapshot or init_rev.item_name_snapshot
+                    ),
+                    "calculation_mode": _extract_revision_calc_mode(init_rev, final_rev),
+                    "original_estimate": track["initial_amount"],
                 }
             )
 

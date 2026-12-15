@@ -3080,4 +3080,619 @@ class ScheduleComparisonRecoveryTests(ScheduleModuleAPITestBase):
         self.assertEqual(comp3["summary"]["recording_status"], "NOT_RECORDED")
 
 
+class MalformedSnapshotHistoryRecoveryTests(ScheduleModuleAPITestBase):
+    """
+    Verify that snapshot-based revision recovery validates complete item revision
+    chains and marks malformed or inconsistent histories as ambiguous/unrecoverable
+    without corrupting valid items, shared costs, or active denominators.
+    """
+
+    def _setup_valid_baseline(self):
+        """
+        Create a schedule with:
+        - Active Camera Rental: 20,000.00
+        - Shared Cost (Day 1 + Day 2): 10,000.00 (5,000.00 each)
+        - Valid deleted snapshot item (8,000.00 -> 11,000.00 -> deleted)
+        Baseline totals:
+        - original_estimate: 38,000.00
+        - revised_estimate: 30,000.00
+        """
+        self.client.force_authenticate(self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Validation Schedule", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        ).data
+        dd1_id = dd1["id"]
+
+        saved = self.client.put(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/estimate/"),
+            {
+                "subcategories": [
+                    {
+                        "subcategory_template_id": self.cam_hire_tmpl.id,
+                        "items": [
+                            {
+                                "item_name": "Valid Active Camera",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "20000.00",
+                            },
+                            {
+                                "item_name": "Valid Deleted Lens",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "8000.00",
+                            },
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        ).data
+        items_by_name = {it["item_name"]: it["id"] for it in saved["subcategories"][0]["items"]}
+        active_cam_id = items_by_name["Valid Active Camera"]
+        valid_del_id = items_by_name["Valid Deleted Lens"]
+
+        self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{valid_del_id}/"
+            ),
+            {"fixed_amount": "11000.00"},
+            format="json",
+        )
+        self.client.delete(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1_id}/items/{valid_del_id}/"
+            )
+        )
+
+        sc_resp = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Valid Shared Generator",
+                "department_budget_id": self.leo_lighting_budget.id,
+                "subcategory_template_id": self.light_hire_tmpl.id,
+                "allocation_method": "EQUAL_SPLIT",
+                "total_amount": "10000.00",
+                "shooting_day_ids": [d1_id, d2_id],
+            },
+            format="json",
+        )
+        self.assertEqual(sc_resp.status_code, status.HTTP_201_CREATED)
+        active_shared_ids = [
+            alloc["estimate_item_id"] for alloc in sc_resp.data["allocations"]
+        ]
+        all_active_ids = [active_cam_id] + active_shared_ids
+
+        return {
+            "schedule": Schedule.objects.get(pk=sid),
+            "day1": ShootingDay.objects.get(pk=d1_id),
+            "dd1": ScheduleDayDepartment.objects.get(pk=dd1_id),
+            "active_ids": all_active_ids,
+        }
+
+    def _snapshot_state(self, name, amount, notes=""):
+        return {
+            "item_name": name,
+            "group_label": "",
+            "calculation_mode": "FIXED",
+            "base_mode": None,
+            "quantity": None,
+            "unit": "Fixed",
+            "rate": None,
+            "fixed_amount": amount,
+            "base_amount": amount,
+            "components": [],
+            "components_total": "0.00",
+            "estimated_amount": amount,
+            "notes": notes,
+        }
+
+    def _create_rev(
+        self,
+        ctx,
+        *,
+        snap_id,
+        rev_num,
+        action_type,
+        prev_amt,
+        new_amt,
+        prev_state,
+        new_state,
+        item_name="Corrupt Rig",
+    ):
+        return ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=ctx["dd1"],
+            estimate_item=None,
+            estimate_item_id_snapshot=snap_id,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot=item_name,
+            revision_number=rev_num,
+            action_type=action_type,
+            previous_amount=prev_amt,
+            new_amount=new_amt,
+            previous_state=prev_state,
+            new_state=new_state,
+            changed_by=self.owner,
+        )
+
+    def _assert_malformed_isolated_and_baseline_intact(self, ctx, item_name="Corrupt Rig"):
+        sid = ctx["schedule"].id
+        res = self.client.get(self._schedules_url(self.leo.id, f"{sid}/comparison/"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        comp = res.data
+
+        self.assertFalse(comp["has_expense_module"])
+        summary = comp["summary"]
+        self.assertTrue(summary["has_ambiguous_history"])
+        self.assertGreater(len(summary["ambiguous_histories"]), 0)
+        self.assertEqual(Decimal(str(summary["original_estimate"])), Decimal("38000.00"))
+        self.assertEqual(Decimal(str(summary["revised_estimate"])), Decimal("30000.00"))
+        self.assertIsNone(summary["actual_amount"])
+        self.assertIsNone(summary["variance"])
+        self.assertEqual(summary["recording_status"], "NOT_RECORDED")
+
+        # Confirm malformed deleted item was not included in department/subcategory items
+        all_item_names = [
+            it["item_name"]
+            for dept in comp["departments"]
+            for sub in dept["subcategories"]
+            for it in sub["items"]
+        ]
+        self.assertNotIn(item_name, all_item_names)
+        self.assertIn("Valid Active Camera", all_item_names)
+        self.assertIn("Valid Deleted Lens", all_item_names)
+        self.assertIn("Valid Shared Generator", all_item_names)
+
+        # Confirm malformed history does not inflate active denominator
+        mock_actuals = {
+            "has_expense_module": True,
+            "item_actuals": {iid: Decimal("10000.00") for iid in ctx["active_ids"]},
+            "unplanned_expenses": [],
+        }
+        with patch(
+            "schedules.services.ScheduleActualExpenseAdapter.fetch_schedule_actuals",
+            return_value=mock_actuals,
+        ):
+            comp_rec = self.client.get(
+                self._schedules_url(self.leo.id, f"{sid}/comparison/")
+            ).data
+        self.assertEqual(comp_rec["summary"]["recording_status"], "RECORDED")
+        self.assertEqual(
+            Decimal(str(comp_rec["summary"]["original_estimate"])),
+            Decimal("38000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(comp_rec["summary"]["revised_estimate"])),
+            Decimal("30000.00"),
+        )
+
+    def test_missing_creation_revision_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s7 = self._snapshot_state("Corrupt Rig", "7000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90001,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("7000.00"),
+            prev_state=s5,
+            new_state=s7,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90001,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("7000.00"),
+            new_amt=None,
+            prev_state=s7,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_duplicate_creation_revisions_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s6 = self._snapshot_state("Corrupt Rig", "6000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90002,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90002,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("6000.00"),
+            prev_state=None,
+            new_state=s6,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90002,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("6000.00"),
+            new_amt=None,
+            prev_state=s6,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_missing_revision_number_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90003,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        # Gap: revision_number=2 is missing
+        self._create_rev(
+            ctx,
+            snap_id=90003,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=s5,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_duplicate_revision_number_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s7 = self._snapshot_state("Corrupt Rig", "7000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90004,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90004,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("7000.00"),
+            prev_state=s5,
+            new_state=s7,
+        )
+        # Duplicate rev_num=2 on deletion
+        self._create_rev(
+            ctx,
+            snap_id=90004,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("7000.00"),
+            new_amt=None,
+            prev_state=s7,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_incorrect_revision_chronology_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s7 = self._snapshot_state("Corrupt Rig", "7000.00")
+        # Update recorded chronologically before creation
+        self._create_rev(
+            ctx,
+            snap_id=90005,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("7000.00"),
+            prev_state=s5,
+            new_state=s7,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90005,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90005,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("7000.00"),
+            new_amt=None,
+            prev_state=s7,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_mismatched_previous_state_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5_orig = self._snapshot_state("Corrupt Rig", "5000.00", notes="Original")
+        s5_tampered = self._snapshot_state("Corrupt Rig", "5000.00", notes="Tampered")
+        s7 = self._snapshot_state("Corrupt Rig", "7000.00", notes="Updated")
+        self._create_rev(
+            ctx,
+            snap_id=90006,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5_orig,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90006,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("7000.00"),
+            prev_state=s5_tampered,
+            new_state=s7,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90006,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("7000.00"),
+            new_amt=None,
+            prev_state=s7,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_mismatched_previous_amount_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s7 = self._snapshot_state("Corrupt Rig", "7000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90007,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90007,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("7000.00"),
+            prev_state=s5,
+            new_state=s7,
+        )
+        # Deletion claims previous_amount=6500 instead of 7000
+        self._create_rev(
+            ctx,
+            snap_id=90007,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("6500.00"),
+            new_amt=None,
+            prev_state=s7,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_duplicate_deletion_revision_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90008,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90008,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=s5,
+            new_state=None,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90008,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=s5,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_revision_after_deletion_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        s8 = self._snapshot_state("Corrupt Rig", "8000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90009,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90009,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=s5,
+            new_state=None,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90009,
+            rev_num=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("8000.00"),
+            prev_state=s5,
+            new_state=s8,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_inconsistent_creation_amounts_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s9 = self._snapshot_state("Corrupt Rig", "9000.00")
+        # new_amount=5000 conflicts with new_state.estimated_amount=9000
+        self._create_rev(
+            ctx,
+            snap_id=90010,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s9,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90010,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=s9,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_inconsistent_deletion_amounts_rejected(self):
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Corrupt Rig", "5000.00")
+        self._create_rev(
+            ctx,
+            snap_id=90011,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=s5,
+        )
+        # Deletion erroneously specifies non-null new_amount=5000
+        self._create_rev(
+            ctx,
+            snap_id=90011,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=Decimal("5000.00"),
+            prev_state=s5,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_valid_snapshot_chain_starting_above_one_recovers_cleanly(self):
+        """
+        Revision chains need not start at revision_number=1 as long as per-item
+        continuity (r, r+1, r+2, ...) and full state/amount chaining are valid.
+        """
+        ctx = self._setup_valid_baseline()
+        s5 = self._snapshot_state("Valid NonOne Rig", "4000.00")
+        s6 = self._snapshot_state("Valid NonOne Rig", "6500.00")
+        self._create_rev(
+            ctx,
+            snap_id=90012,
+            rev_num=5,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("4000.00"),
+            prev_state=None,
+            new_state=s5,
+            item_name="Valid NonOne Rig",
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90012,
+            rev_num=6,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            prev_amt=Decimal("4000.00"),
+            new_amt=Decimal("6500.00"),
+            prev_state=s5,
+            new_state=s6,
+            item_name="Valid NonOne Rig",
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90012,
+            rev_num=7,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("6500.00"),
+            new_amt=None,
+            prev_state=s6,
+            new_state=None,
+            item_name="Valid NonOne Rig",
+        )
+
+        comp = self.client.get(
+            self._schedules_url(self.leo.id, f"{ctx['schedule'].id}/comparison/")
+        ).data
+        self.assertFalse(comp["summary"]["has_ambiguous_history"])
+        self.assertEqual(comp["summary"]["ambiguous_histories"], [])
+        self.assertEqual(
+            Decimal(str(comp["summary"]["original_estimate"])),
+            Decimal("42000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(comp["summary"]["revised_estimate"])),
+            Decimal("30000.00"),
+        )
+
+
+
 
