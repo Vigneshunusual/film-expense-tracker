@@ -4455,9 +4455,15 @@ def _parse_quantized_decimal(value):
     if value is None or isinstance(value, bool):
         return None
     try:
-        return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        parsed = Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):
         return None
+    if not parsed.is_finite():
+        return None
+    exponent = parsed.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -2:
+        return None
+    return parsed.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _validate_revision_state_amount(state, expected_amount, *, expect_dict=True):
@@ -4517,6 +4523,13 @@ def _validate_transition_revision(prev_rev, rev):
         and rev.shooting_day_id != prev_rev.shooting_day_id
     ):
         return False, "Inconsistent shooting day across item revision chain."
+
+    if (
+        prev_rev.day_department_id is not None
+        and rev.day_department_id is not None
+        and rev.day_department_id != prev_rev.day_department_id
+    ):
+        return False, "Inconsistent day department across item revision chain."
 
     if rev.previous_amount is None or rev.previous_amount != prev_rev.new_amount:
         return False, "Revision previous_amount does not match preceding new_amount."
@@ -4580,6 +4593,21 @@ def _validate_snapshot_revision_chain(grp):
     for mid_rev in grp[1:-1]:
         if mid_rev.action_type not in _COMPARISON_UPDATE_ACTIONS:
             return False, "Unexpected non-update revision inside snapshot history."
+
+    non_null_day_ids = {
+        r.shooting_day_id for r in grp if r.shooting_day_id is not None
+    }
+    if len(non_null_day_ids) > 1:
+        return False, "Inconsistent shooting day across snapshot revision chain."
+
+    non_null_dept_ids = {
+        r.day_department_id for r in grp if r.day_department_id is not None
+    }
+    if len(non_null_dept_ids) > 1:
+        return (
+            False,
+            "Inconsistent day department across snapshot revision chain.",
+        )
 
     valid_create, reason = _validate_creation_revision(grp[0])
     if not valid_create:

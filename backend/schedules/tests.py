@@ -3693,6 +3693,192 @@ class MalformedSnapshotHistoryRecoveryTests(ScheduleModuleAPITestBase):
             Decimal("30000.00"),
         )
 
+    def test_invalid_decimal_precision_rejected(self):
+        from .services import _parse_quantized_decimal
+
+        # Valid up-to-2-decimal inputs remain accepted
+        self.assertEqual(_parse_quantized_decimal("5000"), Decimal("5000.00"))
+        self.assertEqual(_parse_quantized_decimal("5000.0"), Decimal("5000.00"))
+        self.assertEqual(_parse_quantized_decimal("5000.00"), Decimal("5000.00"))
+        self.assertEqual(_parse_quantized_decimal(5000), Decimal("5000.00"))
+        self.assertEqual(_parse_quantized_decimal(5000.0), Decimal("5000.00"))
+        # >2 decimal places, invalid strings, booleans, None are rejected
+        self.assertIsNone(_parse_quantized_decimal("5000.004"))
+        self.assertIsNone(_parse_quantized_decimal(5000.004))
+        self.assertIsNone(_parse_quantized_decimal("5000.000"))
+        self.assertIsNone(_parse_quantized_decimal(None))
+        self.assertIsNone(_parse_quantized_decimal(True))
+        self.assertIsNone(_parse_quantized_decimal("not-a-number"))
+
+        ctx = self._setup_valid_baseline()
+        bad_state = self._snapshot_state("Corrupt Rig", "5000.004")
+        self._create_rev(
+            ctx,
+            snap_id=90013,
+            rev_num=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            prev_amt=None,
+            new_amt=Decimal("5000.00"),
+            prev_state=None,
+            new_state=bad_state,
+        )
+        self._create_rev(
+            ctx,
+            snap_id=90013,
+            rev_num=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            prev_amt=Decimal("5000.00"),
+            new_amt=None,
+            prev_state=bad_state,
+            new_state=None,
+        )
+        self._assert_malformed_isolated_and_baseline_intact(ctx)
+
+    def test_inconsistent_day_department_ids_rejected(self):
+        ctx = self._setup_valid_baseline()
+        lighting_dd1 = ScheduleDayDepartment.objects.get(
+            shooting_day=ctx["day1"],
+            department_budget=self.leo_lighting_budget,
+        )
+        self.assertNotEqual(lighting_dd1.id, ctx["dd1"].id)
+
+        s5 = self._snapshot_state("CrossDept Rig", "5000.00")
+        s7 = self._snapshot_state("CrossDept Rig", "7000.00")
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=ctx["dd1"],
+            estimate_item=None,
+            estimate_item_id_snapshot=90014,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="CrossDept Rig",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("5000.00"),
+            previous_state=None,
+            new_state=s5,
+            changed_by=self.owner,
+        )
+        # Update erroneously attached to a different non-null day_department_id
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=lighting_dd1,
+            estimate_item=None,
+            estimate_item_id_snapshot=90014,
+            department_name_snapshot="Lighting",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="CrossDept Rig",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+            previous_amount=Decimal("5000.00"),
+            new_amount=Decimal("7000.00"),
+            previous_state=s5,
+            new_state=s7,
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=ctx["dd1"],
+            estimate_item=None,
+            estimate_item_id_snapshot=90014,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="CrossDept Rig",
+            revision_number=3,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("7000.00"),
+            new_amount=None,
+            previous_state=s7,
+            new_state=None,
+            changed_by=self.owner,
+        )
+
+        # Verify chain with matching non-null day_department_ids and an intermediate
+        # NULL day_department_id still recovers cleanly (1500.00)
+        s_null_ok = self._snapshot_state("Valid Nullable Dept Rig", "1500.00")
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=ctx["dd1"],
+            estimate_item=None,
+            estimate_item_id_snapshot=90015,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="Valid Nullable Dept Rig",
+            revision_number=1,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            previous_amount=None,
+            new_amount=Decimal("1500.00"),
+            previous_state=None,
+            new_state=s_null_ok,
+            changed_by=self.owner,
+        )
+        ScheduleEstimateRevision.objects.create(
+            production=self.leo,
+            schedule=ctx["schedule"],
+            shooting_day=ctx["day1"],
+            day_department=None,
+            estimate_item=None,
+            estimate_item_id_snapshot=90015,
+            department_name_snapshot="Camera",
+            subcategory_name_snapshot="Camera Batta",
+            item_name_snapshot="Valid Nullable Dept Rig",
+            revision_number=2,
+            action_type=ScheduleEstimateRevision.ActionType.ITEM_DELETED,
+            previous_amount=Decimal("1500.00"),
+            new_amount=None,
+            previous_state=s_null_ok,
+            new_state=None,
+            changed_by=self.owner,
+        )
+
+        comp = self.client.get(
+            self._schedules_url(self.leo.id, f"{ctx['schedule'].id}/comparison/")
+        ).data
+        self.assertTrue(comp["summary"]["has_ambiguous_history"])
+        self.assertTrue(
+            any(
+                "department" in entry["reason"].lower()
+                for entry in comp["summary"]["ambiguous_histories"]
+            )
+        )
+        # 38,000.00 baseline + 1,500.00 valid nullable-dept item = 39,500.00;
+        # CrossDept Rig (5,000.00) is excluded from both departments and schedule totals.
+        self.assertEqual(
+            Decimal(str(comp["summary"]["original_estimate"])),
+            Decimal("39500.00"),
+        )
+        self.assertEqual(
+            Decimal(str(comp["summary"]["revised_estimate"])),
+            Decimal("30000.00"),
+        )
+        dept_map = {d["name"]: d for d in comp["departments"]}
+        self.assertEqual(
+            Decimal(str(dept_map["Camera"]["original_estimate"])),
+            Decimal("29500.00"),
+        )
+        self.assertEqual(
+            Decimal(str(dept_map["Lighting"]["original_estimate"])),
+            Decimal("10000.00"),
+        )
+        all_item_names = [
+            it["item_name"]
+            for d in comp["departments"]
+            for s in d["subcategories"]
+            for it in s["items"]
+        ]
+        self.assertNotIn("CrossDept Rig", all_item_names)
+        self.assertIn("Valid Nullable Dept Rig", all_item_names)
+
+
 
 
 
