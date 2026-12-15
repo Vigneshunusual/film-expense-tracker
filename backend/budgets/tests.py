@@ -3,15 +3,18 @@ from decimal import Decimal
 from threading import Barrier, Thread
 from types import SimpleNamespace
 
+from django.contrib.admin.sites import AdminSite
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.models.deletion import ProtectedError
-from django.test import TestCase, TransactionTestCase
+from django.test import RequestFactory, TestCase, TransactionTestCase
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from accounts.models import Organization
 from productions.models import Production
+
+from .admin import DepartmentBudgetAdmin, ProductionCustomDepartmentAdmin
 
 from .models import (
     DepartmentBudget,
@@ -183,7 +186,7 @@ class BudgetModelAndCodeGenerationTests(TestCase):
                     code="drone_unit",
                 )
 
-        # Cross-production custom_department rejected on clean().
+        # Cross-production custom_department rejected on clean() AND DB composite FK.
         foreign_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_b,
             name="Foreign Rig",
@@ -196,6 +199,82 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         )
         with self.assertRaises(DjangoValidationError):
             cross_prod_budget.full_clean()
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                DepartmentBudget.objects.create(
+                    production=self.movie_a,
+                    custom_department=foreign_cd,
+                    name="Foreign Rig",
+                    allocated_amount=Decimal("1000.00"),
+                )
+
+        # Updating an existing DepartmentBudget to point to another production's
+        # custom_department OR moving ProductionCustomDepartment.production when referenced fails.
+        own_budget = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=drone_cd,
+            name="Drone Unit",
+            allocated_amount=Decimal("5000.00"),
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                DepartmentBudget.objects.filter(pk=own_budget.pk).update(
+                    custom_department=foreign_cd
+                )
+
+        drone_cd.production = self.movie_b
+        with self.assertRaises(DjangoValidationError):
+            drone_cd.full_clean()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductionCustomDepartment.objects.filter(pk=drone_cd.pk).update(
+                    production=self.movie_b
+                )
+
+    def test_admin_same_production_safeguards(self):
+        drone_a = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Drone Unit",
+        )
+        drone_b = ProductionCustomDepartment.objects.create(
+            production=self.movie_b,
+            name="Rig Unit",
+        )
+        budget_a = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=drone_a,
+            name="Drone Unit",
+            allocated_amount=Decimal("5000.00"),
+        )
+
+        site = AdminSite()
+        rf = RequestFactory()
+        budget_admin = DepartmentBudgetAdmin(DepartmentBudget, site)
+        custom_admin = ProductionCustomDepartmentAdmin(
+            ProductionCustomDepartment, site
+        )
+
+        req = rf.get(f"/admin/budgets/departmentbudget/{budget_a.pk}/change/")
+        req.resolver_match = SimpleNamespace(kwargs={"object_id": str(budget_a.pk)})
+
+        self.assertIn("production", budget_admin.get_readonly_fields(req, obj=budget_a))
+        self.assertIn("production", custom_admin.get_readonly_fields(req, obj=drone_a))
+
+        db_field = DepartmentBudget._meta.get_field("custom_department")
+        formfield = budget_admin.formfield_for_foreignkey(db_field, req)
+        allowed_ids = set(formfield.queryset.values_list("id", flat=True))
+        self.assertEqual(allowed_ids, {drone_a.id})
+        self.assertNotIn(drone_b.id, allowed_ids)
+
+        bad_obj = DepartmentBudget(
+            production=self.movie_a,
+            custom_department=drone_b,
+            name="Rig Unit",
+            allocated_amount=Decimal("1000.00"),
+        )
+        with self.assertRaises(DjangoValidationError):
+            budget_admin.save_model(req, bad_obj, None, False)
 
     def test_custom_department_isolated_per_production(self):
         custom_cd = ProductionCustomDepartment.objects.create(
@@ -1022,7 +1101,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                        "0009_departmentbudget_custom_same_production_fk",
                     ),
                     (
                         "schedules",
@@ -1157,7 +1236,295 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0008_rejects_empty_codes_with_exact_ids(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+            executor.loader.build_graph()
+            apps_0007 = executor.loader.project_state(
+                [("budgets", "0007_unique_dept_budget_name_ci")]
+            ).apps
+
+            Org0007 = apps_0007.get_model("accounts", "Organization")
+            Prod0007 = apps_0007.get_model("productions", "Production")
+            Budget0007 = apps_0007.get_model("budgets", "DepartmentBudget")
+
+            org = Org0007.objects.create(name="Blank Code Org")
+            prod1 = Prod0007.objects.create(
+                organization=org,
+                name="Blank Code Film 1",
+                code="BCF-01",
+                status="ACTIVE",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            prod2 = Prod0007.objects.create(
+                organization=org,
+                name="Blank Code Film 2",
+                code="BCF-02",
+                status="ACTIVE",
+                start_date=date(2026, 6, 2),
+                total_budget=Decimal("1000000.00"),
+            )
+
+            blank_1 = Budget0007.objects.create(
+                production=prod1,
+                department_template=None,
+                name="Blank Code Custom 1",
+                code="",
+                allocated_amount=Decimal("10000.00"),
+            )
+            blank_2 = Budget0007.objects.create(
+                production=prod2,
+                department_template=None,
+                name="Blank Code Custom 2",
+                code="   ",
+                allocated_amount=Decimal("20000.00"),
+            )
+
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx:
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0008_productioncustomdepartment_and_departmentbudget_link",
+                        )
+                    ]
+                )
+            msg = str(ctx.exception)
+            self.assertIn(f"production_id={prod1.id}", msg)
+            self.assertIn(f"[{blank_1.id}]", msg)
+            self.assertIn(f"production_id={prod2.id}", msg)
+            self.assertIn(f"[{blank_2.id}]", msg)
+
+            Budget0007.objects.filter(pk__in=[blank_1.id, blank_2.id]).delete()
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0008_rejects_builtin_custom_name_collisions_with_ids_and_names(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+            executor.loader.build_graph()
+            apps_0007 = executor.loader.project_state(
+                [("budgets", "0007_unique_dept_budget_name_ci")]
+            ).apps
+
+            Org0007 = apps_0007.get_model("accounts", "Organization")
+            Prod0007 = apps_0007.get_model("productions", "Production")
+            Tmpl0007 = apps_0007.get_model("budgets", "DepartmentTemplate")
+            Budget0007 = apps_0007.get_model("budgets", "DepartmentBudget")
+
+            org = Org0007.objects.create(name="Collision Org")
+            prod = Prod0007.objects.create(
+                organization=org,
+                name="Collision Film",
+                code="COL-01",
+                status="ACTIVE",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            cam_tmpl = Tmpl0007.objects.get(code="CAMERA")
+
+            colliding = Budget0007.objects.create(
+                production=prod,
+                department_template=None,
+                name="  camera  ",
+                code="LEGACY_CAM_CUSTOM",
+                allocated_amount=Decimal("30000.00"),
+            )
+
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx:
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0008_productioncustomdepartment_and_departmentbudget_link",
+                        )
+                    ]
+                )
+            msg = str(ctx.exception)
+            self.assertIn(f"department_budget_id={colliding.id}", msg)
+            self.assertIn("  camera  ", msg)
+            self.assertIn(f"DepartmentTemplate #{cam_tmpl.id}", msg)
+            self.assertIn(cam_tmpl.name, msg)
+
+            # Record was neither renamed nor deleted.
+            kept = Budget0007.objects.get(pk=colliding.pk)
+            self.assertEqual(kept.name, "  camera  ")
+            self.assertEqual(kept.allocated_amount, Decimal("30000.00"))
+            Budget0007.objects.filter(pk=colliding.pk).delete()
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0009_enforces_same_production_fk_and_reverses_cleanly(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate(
+                [
+                    (
+                        "budgets",
                         "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+            executor.loader.build_graph()
+            apps_0008 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            ).apps
+            Org0008 = apps_0008.get_model("accounts", "Organization")
+            Prod0008 = apps_0008.get_model("productions", "Production")
+            Custom0008 = apps_0008.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0008 = apps_0008.get_model("budgets", "DepartmentBudget")
+
+            org = Org0008.objects.create(name="Mig 0009 Org")
+            prod_a = Prod0008.objects.create(
+                organization=org,
+                name="Mig 0009 Film A",
+                code="M09-A",
+                status="ACTIVE",
+                start_date=date(2026, 6, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            prod_b = Prod0008.objects.create(
+                organization=org,
+                name="Mig 0009 Film B",
+                code="M09-B",
+                status="ACTIVE",
+                start_date=date(2026, 6, 2),
+                total_budget=Decimal("1000000.00"),
+            )
+            cd_b = Custom0008.objects.create(
+                production=prod_b,
+                name="Foreign Rig",
+                code="FOREIGN_RIG",
+            )
+            bad_row = Budget0008.objects.create(
+                production=prod_a,
+                custom_department=cd_b,
+                name="Foreign Rig",
+                code="FOREIGN_RIG",
+                allocated_amount=Decimal("5000.00"),
+            )
+
+            # Applying 0009 fails clearly when mismatched data exists.
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError):
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0009_departmentbudget_custom_same_production_fk",
+                        )
+                    ]
+                )
+
+            # Fix the invalid link, migrate cleanly to 0009, verify DB FK blocks mismatch, and reverse cleanly.
+            Budget0008.objects.filter(pk=bad_row.pk).delete()
+            cd_a = Custom0008.objects.create(
+                production=prod_a,
+                name="Valid Rig",
+                code="VALID_RIG",
+            )
+            Budget0008.objects.create(
+                production=prod_a,
+                custom_department=cd_a,
+                name="Valid Rig",
+                code="VALID_RIG",
+                allocated_amount=Decimal("5000.00"),
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            )
+            apps_0009 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            ).apps
+            Budget0009 = apps_0009.get_model("budgets", "DepartmentBudget")
+
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    Budget0009.objects.create(
+                        production_id=prod_a.id,
+                        custom_department_id=cd_b.id,
+                        name="Cross Prod Block",
+                        code="CROSS_PROD_BLOCK",
+                        allocated_amount=Decimal("1000.00"),
+                    )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
                     ),
                     (
                         "schedules",

@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 import django.db.models.deletion
 import django.db.models.functions.text
 from django.db import migrations, models
@@ -6,6 +8,7 @@ from django.db.models import Count
 
 def forward_migrate_custom_departments(apps, schema_editor):
     DepartmentBudget = apps.get_model("budgets", "DepartmentBudget")
+    DepartmentTemplate = apps.get_model("budgets", "DepartmentTemplate")
     ProductionCustomDepartment = apps.get_model(
         "budgets", "ProductionCustomDepartment"
     )
@@ -28,28 +31,89 @@ def forward_migrate_custom_departments(apps, schema_editor):
         ).order_by("id")
     )
 
-    seen_names = set()
-    seen_codes = set()
+    active_templates_by_name = {
+        (tmpl.name or "").strip().lower(): tmpl
+        for tmpl in DepartmentTemplate.objects.filter(is_active=True).order_by(
+            "id"
+        )
+    }
+
+    empty_name_rows = []
+    empty_code_by_prod = defaultdict(list)
+    names_by_prod = defaultdict(list)
+    codes_by_prod = defaultdict(list)
+    template_collisions = []
+
     for row in custom_budgets:
         norm_name = (row.name or "").strip().lower()
         norm_code = (row.code or "").strip().lower()
+
         if not norm_name:
-            raise RuntimeError(
-                f"Cannot apply budgets/0008: DepartmentBudget #{row.pk} has empty name."
+            empty_name_rows.append(
+                f"production_id={row.production_id}, department_budget_id={row.pk}"
             )
-        if (row.production_id, norm_name) in seen_names:
-            raise RuntimeError(
-                f"Cannot apply budgets/0008: duplicate custom department name "
-                f"'{row.name}' in production #{row.production_id}."
+        else:
+            names_by_prod[(row.production_id, norm_name)].append(
+                (row.pk, row.name)
             )
-        if norm_code and (row.production_id, norm_code) in seen_codes:
-            raise RuntimeError(
-                f"Cannot apply budgets/0008: duplicate custom department code "
-                f"'{row.code}' in production #{row.production_id}."
+            colliding_tmpl = active_templates_by_name.get(norm_name)
+            if colliding_tmpl is not None:
+                template_collisions.append(
+                    f"department_budget_id={row.pk} "
+                    f"(production_id={row.production_id}, name={row.name!r}) "
+                    f"collides with DepartmentTemplate #{colliding_tmpl.pk} "
+                    f"(name={colliding_tmpl.name!r})"
+                )
+
+        if not norm_code:
+            empty_code_by_prod[row.production_id].append(row.pk)
+        else:
+            codes_by_prod[(row.production_id, norm_code)].append(
+                (row.pk, row.code)
             )
-        seen_names.add((row.production_id, norm_name))
-        if norm_code:
-            seen_codes.add((row.production_id, norm_code))
+
+    errors = []
+    if empty_name_rows:
+        errors.append(
+            "empty custom department names: " + "; ".join(empty_name_rows)
+        )
+    if empty_code_by_prod:
+        details = [
+            f"production_id={prod_id}, department_budget_ids={ids}"
+            for prod_id, ids in sorted(empty_code_by_prod.items())
+        ]
+        errors.append(
+            "blank custom department codes cannot be safely migrated under "
+            "unique_prod_custom_dept_code_ci: " + "; ".join(details)
+        )
+    dup_names = [
+        f"production_id={prod_id}, name={norm_name!r}, "
+        f"department_budget_ids={[pk for pk, _ in entries]}"
+        for (prod_id, norm_name), entries in sorted(names_by_prod.items())
+        if len(entries) > 1
+    ]
+    if dup_names:
+        errors.append("duplicate custom department names: " + "; ".join(dup_names))
+
+    dup_codes = [
+        f"production_id={prod_id}, code={norm_code!r}, "
+        f"department_budget_ids={[pk for pk, _ in entries]}"
+        for (prod_id, norm_code), entries in sorted(codes_by_prod.items())
+        if len(entries) > 1
+    ]
+    if dup_codes:
+        errors.append("duplicate custom department codes: " + "; ".join(dup_codes))
+
+    if template_collisions:
+        errors.append(
+            "active DepartmentTemplate name collisions: "
+            + "; ".join(template_collisions)
+        )
+
+    if errors:
+        raise RuntimeError(
+            "Cannot apply budgets/0008 cleanly: " + " | ".join(errors)
+        )
 
     for row in custom_budgets:
         custom = ProductionCustomDepartment.objects.create(

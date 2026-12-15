@@ -43,6 +43,12 @@ class ProductionCustomDepartmentAdmin(admin.ModelAdmin):
     ordering = ("production", "sort_order", "name", "id")
     readonly_fields = ("created_at", "updated_at")
 
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj=obj))
+        if obj is not None and "production" not in fields:
+            fields.append("production")
+        return fields
+
 
 @admin.register(DepartmentBudget)
 class DepartmentBudgetAdmin(admin.ModelAdmin):
@@ -68,3 +74,32 @@ class DepartmentBudgetAdmin(admin.ModelAdmin):
     )
     ordering = ("production", "sort_order", "name", "id")
     readonly_fields = ("created_at", "updated_at")
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj=obj))
+        if obj is not None and "production" not in fields:
+            fields.append("production")
+        return fields
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "custom_department":
+            object_id = (
+                request.resolver_match.kwargs.get("object_id")
+                if request.resolver_match
+                else None
+            )
+            if object_id:
+                existing = (
+                    DepartmentBudget.objects.filter(pk=object_id)
+                    .values_list("production_id", flat=True)
+                    .first()
+                )
+                if existing is not None:
+                    kwargs["queryset"] = ProductionCustomDepartment.objects.filter(
+                        production_id=existing
+                    )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        obj.full_clean()
+        super().save_model(request, obj, form, change)

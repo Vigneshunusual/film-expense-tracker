@@ -355,6 +355,15 @@ def _get_production_department_or_404(production, department_id):
     )
     if dept is None:
         raise NotFound("Department not found in this production.")
+    if (
+        dept.custom_department_id is not None
+        and dept.custom_department.production_id != production.id
+    ):
+        raise _validation_error(
+            "Custom department does not belong to this production.",
+            code="CROSS_PRODUCTION_CUSTOM_DEPARTMENT",
+            field="custom_department_id",
+        )
     return dept
 
 
@@ -1585,16 +1594,20 @@ def bulk_update_production_budgets(
                     code="DEPARTMENT_NOT_FOUND",
                 )
 
-            if (
-                dept.custom_department_id is not None
-                and not dept.custom_department.is_active
-            ):
-                raise _validation_error(
-                    f'"{dept.custom_department.name}" is inactive. Restore the '
-                    f"custom department before modifying its budget allocation.",
-                    code="INACTIVE_CUSTOM_DEPARTMENT",
-                    field="custom_department_id",
-                )
+            if dept.custom_department_id is not None:
+                if dept.custom_department.production_id != production.id:
+                    raise _validation_error(
+                        "Custom department does not belong to this production.",
+                        code="CROSS_PRODUCTION_CUSTOM_DEPARTMENT",
+                        field="custom_department_id",
+                    )
+                if not dept.custom_department.is_active:
+                    raise _validation_error(
+                        f'"{dept.custom_department.name}" is inactive. Restore the '
+                        f"custom department before modifying its budget allocation.",
+                        code="INACTIVE_CUSTOM_DEPARTMENT",
+                        field="custom_department_id",
+                    )
 
             if dept_id in seen_department_ids:
                 raise _validation_error(

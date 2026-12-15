@@ -170,6 +170,10 @@ class ProductionCustomDepartment(models.Model):
                 Lower("code"),
                 name="unique_prod_custom_dept_code_ci",
             ),
+            models.UniqueConstraint(
+                fields=["production", "id"],
+                name="unique_prod_custom_dept_id_prod",
+            ),
         ]
         indexes = [
             models.Index(
@@ -207,6 +211,28 @@ class ProductionCustomDepartment(models.Model):
         self._normalize_fields()
         if not self.name:
             raise ValidationError({"name": "Department name is required."})
+
+        if self.pk is not None:
+            orig_prod_id = (
+                ProductionCustomDepartment.objects.filter(pk=self.pk)
+                .values_list("production_id", flat=True)
+                .first()
+            )
+            if (
+                orig_prod_id is not None
+                and self.production_id != orig_prod_id
+                and DepartmentBudget.objects.filter(
+                    custom_department_id=self.pk
+                ).exists()
+            ):
+                raise ValidationError(
+                    {
+                        "production": (
+                            "Cannot reassign production while DepartmentBudget "
+                            "records reference this custom department."
+                        )
+                    }
+                )
 
         if self.is_active:
             normalized_target = self.name.strip().lower()
