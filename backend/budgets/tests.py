@@ -1665,3 +1665,173 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                     ),
                 ]
             )
+
+    def test_migration_0008_reverse_guards_divergent_active_status_and_allows_matching(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+
+        try:
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+            apps_0008 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            ).apps
+
+            Organization0008 = apps_0008.get_model("accounts", "Organization")
+            Production0008 = apps_0008.get_model("productions", "Production")
+            Custom0008 = apps_0008.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0008 = apps_0008.get_model("budgets", "DepartmentBudget")
+
+            org = Organization0008.objects.create(name="Mig 0008 Rev Guard Org")
+            prod = Production0008.objects.create(
+                organization=org,
+                name="Mig 0008 Rev Guard Film",
+                code="M08-REV-G",
+                status="ACTIVE",
+                start_date=date(2026, 7, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+
+            # Matching active pair (True/True) and matching inactive pair (False/False)
+            cd_active = Custom0008.objects.create(
+                production=prod,
+                name="Matching Active Rig",
+                code="MATCH_ACTIVE",
+                is_active=True,
+                sort_order=200,
+            )
+            db_active = Budget0008.objects.create(
+                production=prod,
+                custom_department=cd_active,
+                name="Matching Active Rig",
+                code="MATCH_ACTIVE",
+                allocated_amount=Decimal("25000.00"),
+                is_active=True,
+                sort_order=200,
+            )
+            cd_inactive = Custom0008.objects.create(
+                production=prod,
+                name="Matching Inactive Rig",
+                code="MATCH_INACTIVE",
+                is_active=False,
+                sort_order=210,
+            )
+            db_inactive = Budget0008.objects.create(
+                production=prod,
+                custom_department=cd_inactive,
+                name="Matching Inactive Rig",
+                code="MATCH_INACTIVE",
+                allocated_amount=Decimal("15000.00"),
+                is_active=False,
+                sort_order=210,
+            )
+
+            # Matching statuses reverse cleanly to 0007 preserving both is_active states.
+            executor.loader.build_graph()
+            executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
+            apps_0007 = executor.loader.project_state(
+                [("budgets", "0007_unique_dept_budget_name_ci")]
+            ).apps
+            Budget0007 = apps_0007.get_model("budgets", "DepartmentBudget")
+            rev_active = Budget0007.objects.get(pk=db_active.pk)
+            rev_inactive = Budget0007.objects.get(pk=db_inactive.pk)
+            self.assertTrue(rev_active.is_active)
+            self.assertFalse(rev_inactive.is_active)
+
+            # Migrate forward to 0008 again to test divergent active statuses.
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            )
+            apps_0008_again = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0008_productioncustomdepartment_and_departmentbudget_link",
+                    )
+                ]
+            ).apps
+            Custom0008Again = apps_0008_again.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0008Again = apps_0008_again.get_model(
+                "budgets", "DepartmentBudget"
+            )
+
+            # Case A: custom is_active=False, linked DepartmentBudget is_active=True
+            cd_div_a = Custom0008Again.objects.get(
+                production_id=prod.id, name="Matching Active Rig"
+            )
+            db_div_a = Budget0008Again.objects.get(pk=db_active.pk)
+            Custom0008Again.objects.filter(pk=cd_div_a.pk).update(
+                is_active=False
+            )
+
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx_a:
+                executor.migrate(
+                    [("budgets", "0007_unique_dept_budget_name_ci")]
+                )
+            msg_a = str(ctx_a.exception)
+            self.assertIn(str(prod.id), msg_a)
+            self.assertIn(str(cd_div_a.pk), msg_a)
+            self.assertIn(str(db_div_a.pk), msg_a)
+            cd_div_a.refresh_from_db()
+            db_div_a.refresh_from_db()
+            self.assertFalse(cd_div_a.is_active)
+            self.assertTrue(db_div_a.is_active)
+
+            # Align Case A back and test Case B: custom is_active=True, DepartmentBudget is_active=False
+            Custom0008Again.objects.filter(pk=cd_div_a.pk).update(is_active=True)
+            cd_div_b = Custom0008Again.objects.get(
+                production_id=prod.id, name="Matching Inactive Rig"
+            )
+            db_div_b = Budget0008Again.objects.get(pk=db_inactive.pk)
+            Custom0008Again.objects.filter(pk=cd_div_b.pk).update(is_active=True)
+
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx_b:
+                executor.migrate(
+                    [("budgets", "0007_unique_dept_budget_name_ci")]
+                )
+            msg_b = str(ctx_b.exception)
+            self.assertIn(str(prod.id), msg_b)
+            self.assertIn(str(cd_div_b.pk), msg_b)
+            self.assertIn(str(db_div_b.pk), msg_b)
+            cd_div_b.refresh_from_db()
+            db_div_b.refresh_from_db()
+            self.assertTrue(cd_div_b.is_active)
+            self.assertFalse(db_div_b.is_active)
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )

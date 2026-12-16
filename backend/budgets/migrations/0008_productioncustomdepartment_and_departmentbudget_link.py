@@ -149,9 +149,33 @@ def reverse_migrate_custom_departments(apps, schema_editor):
             "previous architecture."
         )
 
-    for row in DepartmentBudget.objects.filter(
-        custom_department__isnull=False
-    ).select_related("custom_department"):
+    linked_rows = list(
+        DepartmentBudget.objects.filter(
+            custom_department__isnull=False
+        )
+        .select_related("custom_department")
+        .order_by("id")
+    )
+    divergent_status_details = [
+        {
+            "production_id": row.production_id,
+            "custom_department_id": row.custom_department_id,
+            "department_budget_id": row.id,
+            "custom_is_active": row.custom_department.is_active,
+            "budget_is_active": row.is_active,
+        }
+        for row in linked_rows
+        if row.custom_department.is_active != row.is_active
+    ]
+    if divergent_status_details:
+        raise RuntimeError(
+            "Cannot reverse budgets/0008 safely: linked "
+            "ProductionCustomDepartment and DepartmentBudget records have "
+            "divergent is_active statuses that cannot be represented in a "
+            f"single DepartmentBudget.is_active field ({divergent_status_details})."
+        )
+
+    for row in linked_rows:
         custom = row.custom_department
         DepartmentBudget.objects.filter(pk=row.pk).update(
             name=(custom.name or "").strip(),

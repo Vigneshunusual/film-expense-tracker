@@ -1172,7 +1172,9 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertTrue(cam_b.is_active)
         self.assertTrue(self.camera_tmpl.is_active)
 
-        # Soft-deleting custom Drone Unit hides it from overview.
+        # Soft-deleting custom allocation Drone Unit sets DepartmentBudget.is_active=False,
+        # while the active ProductionCustomDepartment identity remains visible once in
+        # overview as unallocated without auto-reactivating DB.
         del_drone = self.client.delete(
             f"{depts_a_url}{drone_a.id}/"
         )
@@ -1180,10 +1182,17 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertFalse(del_drone.data["is_active"])
 
         overview_after_delete = self.client.get(overview_a_url)
-        self.assertNotIn(
-            "Drone Unit",
-            [d["name"] for d in overview_after_delete.data["departments"]],
-        )
+        drone_overview_entries = [
+            d
+            for d in overview_after_delete.data["departments"]
+            if d["custom_department_id"] == drone_cd.id
+        ]
+        self.assertEqual(len(drone_overview_entries), 1)
+        self.assertIsNone(drone_overview_entries[0]["department_budget_id"])
+        self.assertFalse(drone_overview_entries[0]["has_budget_allocation"])
+        self.assertIsNone(drone_overview_entries[0]["allocated_amount"])
+        drone_a.refresh_from_db()
+        self.assertFalse(drone_a.is_active)
 
         # GET /departments/ returns ACTIVE, NOT_ADDED, and INACTIVE records without duplicates.
         listed = self.client.get(depts_a_url)
@@ -1641,8 +1650,9 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             ]
             self.assertEqual(group_keys, sorted(group_keys))
 
-        # Inactive built-in Lighting appears once as INACTIVE, never as NOT_ADDED,
-        # and stays hidden from dashboard overview until restored.
+        # Inactive built-in Lighting appears once as INACTIVE in Manage Departments,
+        # never as NOT_ADDED. Its active DepartmentTemplate identity remains visible
+        # once in dashboard Overview as unallocated without auto-reactivating DB.
         lighting_rows = [
             item
             for item in combined.data
@@ -1653,21 +1663,36 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
 
         overview_before = self.client.get(overview_a_url)
         self.assertEqual(overview_before.status_code, status.HTTP_200_OK)
-        self.assertNotIn(
-            self.lighting_tmpl.name,
-            [d["name"] for d in overview_before.data["departments"]],
-        )
+        overview_lighting_before = [
+            d
+            for d in overview_before.data["departments"]
+            if d["department_template_id"] == self.lighting_tmpl.id
+        ]
+        self.assertEqual(len(overview_lighting_before), 1)
+        self.assertIsNone(overview_lighting_before[0]["department_budget_id"])
+        self.assertFalse(overview_lighting_before[0]["has_budget_allocation"])
+        self.assertIsNone(overview_lighting_before[0]["allocated_amount"])
+        self.assertTrue(overview_lighting_before[0]["is_active"])
+        self.assertTrue(overview_lighting_before[0]["is_department_active"])
+        inactive_lighting.refresh_from_db()
+        self.assertFalse(inactive_lighting.is_active)
 
-        # Restoring Lighting re-enables it in both overview and dropdown without duplication.
+        # Restoring Lighting re-enables its allocation row in both overview and dropdown without duplication.
         restore_resp = self.client.post(
             f"{depts_a_url}{inactive_lighting.id}/restore/"
         )
         self.assertEqual(restore_resp.status_code, status.HTTP_200_OK)
 
         overview_after = self.client.get(overview_a_url)
-        self.assertIn(
-            self.lighting_tmpl.name,
-            [d["name"] for d in overview_after.data["departments"]],
+        overview_lighting_after = [
+            d
+            for d in overview_after.data["departments"]
+            if d["department_template_id"] == self.lighting_tmpl.id
+        ]
+        self.assertEqual(len(overview_lighting_after), 1)
+        self.assertEqual(
+            overview_lighting_after[0]["department_budget_id"],
+            inactive_lighting.id,
         )
 
         combined_after = self.client.get(depts_a_url)
@@ -2118,3 +2143,171 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(
             updated_alloc.data["summary"]["total_allocated"], "75000.00"
         )
+
+    def test_overview_keeps_active_identities_when_budget_allocation_is_inactive(
+        self,
+    ):
+        self.client.force_authenticate(user=self.owner)
+        overview_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/"
+        )
+
+        # 1. Active custom identity with inactive historical allocation (₹50,000)
+        software_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Software",
+            code="SOFTWARE",
+            is_active=True,
+            sort_order=600,
+        )
+        software_inactive_budget = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=software_cd,
+            name="Software",
+            code="SOFTWARE",
+            allocated_amount=Decimal("50000.00"),
+            is_active=False,
+            sort_order=600,
+        )
+
+        # 2. Active built-in identity with inactive historical allocation (₹20,000)
+        lighting_inactive_budget = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+            name=self.lighting_tmpl.name,
+            code=self.lighting_tmpl.code,
+            allocated_amount=Decimal("20000.00"),
+            is_active=False,
+            sort_order=self.lighting_tmpl.sort_order,
+        )
+
+        # 3. Active custom identity with no DepartmentBudget row
+        drone_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Drone Team",
+            code="DRONE_TEAM",
+            is_active=True,
+            sort_order=610,
+        )
+
+        # 4. Active custom identity with active DepartmentBudget row (₹30,000)
+        vfx_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="VFX Unit",
+            code="VFX_UNIT",
+            is_active=True,
+            sort_order=620,
+        )
+        vfx_active_budget = DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=vfx_cd,
+            name="VFX Unit",
+            code="VFX_UNIT",
+            allocated_amount=Decimal("30000.00"),
+            is_active=True,
+            sort_order=620,
+        )
+
+        # 5. Inactive custom identity with inactive DepartmentBudget row (must stay excluded)
+        retired_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Retired Rig",
+            code="RETIRED_RIG",
+            is_active=False,
+            sort_order=630,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=retired_cd,
+            name="Retired Rig",
+            code="RETIRED_RIG",
+            allocated_amount=Decimal("10000.00"),
+            is_active=False,
+            sort_order=630,
+        )
+
+        resp = self.client.get(overview_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        # Only the active DepartmentBudget row contributes to total_allocated and department_count.
+        self.assertEqual(resp.data["summary"]["total_allocated"], "30000.00")
+        self.assertEqual(resp.data["summary"]["department_count"], 1)
+
+        by_key = {}
+        for item in resp.data["departments"]:
+            by_key.setdefault(item["department_key"], []).append(item)
+
+        # Software appears exactly once as an active, currently unallocated custom identity.
+        self.assertEqual(len(by_key[f"CD:{software_cd.id}"]), 1)
+        sw = by_key[f"CD:{software_cd.id}"][0]
+        self.assertIsNone(sw["department_budget_id"])
+        self.assertFalse(sw["has_budget_allocation"])
+        self.assertIsNone(sw["allocated_amount"])
+        self.assertTrue(sw["is_active"])
+        self.assertTrue(sw["is_department_active"])
+
+        # Built-in Lighting appears exactly once as an active, currently unallocated built-in identity.
+        self.assertEqual(len(by_key[f"DT:{self.lighting_tmpl.id}"]), 1)
+        lt = by_key[f"DT:{self.lighting_tmpl.id}"][0]
+        self.assertIsNone(lt["department_budget_id"])
+        self.assertFalse(lt["has_budget_allocation"])
+        self.assertIsNone(lt["allocated_amount"])
+        self.assertTrue(lt["is_active"])
+        self.assertTrue(lt["is_department_active"])
+
+        # Active unallocated custom identity Drone Team appears once.
+        self.assertEqual(len(by_key[f"CD:{drone_cd.id}"]), 1)
+        self.assertIsNone(by_key[f"CD:{drone_cd.id}"][0]["department_budget_id"])
+
+        # Active allocated custom identity VFX Unit appears once with its active allocation.
+        self.assertEqual(len(by_key[f"CD:{vfx_cd.id}"]), 1)
+        vfx = by_key[f"CD:{vfx_cd.id}"][0]
+        self.assertEqual(vfx["department_budget_id"], vfx_active_budget.id)
+        self.assertTrue(vfx["has_budget_allocation"])
+        self.assertEqual(vfx["allocated_amount"], "30000.00")
+
+        # Inactive custom identity Retired Rig is excluded from Overview.
+        self.assertNotIn(f"CD:{retired_cd.id}", by_key)
+
+        # Historical inactive DepartmentBudget rows remain untouched in DB.
+        software_inactive_budget.refresh_from_db()
+        lighting_inactive_budget.refresh_from_db()
+        self.assertFalse(software_inactive_budget.is_active)
+        self.assertEqual(
+            software_inactive_budget.allocated_amount, Decimal("50000.00")
+        )
+        self.assertFalse(lighting_inactive_budget.is_active)
+        self.assertEqual(
+            lighting_inactive_budget.allocated_amount, Decimal("20000.00")
+        )
+
+        # Search and allocation filters stay consistent.
+        sw_search = self.client.get(f"{overview_url}?search=Software")
+        self.assertEqual(sw_search.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(sw_search.data["departments"]), 1)
+        self.assertEqual(
+            sw_search.data["departments"][0]["custom_department_id"],
+            software_cd.id,
+        )
+
+        only_allocated = self.client.get(
+            f"{overview_url}?allocation_filter=allocated"
+        )
+        self.assertEqual(only_allocated.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [d["department_key"] for d in only_allocated.data["departments"]],
+            [f"CD:{vfx_cd.id}"],
+        )
+
+        only_unallocated = self.client.get(
+            f"{overview_url}?allocation_filter=not_allocated"
+        )
+        self.assertEqual(only_unallocated.status_code, status.HTTP_200_OK)
+        unalloc_keys = {
+            d["department_key"] for d in only_unallocated.data["departments"]
+        }
+        self.assertIn(f"CD:{software_cd.id}", unalloc_keys)
+        self.assertIn(f"DT:{self.lighting_tmpl.id}", unalloc_keys)
+        self.assertIn(f"CD:{drone_cd.id}", unalloc_keys)
+        self.assertNotIn(f"CD:{vfx_cd.id}", unalloc_keys)
+        self.assertNotIn(f"CD:{retired_cd.id}", unalloc_keys)

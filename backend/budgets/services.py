@@ -561,16 +561,17 @@ def get_production_budget_overview(
 
     active_dept_rows = [row for row in all_dept_rows if row.is_active]
 
-    # Exclude every identity already represented by a production DepartmentBudget row
-    # (active or inactive) so deactivated allocations stay out of unselected rows.
+    # Exclude only identities that have an active DepartmentBudget row;
+    # identities whose DepartmentBudget is inactive (is_active=False) remain
+    # visible as unallocated identities while their underlying identity is active.
     touched_template_ids = {
         row.department_template_id
-        for row in all_dept_rows
+        for row in active_dept_rows
         if row.department_template_id is not None
     }
     touched_custom_ids = {
         row.custom_department_id
-        for row in all_dept_rows
+        for row in active_dept_rows
         if row.custom_department_id is not None
     }
 
