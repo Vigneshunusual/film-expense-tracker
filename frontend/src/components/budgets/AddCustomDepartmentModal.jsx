@@ -25,8 +25,8 @@ function getDuplicateDepartmentError(
   if (matchedRecord) {
     const isInactiveRecord =
       matchedRecord.status === "INACTIVE" ||
-      (matchedRecord.id !== null &&
-        matchedRecord.id !== undefined &&
+      matchedRecord.is_department_active === false ||
+      ((matchedRecord.id !== null && matchedRecord.id !== undefined) &&
         matchedRecord.is_active === false);
 
     if (isInactiveRecord) {

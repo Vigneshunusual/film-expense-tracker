@@ -108,33 +108,56 @@ export default function useBudgetOverview(
       .finally(() => handleFinally(controller));
   }, [productionId, handleSuccess, handleError, handleFinally]);
 
-    const appendCustomDepartment = useCallback((created) => {
+  const appendCustomDepartment = useCallback((created) => {
+    const customDepartmentId = created?.custom_department_id ?? null;
+    const departmentKey =
+      created?.department_key ||
+      (customDepartmentId !== null ? `CD:${customDepartmentId}` : null);
+
     const newRow = {
-      department_budget_id: created.id,
-      department_template_id: null,
+      department_budget_id: created?.department_budget_id ?? null,
+      department_key: departmentKey,
+      source_type: created?.source_type || "CUSTOM",
+      department_template_id: created?.department_template_id ?? null,
+      custom_department_id: customDepartmentId,
       name: created.name,
       code: created.code,
       description: created.description || "",
       is_custom: true,
-      is_selected: true,
-      is_active: created.is_active,
-      allocated_amount: created.allocated_amount || "0.00",
-      sort_order: created.sort_order,
+      is_selected: false,
+      is_active: created.is_active ?? true,
+      is_department_active: created.is_department_active ?? true,
+      has_budget_allocation: Boolean(created.has_budget_allocation),
+      allocated_amount: created.allocated_amount ?? null,
+      sort_order: created.sort_order ?? 0,
     };
 
     setOverview((prev) => {
       if (!prev) {
         return prev;
       }
+
+      const existing = Array.isArray(prev.departments) ? prev.departments : [];
+      const alreadyExists =
+        departmentKey !== null &&
+        existing.some(
+          (item) =>
+            item.department_key === departmentKey ||
+            (customDepartmentId !== null &&
+              item.custom_department_id === customDepartmentId)
+        );
+
       return {
         ...prev,
-        summary: prev.summary
-          ? {
-              ...prev.summary,
-              department_count: (prev.summary.department_count ?? 0) + 1,
-            }
-          : prev.summary,
-        departments: [...(prev.departments || []), newRow],
+        departments: alreadyExists
+          ? existing.map((item) =>
+              item.department_key === departmentKey ||
+              (customDepartmentId !== null &&
+                item.custom_department_id === customDepartmentId)
+                ? { ...item, ...newRow }
+                : item
+            )
+          : [...existing, newRow],
       };
     });
 

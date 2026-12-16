@@ -18,17 +18,62 @@ export function getDepartmentRowKey(row) {
   if (!row) {
     return null;
   }
+  if (typeof row.department_key === "string" && row.department_key.trim()) {
+    return row.department_key;
+  }
   if (
     row.department_template_id !== null &&
     row.department_template_id !== undefined
   ) {
-    return `tmpl-${row.department_template_id}`;
+    return `DT:${row.department_template_id}`;
   }
-  const customId = row.department_budget_id ?? row.id;
-  if (customId === null || customId === undefined) {
-    return null;
+  if (
+    row.custom_department_id !== null &&
+    row.custom_department_id !== undefined
+  ) {
+    return `CD:${row.custom_department_id}`;
   }
-  return `custom-${customId}`;
+  const budgetId = row.department_budget_id ?? row.id;
+  if (budgetId !== null && budgetId !== undefined) {
+    return `DB:${budgetId}`;
+  }
+  return null;
+}
+
+function buildBulkAllocationItem(dept, paise) {
+  const allocated_amount = paiseToDecimalString(paise);
+
+  if (
+    dept.department_budget_id !== null &&
+    dept.department_budget_id !== undefined
+  ) {
+    return {
+      id: dept.department_budget_id,
+      allocated_amount,
+    };
+  }
+
+  if (
+    dept.custom_department_id !== null &&
+    dept.custom_department_id !== undefined
+  ) {
+    return {
+      custom_department_id: dept.custom_department_id,
+      allocated_amount,
+    };
+  }
+
+  if (
+    dept.department_template_id !== null &&
+    dept.department_template_id !== undefined
+  ) {
+    return {
+      department_template_id: dept.department_template_id,
+      allocated_amount,
+    };
+  }
+
+  return null;
 }
 
 export default function useBudgetDraft(overview) {
@@ -60,6 +105,9 @@ export default function useBudgetDraft(overview) {
     const list = Array.isArray(data?.departments) ? data.departments : [];
     for (const dept of list) {
       const key = getDepartmentRowKey(dept);
+      if (!key) {
+        continue;
+      }
       const paise = parseAmountToPaise(dept.allocated_amount) ?? 0n;
       nextDrafts[key] = decimalToEditableString(dept.allocated_amount);
       nextInitialPaise[key] = paise;
@@ -77,19 +125,23 @@ export default function useBudgetDraft(overview) {
     setRowErrors({});
   }, []);
 
-    const resetDepartmentDraft = useCallback((departmentOrRow) => {
+    const syncDepartmentDraft = useCallback((departmentOrRow) => {
     const rowKey = getDepartmentRowKey(departmentOrRow);
     if (!rowKey) {
       return;
     }
 
+    const nextAmount = departmentOrRow?.allocated_amount ?? null;
+    const nextPaise = parseAmountToPaise(nextAmount) ?? 0n;
+    const nextEditable = decimalToEditableString(nextAmount);
+
     setDraftMap((prev) => ({
       ...prev,
-      [rowKey]: "0",
+      [rowKey]: nextEditable,
     }));
     setInitialPaiseMap((prev) => ({
       ...prev,
-      [rowKey]: 0n,
+      [rowKey]: nextPaise,
     }));
     setShorthandNoteMap((prev) => {
       if (!(rowKey in prev)) {
@@ -100,6 +152,17 @@ export default function useBudgetDraft(overview) {
       return copy;
     });
     setAllocSeqMap((prev) => {
+      if (nextPaise > 0n) {
+        if (prev[rowKey] !== undefined) {
+          return prev;
+        }
+        const assignedSeq = allocSeqCounterRef.current;
+        allocSeqCounterRef.current += 1;
+        return {
+          ...prev,
+          [rowKey]: assignedSeq,
+        };
+      }
       if (!(rowKey in prev)) {
         return prev;
       }
@@ -116,6 +179,16 @@ export default function useBudgetDraft(overview) {
       return copy;
     });
   }, []);
+
+  const resetDepartmentDraft = useCallback(
+    (departmentOrRow) => {
+      if (!departmentOrRow) {
+        return;
+      }
+      syncDepartmentDraft({ ...departmentOrRow, allocated_amount: null });
+    },
+    [syncDepartmentDraft]
+  );
 
   const registerCustomDepartmentDraft = useCallback(
     (newRow) => {
@@ -164,18 +237,10 @@ export default function useBudgetDraft(overview) {
 
       const isRowDirty = isValidComplete && parsed.paise !== initialPaise;
       if (isRowDirty) {
-        dirty.push(
-          dept.department_budget_id !== null &&
-            dept.department_budget_id !== undefined
-            ? {
-                id: dept.department_budget_id,
-                allocated_amount: paiseToDecimalString(parsed.paise),
-              }
-            : {
-                department_template_id: dept.department_template_id,
-                allocated_amount: paiseToDecimalString(parsed.paise),
-              }
-        );
+        const payloadItem = buildBulkAllocationItem(dept, parsed.paise);
+        if (payloadItem) {
+          dirty.push(payloadItem);
+        }
       }
 
       enriched.push({
@@ -499,6 +564,7 @@ export default function useBudgetDraft(overview) {
     applyOverviewState,
     registerCustomDepartmentDraft,
     resetDepartmentDraft,
+    syncDepartmentDraft,
     resetDraft,
     searchQuery,
     setSearchQuery,

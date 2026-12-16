@@ -12,7 +12,9 @@ import ManageDepartmentsModal from "../../components/budgets/ManageDepartmentsMo
 import ProductionToast from "../../components/productions/shared/ProductionToast";
 
 import { useAuth } from "../../context/AuthContext";
-import useBudgetDraft from "../../hooks/budgets/useBudgetDraft";
+import useBudgetDraft, {
+  getDepartmentRowKey,
+} from "../../hooks/budgets/useBudgetDraft";
 import useBudgetOverview from "../../hooks/budgets/useBudgetOverview";
 
 import {
@@ -67,7 +69,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
   const {
     applyOverviewState,
     registerCustomDepartmentDraft,
-    resetDepartmentDraft,
+    syncDepartmentDraft,
     resetDraft,
     searchQuery,
     setSearchQuery,
@@ -126,14 +128,10 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     [saveError, handleAmountChange]
   );
 
-  // Reset only the mutated department when deleted/restored and refresh overview
+  // Sync only the mutated department when deleted/restored and refresh overview
   // metadata without invoking applyOverviewState(), keeping unrelated drafts intact.
   const handleDepartmentsMutated = useCallback(
     async ({ action, department } = {}) => {
-      if ((action === "delete" || action === "restore") && department) {
-        resetDepartmentDraft(department);
-      }
-
       manageSyncControllerRef.current?.abort();
       const controller = new AbortController();
       manageSyncControllerRef.current = controller;
@@ -154,6 +152,21 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
           return;
         }
 
+        if ((action === "delete" || action === "restore") && department) {
+          const targetKey = getDepartmentRowKey(department);
+          const latestRows = Array.isArray(latestOverview?.departments)
+            ? latestOverview.departments
+            : [];
+          const matchedRow = targetKey
+            ? latestRows.find(
+                (item) => getDepartmentRowKey(item) === targetKey
+              )
+            : null;
+          syncDepartmentDraft(
+            matchedRow ?? { ...department, allocated_amount: null }
+          );
+        }
+
         setOverview(latestOverview);
       } catch (err) {
         if (
@@ -166,7 +179,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
         // Keep current overview and unsaved drafts intact if background sync fails.
       }
     },
-    [productionId, setOverview, resetDepartmentDraft]
+    [productionId, setOverview, syncDepartmentDraft]
   );
 
   const handleManageNotify = useCallback((notification) => {

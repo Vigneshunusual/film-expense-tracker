@@ -53,8 +53,23 @@ export const selectBuiltinDepartment = async (
 };
 
 // =========================================
-// CREATE CUSTOM DEPARTMENT
+// CUSTOM DEPARTMENT IDENTITIES (PRODUCTION-SCOPED)
 // =========================================
+
+export const listCustomDepartments = async (
+  productionId,
+  { includeInactive = false, signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/budgets/custom-departments/`,
+    {
+      params: includeInactive ? { include_inactive: true } : undefined,
+      signal,
+    }
+  );
+
+  return response.data;
+};
 
 export const createCustomDepartment = async (
   productionId,
@@ -70,8 +85,51 @@ export const createCustomDepartment = async (
   };
 
   const response = await api.post(
-    `/productions/${productionId}/budgets/departments/`,
+    `/productions/${productionId}/budgets/custom-departments/`,
     payload
+  );
+
+  return response.data;
+};
+
+export const updateCustomDepartment = async (
+  productionId,
+  customDepartmentId,
+  { name, description } = {}
+) => {
+  const payload = {};
+  if (typeof name === "string") {
+    payload.name = name.trim();
+  }
+  if (typeof description === "string") {
+    payload.description = description.trim();
+  }
+
+  const response = await api.patch(
+    `/productions/${productionId}/budgets/custom-departments/${customDepartmentId}/`,
+    payload
+  );
+
+  return response.data;
+};
+
+export const deactivateCustomDepartment = async (
+  productionId,
+  customDepartmentId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/budgets/custom-departments/${customDepartmentId}/`
+  );
+
+  return response.data;
+};
+
+export const restoreCustomDepartment = async (
+  productionId,
+  customDepartmentId
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/budgets/custom-departments/${customDepartmentId}/restore/`
   );
 
   return response.data;

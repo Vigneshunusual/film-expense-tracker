@@ -18,10 +18,13 @@ import {
 
 import ConfirmDialog from "../productions/shared/ConfirmDialog";
 import {
+  deactivateCustomDepartment,
   deleteProductionDepartment,
   listProductionDepartments,
+  restoreCustomDepartment,
   restoreProductionDepartment,
   selectBuiltinDepartment,
+  updateCustomDepartment,
   updateDepartmentDescription,
 } from "../../services/budgetService";
 import {
@@ -33,6 +36,7 @@ import {
   extractApiFieldErrors,
 } from "../../utils/productionUtils";
 
+const MAX_NAME_LENGTH = 150;
 const MAX_DESCRIPTION_LENGTH = 1000;
 const SAVE_AUTO_CLOSE_MS = 2000;
 const ACTION_SUCCESS_DISMISS_MS = 3000;
@@ -43,30 +47,85 @@ const STATUS_RANK = {
   INACTIVE: 2,
 };
 
+function getDepartmentBudgetId(item) {
+  return item?.department_budget_id ?? item?.id ?? null;
+}
+
+function isCustomDepartmentRecord(item) {
+  return Boolean(
+    item?.is_custom &&
+      item?.custom_department_id !== null &&
+      item?.custom_department_id !== undefined
+  );
+}
+
 function getDepartmentStatus(item) {
   if (item?.status) {
     return item.status;
   }
-  return item?.is_active ? "ACTIVE" : "INACTIVE";
+  if (isCustomDepartmentRecord(item)) {
+    const identityActive = item.is_department_active ?? item.is_active;
+    const budgetId = getDepartmentBudgetId(item);
+    const allocationActive =
+      budgetId !== null ? item.is_allocation_active ?? true : true;
+    return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
+  }
+  if (getDepartmentBudgetId(item) === null) {
+    return "NOT_ADDED";
+  }
+  const allocationActive = item?.is_allocation_active ?? item?.is_active;
+  return allocationActive ? "ACTIVE" : "INACTIVE";
 }
 
 function getDepartmentOptionKey(item) {
-  if (item?.id !== null && item?.id !== undefined) {
-    return `dept-${item.id}`;
+  if (!item) {
+    return "";
+  }
+  if (typeof item.department_key === "string" && item.department_key.trim()) {
+    return item.department_key;
   }
   if (
     item?.department_template_id !== null &&
     item?.department_template_id !== undefined
   ) {
-    return `tmpl-${item.department_template_id}`;
+    return `DT:${item.department_template_id}`;
+  }
+  if (
+    item?.custom_department_id !== null &&
+    item?.custom_department_id !== undefined
+  ) {
+    return `CD:${item.custom_department_id}`;
+  }
+  const budgetId = getDepartmentBudgetId(item);
+  if (budgetId !== null && budgetId !== undefined) {
+    return `DB:${budgetId}`;
   }
   return "";
 }
 
 function normalizeDepartmentRecord(item) {
+  const budgetId = getDepartmentBudgetId(item);
+  const customId = item?.custom_department_id ?? null;
+  const templateId = item?.department_template_id ?? null;
+  const isCustom = isCustomDepartmentRecord(item);
+  const status = getDepartmentStatus(item);
+
   return {
     ...item,
-    status: getDepartmentStatus(item),
+    id: budgetId,
+    department_budget_id: budgetId,
+    department_key:
+      item?.department_key || getDepartmentOptionKey(item) || undefined,
+    is_custom: isCustom,
+    is_department_active:
+      item?.is_department_active ??
+      (isCustom ? Boolean(item?.is_active) : true),
+    is_allocation_active:
+      item?.is_allocation_active ??
+      (budgetId !== null ? Boolean(item?.is_active) : false),
+    department_template_id: templateId,
+    custom_department_id: customId,
+    status,
   };
 }
 
@@ -104,10 +163,12 @@ function ManageDepartmentsDialog({
 }) {
   const titleId = useId();
   const selectId = useId();
+  const nameInputId = useId();
   const descriptionId = useId();
 
   const [departments, setDepartments] = useState([]);
   const [selectedKey, setSelectedKey] = useState("");
+  const [departmentName, setDepartmentName] = useState("");
   const [description, setDescription] = useState("");
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -155,6 +216,7 @@ function ManageDepartmentsDialog({
         setLoadError("");
         setIsLoadingList(false);
         setSelectedKey("");
+        setDepartmentName("");
         setDescription("");
       })
       .catch((err) => {
@@ -199,34 +261,58 @@ function ManageDepartmentsDialog({
   );
 
   const selectedStatus = selectedDept ? getDepartmentStatus(selectedDept) : "";
+  const isCustomSelected = isCustomDepartmentRecord(selectedDept);
+  const selectedBudgetId = getDepartmentBudgetId(selectedDept);
+  const isCustomIdentityActive = isCustomSelected
+    ? Boolean(selectedDept?.is_department_active)
+    : false;
+  const isAllocationActive = Boolean(
+    selectedBudgetId !== null && selectedDept?.is_allocation_active
+  );
+  const canEditMetadata = Boolean(
+    selectedDept && (isCustomSelected || selectedBudgetId !== null)
+  );
+  const canDeactivateSelected = Boolean(
+    selectedDept &&
+      (isCustomSelected
+        ? isCustomIdentityActive
+        : selectedStatus === "ACTIVE" && selectedBudgetId !== null)
+  );
 
   const savedPaise = useMemo(() => {
-    if (!selectedDept) {
+    if (!selectedDept || selectedBudgetId === null) {
       return null;
     }
     return parseAmountToPaise(selectedDept.allocated_amount);
-  }, [selectedDept]);
+  }, [selectedDept, selectedBudgetId]);
 
+  const trimmedName = departmentName.trim();
+  const originalName = (selectedDept?.name || "").trim();
   const trimmedDescription = description.trim();
   const originalDescription = (selectedDept?.description || "").trim();
   const isDescriptionDirty = Boolean(
-    selectedDept && trimmedDescription !== originalDescription
+    selectedDept &&
+      canEditMetadata &&
+      (trimmedDescription !== originalDescription ||
+        (isCustomSelected && trimmedName !== originalName))
   );
 
   const upsertDepartmentInList = useCallback((record) => {
     const normalized = normalizeDepartmentRecord(record);
+    const normalizedKey = getDepartmentOptionKey(normalized);
+    const normalizedBudgetId = getDepartmentBudgetId(normalized);
+
     setDepartments((prev) => {
       let replaced = false;
       const next = prev.map((item) => {
+        const itemKey = getDepartmentOptionKey(item);
+        const itemBudgetId = getDepartmentBudgetId(item);
+        const matchesIdentityKey =
+          Boolean(normalizedKey) && itemKey === normalizedKey;
         const matchesPersisted =
-          item.id !== null && item.id !== undefined && item.id === normalized.id;
-        const matchesTemplate =
-          (item.id === null || item.id === undefined) &&
-          normalized.department_template_id !== null &&
-          normalized.department_template_id !== undefined &&
-          item.department_template_id === normalized.department_template_id;
+          normalizedBudgetId !== null && itemBudgetId === normalizedBudgetId;
 
-        if (matchesPersisted || matchesTemplate) {
+        if (matchesIdentityKey || matchesPersisted) {
           replaced = true;
           return normalized;
         }
@@ -247,6 +333,7 @@ function ManageDepartmentsDialog({
     const nextKey = event.target.value;
     if (!nextKey) {
       setSelectedKey("");
+      setDepartmentName("");
       setDescription("");
       setActionError("");
       setActionSuccess("");
@@ -260,6 +347,7 @@ function ManageDepartmentsDialog({
       departments.find((item) => getDepartmentOptionKey(item) === nextKey) ||
       null;
     setSelectedKey(nextKey);
+    setDepartmentName(nextDept?.name || "");
     setDescription(nextDept?.description || "");
     setActionError("");
     setActionSuccess("");
@@ -287,24 +375,31 @@ function ManageDepartmentsDialog({
       setActionError("");
       setActionSuccess("");
 
-      const created = await selectBuiltinDepartment(
+      const selected = await selectBuiltinDepartment(
         productionId,
         selectedDept.department_template_id
       );
-      const normalized = upsertDepartmentInList(created);
+      const normalized = upsertDepartmentInList(selected);
       setSelectedKey(getDepartmentOptionKey(normalized));
       if (!isDescriptionDirty) {
         setDescription(normalized.description || "");
       }
-      setActionSuccess(`"${normalized.name}" added to this production.`);
+      const hasAllocation = getDepartmentBudgetId(normalized) !== null;
+      setActionSuccess(
+        hasAllocation
+          ? `"${normalized.name}" added to this production.`
+          : `"${normalized.name}" is available in this production. Enter an allocation amount on the Budget screen to create a budget allocation.`
+      );
       onDepartmentMutated?.({
         action: "add",
         department: normalized,
       });
       onNotify?.({
         type: "success",
-        title: "Department added",
-        message: `${normalized.name} is now active in this production.`,
+        title: hasAllocation ? "Department added" : "Department selected",
+        message: hasAllocation
+          ? `${normalized.name} is now active in this production.`
+          : `${normalized.name} is ready for budget allocation.`,
       });
 
       successTimerRef.current = setTimeout(() => {
@@ -325,8 +420,21 @@ function ManageDepartmentsDialog({
 
   const handleSaveDescription = async (event) => {
     event.preventDefault();
-    if (!selectedDept || isBusy) {
+    if (!selectedDept || !canEditMetadata || isBusy) {
       return;
+    }
+
+    if (isCustomSelected) {
+      if (!trimmedName) {
+        setActionError("Department name is required.");
+        return;
+      }
+      if (trimmedName.length > MAX_NAME_LENGTH) {
+        setActionError(
+          `Department name cannot exceed ${MAX_NAME_LENGTH} characters.`
+        );
+        return;
+      }
     }
 
     if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
@@ -338,48 +446,45 @@ function ManageDepartmentsDialog({
 
     clearTimers();
 
-    const wasNotAdded = selectedStatus === "NOT_ADDED";
-    let createdDepartment = null;
-    let mutationNotified = false;
-
     try {
       setActiveAction("save");
       setActionError("");
       setActionSuccess("");
 
-      let targetDepartmentId = selectedDept.id;
+      const updated = isCustomSelected
+        ? await updateCustomDepartment(
+            productionId,
+            selectedDept.custom_department_id,
+            {
+              name: trimmedName,
+              description: trimmedDescription,
+            }
+          )
+        : await updateDepartmentDescription(
+            productionId,
+            selectedBudgetId,
+            trimmedDescription
+          );
 
-      if (wasNotAdded) {
-        const created = await selectBuiltinDepartment(
-          productionId,
-          selectedDept.department_template_id
-        );
-        createdDepartment = normalizeDepartmentRecord(created);
-
-        const normalizedCreated = upsertDepartmentInList(created);
-        setSelectedKey(getDepartmentOptionKey(normalizedCreated));
-
-        targetDepartmentId = normalizedCreated.id;
-      }
-
-      const updated = await updateDepartmentDescription(
-        productionId,
-        targetDepartmentId,
-        trimmedDescription
-      );
       const normalizedUpdated = upsertDepartmentInList(updated);
       setSelectedKey(getDepartmentOptionKey(normalizedUpdated));
+      setDepartmentName(normalizedUpdated.name || "");
       setDescription(normalizedUpdated.description || "");
-      setActionSuccess(`Saved description for "${normalizedUpdated.name}".`);
-      mutationNotified = true;
+      setActionSuccess(
+        isCustomSelected
+          ? `Saved changes for "${normalizedUpdated.name}".`
+          : `Saved description for "${normalizedUpdated.name}".`
+      );
       onDepartmentMutated?.({
-        action: wasNotAdded ? "add" : "save",
+        action: "save",
         department: normalizedUpdated,
       });
       onNotify?.({
         type: "success",
-        title: "Description updated",
-        message: `Updated description for ${normalizedUpdated.name}.`,
+        title: isCustomSelected ? "Department updated" : "Description updated",
+        message: isCustomSelected
+          ? `Updated ${normalizedUpdated.name}.`
+          : `Updated description for ${normalizedUpdated.name}.`,
       });
 
       closeTimerRef.current = setTimeout(() => {
@@ -387,17 +492,11 @@ function ManageDepartmentsDialog({
         onClose();
       }, SAVE_AUTO_CLOSE_MS);
     } catch (err) {
-      if (createdDepartment !== null && !mutationNotified) {
-        onDepartmentMutated?.({
-          action: "add",
-          department: createdDepartment,
-        });
-      }
       const fieldErrors = extractApiFieldErrors(err);
       setActionError(
-        fieldErrors.description ||
-          fieldErrors.name ||
-          extractApiErrorMessage(err, "Unable to update department description.")
+        fieldErrors.name ||
+          fieldErrors.description ||
+          extractApiErrorMessage(err, "Unable to update department details.")
       );
     } finally {
       setActiveAction("");
@@ -405,13 +504,18 @@ function ManageDepartmentsDialog({
   };
 
   const handleRequestDelete = () => {
-    if (!selectedDept || selectedStatus !== "ACTIVE" || isBusy) {
+    if (!canDeactivateSelected || isBusy) {
       return;
     }
 
     clearTimers();
     setActionError("");
     setActionSuccess("");
+
+    if (isCustomSelected) {
+      setIsConfirmDeleteOpen(true);
+      return;
+    }
 
     if (savedPaise === null) {
       setDeleteBlockedMessage(
@@ -435,7 +539,10 @@ function ManageDepartmentsDialog({
   };
 
   const handleConfirmDelete = async () => {
-    if (!selectedDept || selectedDept.id === null || isBusy) {
+    if (!canDeactivateSelected || isBusy) {
+      return;
+    }
+    if (!isCustomSelected && selectedBudgetId === null) {
       return;
     }
 
@@ -446,15 +553,20 @@ function ManageDepartmentsDialog({
       setActionError("");
       setActionSuccess("");
 
-      const deactivated = await deleteProductionDepartment(
-        productionId,
-        selectedDept.id
-      );
+      const deactivated = isCustomSelected
+        ? await deactivateCustomDepartment(
+            productionId,
+            selectedDept.custom_department_id
+          )
+        : await deleteProductionDepartment(productionId, selectedBudgetId);
+
       setIsConfirmDeleteOpen(false);
       const normalized = upsertDepartmentInList(deactivated);
       setSelectedKey(getDepartmentOptionKey(normalized));
       setActionSuccess(
-        `"${normalized.name}" removed from this production. You can restore it anytime below.`
+        isCustomSelected
+          ? `"${normalized.name}" deactivated for this production. Historical budget records remain preserved, and you can restore it anytime below.`
+          : `"${normalized.name}" removed from this production. You can restore it anytime below.`
       );
       onDepartmentMutated?.({
         action: "delete",
@@ -462,8 +574,8 @@ function ManageDepartmentsDialog({
       });
       onNotify?.({
         type: "info",
-        title: "Department deleted",
-        message: `${normalized.name} removed from this production.`,
+        title: isCustomSelected ? "Department deactivated" : "Department deleted",
+        message: `${normalized.name} removed from active selection in this production.`,
       });
 
       successTimerRef.current = setTimeout(() => {
@@ -487,6 +599,17 @@ function ManageDepartmentsDialog({
       return;
     }
 
+    const shouldRestoreCustomIdentity =
+      isCustomSelected && !isCustomIdentityActive;
+    const shouldRestoreAllocation =
+      !shouldRestoreCustomIdentity &&
+      selectedBudgetId !== null &&
+      !isAllocationActive;
+
+    if (!shouldRestoreCustomIdentity && !shouldRestoreAllocation) {
+      return;
+    }
+
     clearTimers();
 
     try {
@@ -494,21 +617,37 @@ function ManageDepartmentsDialog({
       setActionError("");
       setActionSuccess("");
 
-      const restored = await restoreProductionDepartment(
-        productionId,
-        selectedDept.id
-      );
+      const restored = shouldRestoreCustomIdentity
+        ? await restoreCustomDepartment(
+            productionId,
+            selectedDept.custom_department_id
+          )
+        : await restoreProductionDepartment(productionId, selectedBudgetId);
+
       const normalized = upsertDepartmentInList(restored);
       setSelectedKey(getDepartmentOptionKey(normalized));
-      setActionSuccess(`"${normalized.name}" restored to this production.`);
+      const keptInactiveAllocation =
+        shouldRestoreCustomIdentity &&
+        getDepartmentBudgetId(normalized) !== null &&
+        !normalized.is_allocation_active;
+
+      setActionSuccess(
+        keptInactiveAllocation
+          ? `"${normalized.name}" identity restored. Its historical budget allocation remains inactive until explicitly restored.`
+          : `"${normalized.name}" restored to this production.`
+      );
       onDepartmentMutated?.({
         action: "restore",
         department: normalized,
       });
       onNotify?.({
         type: "success",
-        title: "Department restored",
-        message: `${normalized.name} is active again in this production.`,
+        title: shouldRestoreCustomIdentity
+          ? "Department identity restored"
+          : "Department restored",
+        message: keptInactiveAllocation
+          ? `${normalized.name} is active again as an unallocated department.`
+          : `${normalized.name} is active again in this production.`,
       });
 
       successTimerRef.current = setTimeout(() => {
@@ -639,6 +778,36 @@ function ManageDepartmentsDialog({
                 </select>
               </div>
 
+              {/* Custom Department Name (shown when editing a custom department identity) */}
+              {selectedDept && isCustomSelected && (
+                <div>
+                  <label
+                    htmlFor={nameInputId}
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Department Name
+                  </label>
+                  <input
+                    id={nameInputId}
+                    type="text"
+                    maxLength={MAX_NAME_LENGTH}
+                    disabled={isBusy}
+                    placeholder="Enter custom department name..."
+                    value={departmentName}
+                    onChange={(event) => {
+                      setDepartmentName(event.target.value);
+                      if (actionError) {
+                        setActionError("");
+                      }
+                      if (actionSuccess) {
+                        setActionSuccess("");
+                      }
+                    }}
+                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
+                  />
+                </div>
+              )}
+
               {/* Department Description (shown once a department is selected) */}
               {selectedDept && (
                 <div>
@@ -658,8 +827,12 @@ function ManageDepartmentsDialog({
                     id={descriptionId}
                     rows={3}
                     maxLength={MAX_DESCRIPTION_LENGTH}
-                    disabled={isBusy}
-                    placeholder="Enter or update department description..."
+                    disabled={isBusy || !canEditMetadata}
+                    placeholder={
+                      canEditMetadata
+                        ? "Enter or update department description..."
+                        : "Allocate a budget amount on the main Budget screen to customize this built-in department's description."
+                    }
                     value={description}
                     onChange={(event) => {
                       setDescription(event.target.value);
@@ -694,8 +867,8 @@ function ManageDepartmentsDialog({
 
               {/* Footer: Status Action Left (when selected) + Cancel & Save Changes Right */}
               <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  {selectedDept && selectedStatus === "ACTIVE" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {canDeactivateSelected && (
                     <button
                       type="button"
                       disabled={isBusy}
@@ -739,7 +912,9 @@ function ManageDepartmentsDialog({
                       ) : (
                         <RotateCcw size={14} />
                       )}
-                      Restore Department
+                      {isCustomSelected && isCustomIdentityActive
+                        ? "Restore Allocation"
+                        : "Restore Department"}
                     </button>
                   )}
                 </div>
@@ -791,9 +966,15 @@ function ManageDepartmentsDialog({
       <ConfirmDialog
         isOpen={isConfirmDeleteOpen}
         title={`Delete "${selectedDept?.name || "department"}"?`}
-        description={`This will remove "${selectedDept?.name || "this department"}" from ${
-          productionName || "this production"
-        } while keeping its history and global template intact. You can restore it later from Manage Departments.`}
+        description={
+          isCustomSelected
+            ? `This will deactivate custom department "${selectedDept?.name || "this department"}" in ${
+                productionName || "this production"
+              } while keeping any historical budget records intact. You can restore it later from Manage Departments.`
+            : `This will remove "${selectedDept?.name || "this department"}" from ${
+                productionName || "this production"
+              } while keeping its history and global template intact. You can restore it later from Manage Departments.`
+        }
         confirmLabel={
           activeAction === "delete" ? "Deleting..." : "Delete Department"
         }
