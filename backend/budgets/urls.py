@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    BuiltinDepartmentDescriptionUpdateView,
     DepartmentBudgetListCreateView,
     DepartmentBudgetManageView,
     DepartmentBudgetRestoreView,
@@ -30,6 +31,11 @@ urlpatterns = [
         "departments/<int:department_id>/restore/",
         DepartmentBudgetRestoreView.as_view(),
         name="department-budget-restore",
+    ),
+    path(
+        "builtin-departments/<int:template_id>/description/",
+        BuiltinDepartmentDescriptionUpdateView.as_view(),
+        name="builtin-department-description-update",
     ),
     path(
         "custom-departments/",

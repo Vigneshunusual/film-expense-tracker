@@ -268,6 +268,55 @@ class ProductionCustomDepartment(models.Model):
 
 
 # ============================================================
+# MODEL 2B: PRODUCTION-SPECIFIC BUILT-IN DEPARTMENT DESCRIPTION
+# ============================================================
+
+class ProductionDepartmentDescription(models.Model):
+    """
+    Production-scoped description override for a global built-in
+    DepartmentTemplate. Stored independently of DepartmentBudget so built-in
+    departments can carry production-specific descriptions without an allocation.
+    """
+
+    production = models.ForeignKey(
+        "productions.Production",
+        on_delete=models.PROTECT,
+        related_name="builtin_department_descriptions",
+    )
+    department_template = models.ForeignKey(
+        DepartmentTemplate,
+        on_delete=models.PROTECT,
+        related_name="production_descriptions",
+    )
+    description = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["production", "department_template_id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["production", "department_template"],
+                name="unique_prod_builtin_dept_desc",
+            ),
+        ]
+
+    def _normalize_fields(self):
+        self.description = (self.description or "").strip()
+
+    def clean(self):
+        super().clean()
+        self._normalize_fields()
+
+    def save(self, *args, **kwargs):
+        self._normalize_fields()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.production_id} - {self.department_template_id}"
+
+
+# ============================================================
 # MODEL 3: PRODUCTION-SPECIFIC DEPARTMENT BUDGET ALLOCATION
 # ============================================================
 
@@ -303,7 +352,6 @@ class DepartmentBudget(models.Model):
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
-    description = models.TextField(blank=True, default="")
     allocated_amount = models.DecimalField(
         max_digits=18,
         decimal_places=2,
@@ -369,7 +417,6 @@ class DepartmentBudget(models.Model):
 
         if self.name:
             self.name = self.name.strip()
-        self.description = (self.description or "").strip()
 
         # Generate code only once on initial creation; keep it stable across renames.
         if self.code:

@@ -20,6 +20,7 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
+    ProductionDepartmentDescription,
     build_unique_budget_code,
     generate_budget_code,
 )
@@ -1141,7 +1142,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1276,7 +1277,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1393,7 +1394,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1487,7 +1488,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1558,7 +1559,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1697,7 +1698,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0009_departmentbudget_custom_same_production_fk",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",
@@ -1867,7 +1868,190 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0010_migrates_descriptions_removes_budget_field_and_guards_reverse(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+
+        try:
+            executor.migrate(
+                [
+                    (
+                        "budgets",
                         "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            )
+            apps_0009 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            ).apps
+
+            Organization0009 = apps_0009.get_model("accounts", "Organization")
+            Production0009 = apps_0009.get_model("productions", "Production")
+            Template0009 = apps_0009.get_model("budgets", "DepartmentTemplate")
+            Custom0009 = apps_0009.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0009 = apps_0009.get_model("budgets", "DepartmentBudget")
+
+            org = Organization0009.objects.create(name="Mig 0010 Org")
+            prod = Production0009.objects.create(
+                organization=org,
+                name="Mig 0010 Film",
+                code="M10-FILM",
+                status="ACTIVE",
+                start_date=date(2026, 8, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            cam_tmpl = Template0009.objects.get(code="CAMERA")
+            cam_budget = Budget0009.objects.create(
+                production=prod,
+                department_template=cam_tmpl,
+                name=cam_tmpl.name,
+                code=cam_tmpl.code,
+                description="  Legacy Camera Budget Override  ",
+                allocated_amount=Decimal("100000.00"),
+            )
+            cd_blank = Custom0009.objects.create(
+                production=prod,
+                name="Legacy Blank Custom",
+                code="LEGACY_BLANK_CUSTOM",
+                description="",
+            )
+            Budget0009.objects.create(
+                production=prod,
+                custom_department=cd_blank,
+                name="Legacy Blank Custom",
+                code="LEGACY_BLANK_CUSTOM",
+                description="Recovered from budget row",
+                allocated_amount=Decimal("25000.00"),
+            )
+            cd_existing = Custom0009.objects.create(
+                production=prod,
+                name="Canonical Custom",
+                code="CANONICAL_CUSTOM",
+                description="Canonical custom description",
+            )
+            Budget0009.objects.create(
+                production=prod,
+                custom_department=cd_existing,
+                name="Canonical Custom",
+                code="CANONICAL_CUSTOM",
+                description="Older budget description",
+                allocated_amount=Decimal("30000.00"),
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    )
+                ]
+            )
+            apps_0010 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    )
+                ]
+            ).apps
+
+            Desc0010 = apps_0010.get_model(
+                "budgets", "ProductionDepartmentDescription"
+            )
+            Custom0010 = apps_0010.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0010 = apps_0010.get_model("budgets", "DepartmentBudget")
+
+            self.assertNotIn(
+                "description",
+                [f.name for f in Budget0010._meta.fields],
+            )
+            migrated_override = Desc0010.objects.get(
+                production_id=prod.id,
+                department_template_id=cam_tmpl.id,
+            )
+            self.assertEqual(
+                migrated_override.description,
+                "Legacy Camera Budget Override",
+            )
+            self.assertEqual(
+                Custom0010.objects.get(pk=cd_blank.pk).description,
+                "Recovered from budget row",
+            )
+            self.assertEqual(
+                Custom0010.objects.get(pk=cd_existing.pk).description,
+                "Canonical custom description",
+            )
+
+            # Non-empty unallocated ProductionDepartmentDescription blocks reverse cleanly.
+            food_tmpl = Template0009.objects.get(code="FOOD")
+            unalloc_desc = Desc0010.objects.create(
+                production_id=prod.id,
+                department_template_id=food_tmpl.id,
+                description="Unallocated food override",
+            )
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as rev_err:
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0009_departmentbudget_custom_same_production_fk",
+                        )
+                    ]
+                )
+            self.assertIn(str(unalloc_desc.id), str(rev_err.exception))
+
+            # Remove unallocated override -> reverse restores descriptions onto DepartmentBudget.
+            Desc0010.objects.filter(pk=unalloc_desc.pk).delete()
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            )
+            apps_rev = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0009_departmentbudget_custom_same_production_fk",
+                    )
+                ]
+            ).apps
+            BudgetRev = apps_rev.get_model("budgets", "DepartmentBudget")
+            self.assertEqual(
+                BudgetRev.objects.get(pk=cam_budget.pk).description,
+                "Legacy Camera Budget Override",
+            )
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
                     ),
                     (
                         "schedules",

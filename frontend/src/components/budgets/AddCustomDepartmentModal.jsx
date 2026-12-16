@@ -6,8 +6,6 @@ import {
   extractApiFieldErrors,
 } from "../../utils/productionUtils";
 
-const MAX_DESCRIPTION_LENGTH = 1000;
-
 function getDuplicateDepartmentError(
   rawName,
   allDepartmentRecords,
@@ -89,14 +87,11 @@ function AddCustomDepartmentDialog({
 }) {
   const titleId = useId();
   const inputId = useId();
-  const descriptionId = useId();
   const inputRef = useRef(null);
 
   const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
   const [allDepartmentRecords, setAllDepartmentRecords] = useState([]);
   const [error, setError] = useState("");
-  const [descriptionError, setDescriptionError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Focus department name when modal opens.
@@ -165,7 +160,6 @@ function AddCustomDepartmentDialog({
     event.preventDefault();
 
     const trimmed = name.trim();
-    const trimmedDescription = description.trim();
 
     if (!trimmed) {
       setError("Department name is required.");
@@ -174,13 +168,6 @@ function AddCustomDepartmentDialog({
 
     if (trimmed.length > 150) {
       setError("Department name cannot exceed 150 characters.");
-      return;
-    }
-
-    if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
-      setDescriptionError(
-        `Description cannot exceed ${MAX_DESCRIPTION_LENGTH} characters.`
-      );
       return;
     }
 
@@ -198,28 +185,16 @@ function AddCustomDepartmentDialog({
     try {
       setIsSubmitting(true);
       setError("");
-      setDescriptionError("");
 
-      // Send both name and description to the parent.
-      await onCreate(trimmed, trimmedDescription);
+      await onCreate(trimmed);
 
       onClose();
     } catch (err) {
       const fieldErrors = extractApiFieldErrors(err);
-
-      if (fieldErrors.description) {
-        setDescriptionError(fieldErrors.description);
-      }
-
-      if (fieldErrors.name || !fieldErrors.description) {
-        setError(
-          fieldErrors.name ||
-            extractApiErrorMessage(
-              err,
-              "Unable to create custom department."
-            )
-        );
-      }
+      setError(
+        fieldErrors.name ||
+          extractApiErrorMessage(err, "Unable to create custom department.")
+      );
 
       setIsSubmitting(false);
     }
@@ -304,53 +279,6 @@ function AddCustomDepartmentDialog({
                 {displayedNameError}
               </p>
             )}
-          </div>
-
-          {/* Optional description */}
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor={descriptionId}
-                className="block text-sm font-medium text-foreground"
-              >
-                Description
-              </label>
-
-              <span className="text-xs font-normal text-muted-foreground">
-                Optional
-              </span>
-            </div>
-
-            <textarea
-              id={descriptionId}
-              rows={3}
-              maxLength={MAX_DESCRIPTION_LENGTH}
-              disabled={isSubmitting}
-              placeholder="e.g. Drone rental and aerial shooting expenses"
-              value={description}
-              onChange={(event) => {
-                setDescription(event.target.value);
-
-                if (descriptionError) {
-                  setDescriptionError("");
-                }
-              }}
-              className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
-            />
-
-            <div className="mt-1 flex items-center justify-between gap-2">
-              {descriptionError ? (
-                <p className="text-xs font-medium text-destructive">
-                  {descriptionError}
-                </p>
-              ) : (
-                <span />
-              )}
-
-              <span className="text-[11px] font-normal tabular-nums text-muted-foreground">
-                {description.trim().length}/{MAX_DESCRIPTION_LENGTH}
-              </span>
-            </div>
           </div>
 
           {/* Buttons */}

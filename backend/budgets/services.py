@@ -25,6 +25,7 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
+    ProductionDepartmentDescription,
 )
 
 ZERO = Decimal("0.00")
@@ -234,7 +235,11 @@ def _department_key_for(*, department_template_id=None, custom_department_id=Non
 
 def serialize_custom_department_identity(custom_dept, budget_row=None):
     custom_desc = (custom_dept.description or "").strip()
-    budget_desc = (budget_row.description or "").strip() if budget_row else ""
+    is_overall_active = (
+        (custom_dept.is_active and budget_row.is_active)
+        if budget_row is not None
+        else custom_dept.is_active
+    )
     return {
         "production_id": custom_dept.production_id,
         "department_key": f"CD:{custom_dept.id}",
@@ -244,9 +249,9 @@ def serialize_custom_department_identity(custom_dept, budget_row=None):
         "department_budget_id": budget_row.id if budget_row else None,
         "name": custom_dept.name,
         "code": custom_dept.code,
-        "description": budget_desc or custom_desc,
+        "description": custom_desc,
         "is_custom": True,
-        "is_active": custom_dept.is_active,
+        "is_active": is_overall_active,
         "is_department_active": custom_dept.is_active,
         "is_allocation_active": budget_row.is_active if budget_row else False,
         "has_budget_allocation": budget_row is not None,
@@ -259,9 +264,30 @@ def serialize_custom_department_identity(custom_dept, budget_row=None):
     }
 
 
-def serialize_builtin_department_identity(production, template, budget_row=None):
+def serialize_builtin_department_identity(
+    production,
+    template,
+    budget_row=None,
+    *,
+    builtin_description=None,
+):
     template_desc = (template.description or "").strip()
-    budget_desc = (budget_row.description or "").strip() if budget_row else ""
+    if builtin_description is None:
+        builtin_description = (
+            ProductionDepartmentDescription.objects.filter(
+                production=production,
+                department_template=template,
+            )
+            .values_list("description", flat=True)
+            .first()
+            or ""
+        )
+    override_desc = (builtin_description or "").strip()
+    is_overall_active = (
+        (template.is_active and budget_row.is_active)
+        if budget_row is not None
+        else template.is_active
+    )
     return {
         "production_id": production.id,
         "department_key": f"DT:{template.id}",
@@ -271,9 +297,9 @@ def serialize_builtin_department_identity(production, template, budget_row=None)
         "department_budget_id": budget_row.id if budget_row else None,
         "name": template.name,
         "code": budget_row.code if budget_row else template.code,
-        "description": budget_desc or template_desc,
+        "description": override_desc or template_desc,
         "is_custom": False,
-        "is_active": budget_row.is_active if budget_row else template.is_active,
+        "is_active": is_overall_active,
         "is_department_active": template.is_active,
         "is_allocation_active": budget_row.is_active if budget_row else False,
         "has_budget_allocation": budget_row is not None,
@@ -378,19 +404,45 @@ def _get_production_custom_department_or_404(production, custom_dept_id):
     return custom_dept
 
 
-def resolve_department_description(dept):
+def _builtin_description_map(production):
+    return {
+        template_id: (desc or "").strip()
+        for template_id, desc in ProductionDepartmentDescription.objects.filter(
+            production=production
+        ).values_list("department_template_id", "description")
+        if (desc or "").strip()
+    }
+
+
+def resolve_department_description(dept, *, override_map=None):
     """
-    Prefer the production-specific DepartmentBudget.description override when
-    non-empty; otherwise fall back to DepartmentTemplate or
-    ProductionCustomDepartment description.
+    Resolve a DepartmentBudget row's effective description:
+    - Custom departments use ProductionCustomDepartment.description.
+    - Built-in departments prefer the production-scoped
+      ProductionDepartmentDescription override when non-empty; otherwise fall
+      back to DepartmentTemplate.description.
     """
-    local_description = (dept.description or "").strip()
-    if local_description:
-        return local_description
-    if dept.department_template_id is not None and dept.department_template:
-        return (dept.department_template.description or "").strip()
     if dept.custom_department_id is not None and dept.custom_department:
         return (dept.custom_department.description or "").strip()
+    if dept.department_template_id is not None:
+        if override_map is not None:
+            local_override = (
+                override_map.get(dept.department_template_id) or ""
+            ).strip()
+        else:
+            local_override = (
+                ProductionDepartmentDescription.objects.filter(
+                    production_id=dept.production_id,
+                    department_template_id=dept.department_template_id,
+                )
+                .values_list("description", flat=True)
+                .first()
+                or ""
+            ).strip()
+        if local_override:
+            return local_override
+        if dept.department_template:
+            return (dept.department_template.description or "").strip()
     return ""
 
 
@@ -558,6 +610,7 @@ def get_production_budget_overview(
         .select_related("department_template", "custom_department")
         .order_by("sort_order", "name")
     )
+    builtin_desc_map = _builtin_description_map(production)
 
     active_dept_rows = [row for row in all_dept_rows if row.is_active]
 
@@ -619,7 +672,10 @@ def get_production_budget_overview(
                     if is_custom and row.custom_department is not None
                     else row.code
                 ),
-                "description": resolve_department_description(row),
+                "description": resolve_department_description(
+                    row,
+                    override_map=builtin_desc_map,
+                ),
                 "is_custom": is_custom,
                 "is_selected": True,
                 "is_active": row.is_active,
@@ -676,7 +732,10 @@ def get_production_budget_overview(
                 "custom_department_id": None,
                 "name": tmpl.name,
                 "code": tmpl.code,
-                "description": (tmpl.description or "").strip(),
+                "description": (
+                    builtin_desc_map.get(tmpl.id)
+                    or (tmpl.description or "").strip()
+                ),
                 "is_custom": False,
                 "is_selected": False,
                 "is_active": True,
@@ -722,7 +781,7 @@ def get_production_budget_overview(
     }
 
 
-def _serialize_manage_department_row(row):
+def _serialize_manage_department_row(row, *, override_map=None):
     is_custom = row.custom_department_id is not None
     is_dept_active = (
         row.custom_department.is_active
@@ -755,7 +814,10 @@ def _serialize_manage_department_row(row):
             if is_custom and row.custom_department is not None
             else row.code
         ),
-        "description": resolve_department_description(row),
+        "description": resolve_department_description(
+            row,
+            override_map=override_map,
+        ),
         "is_custom": is_custom,
         "has_budget_allocation": True,
         "allocated_amount": row.allocated_amount,
@@ -789,6 +851,7 @@ def list_production_department_budgets(production_id, organization):
         .select_related("department_template", "custom_department")
         .order_by("sort_order", "name")
     )
+    builtin_desc_map = _builtin_description_map(production)
     budget_by_custom_id = {
         row.custom_department_id: row
         for row in all_dept_rows
@@ -817,7 +880,10 @@ def list_production_department_budgets(production_id, organization):
     inactive_entries = []
 
     for row in all_dept_rows:
-        item = _serialize_manage_department_row(row)
+        item = _serialize_manage_department_row(
+            row,
+            override_map=builtin_desc_map,
+        )
         if item["status"] == "ACTIVE":
             active_entries.append(item)
         else:
@@ -866,7 +932,10 @@ def list_production_department_budgets(production_id, organization):
             "custom_department_id": None,
             "name": tmpl.name,
             "code": tmpl.code,
-            "description": (tmpl.description or "").strip(),
+            "description": (
+                builtin_desc_map.get(tmpl.id)
+                or (tmpl.description or "").strip()
+            ),
             "is_custom": False,
             "has_budget_allocation": False,
             "allocated_amount": None,
@@ -1099,12 +1168,6 @@ def update_production_custom_department(
         if "name" in update_fields and linked_budget.name != custom_dept.name:
             linked_budget.name = custom_dept.name
             budget_updates.append("name")
-        if (
-            "description" in update_fields
-            and linked_budget.description != custom_dept.description
-        ):
-            linked_budget.description = custom_dept.description
-            budget_updates.append("description")
         if (
             "sort_order" in update_fields
             and linked_budget.sort_order != custom_dept.sort_order
@@ -1399,6 +1462,61 @@ def add_or_create_department_budget(
 
 
 @transaction.atomic
+def update_builtin_department_description(
+    production_id,
+    template_id,
+    organization,
+    *,
+    description="",
+):
+    """
+    Create, update, or clear a production-scoped description override for a
+    built-in DepartmentTemplate without creating or modifying DepartmentBudget,
+    altering status/allocated_amount, or mutating the global template.
+    Works for active, inactive, allocated, and unallocated built-in departments.
+    """
+    production = _lock_writable_production(production_id, organization)
+    template = DepartmentTemplate.objects.filter(pk=template_id).first()
+    if template is None:
+        raise NotFound("Built-in department template not found.")
+
+    cleaned_description = (description or "").strip()
+    if len(cleaned_description) > MAX_DESCRIPTION_LENGTH:
+        raise _validation_error(
+            f"Department description cannot exceed {MAX_DESCRIPTION_LENGTH} characters.",
+            code="DESCRIPTION_TOO_LARGE",
+            field="description",
+        )
+
+    if cleaned_description:
+        ProductionDepartmentDescription.objects.update_or_create(
+            production=production,
+            department_template=template,
+            defaults={"description": cleaned_description},
+        )
+    else:
+        ProductionDepartmentDescription.objects.filter(
+            production=production,
+            department_template=template,
+        ).delete()
+
+    existing_budget = (
+        DepartmentBudget.objects.filter(
+            production=production,
+            department_template=template,
+        )
+        .select_related("department_template")
+        .first()
+    )
+    return serialize_builtin_department_identity(
+        production,
+        template,
+        existing_budget,
+        builtin_description=cleaned_description,
+    )
+
+
+@transaction.atomic
 def update_department_budget_description(
     production_id,
     department_id,
@@ -1407,9 +1525,10 @@ def update_department_budget_description(
     description="",
 ):
     """
-    Update only this production's DepartmentBudget.description (syncing
-    ProductionCustomDepartment.description when custom) without altering
-    allocated_amount, global templates, or other productions.
+    Update only the production-specific description for the identity linked to
+    a DepartmentBudget record (ProductionCustomDepartment.description or
+    ProductionDepartmentDescription), without altering allocated_amount,
+    is_active, global templates, or other productions.
     """
     production = _lock_writable_production(production_id, organization)
     dept = _get_production_department_or_404(production, department_id)
@@ -1422,14 +1541,23 @@ def update_department_budget_description(
             field="description",
         )
 
-    dept.description = cleaned_description
-    dept.save(update_fields=["description", "updated_at"])
-
     if dept.custom_department_id is not None:
         ProductionCustomDepartment.objects.filter(
             pk=dept.custom_department_id,
             production=production,
         ).update(description=cleaned_description)
+    elif dept.department_template_id is not None:
+        if cleaned_description:
+            ProductionDepartmentDescription.objects.update_or_create(
+                production=production,
+                department_template_id=dept.department_template_id,
+                defaults={"description": cleaned_description},
+            )
+        else:
+            ProductionDepartmentDescription.objects.filter(
+                production=production,
+                department_template_id=dept.department_template_id,
+            ).delete()
 
     return DepartmentBudget.objects.select_related(
         "department_template", "custom_department"
@@ -1873,7 +2001,6 @@ def bulk_update_production_budgets(
                 custom_department=cd,
                 name=t_name,
                 code="",
-                description=(cd.description or "").strip(),
                 allocated_amount=amt,
                 is_active=True,
                 sort_order=cd.sort_order,

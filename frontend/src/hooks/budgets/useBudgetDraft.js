@@ -33,9 +33,11 @@ export function getDepartmentRowKey(row) {
   ) {
     return `CD:${row.custom_department_id}`;
   }
-  const budgetId = row.department_budget_id ?? row.id;
-  if (budgetId !== null && budgetId !== undefined) {
-    return `DB:${budgetId}`;
+  if (
+    row.department_budget_id !== null &&
+    row.department_budget_id !== undefined
+  ) {
+    return `DB:${row.department_budget_id}`;
   }
   return null;
 }

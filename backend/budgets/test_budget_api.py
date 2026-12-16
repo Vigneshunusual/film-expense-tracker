@@ -13,6 +13,7 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
+    ProductionDepartmentDescription,
 )
 from .services import NOT_CONFIGURED_MESSAGE
 
@@ -1104,10 +1105,14 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             production=self.movie_a,
             department_template=self.camera_tmpl,
             name=self.camera_tmpl.name,
-            description="Movie A Camera override",
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=self.camera_tmpl.sort_order,
+        )
+        ProductionDepartmentDescription.objects.create(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+            description="Movie A Camera override",
         )
         cam_b = DepartmentBudget.objects.create(
             production=self.movie_b,
@@ -1135,7 +1140,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             production=self.movie_a,
             custom_department=drone_cd,
             name="Drone Unit",
-            description="Aerial crew",
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=500,
@@ -1594,7 +1598,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             production=self.movie_a,
             custom_department=aerial_cd,
             name="Aerial Rig",
-            description="Custom rig",
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=500,
@@ -2348,3 +2351,262 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertIn(f"CD:{drone_cd.id}", unalloc_keys)
         self.assertNotIn(f"CD:{vfx_cd.id}", unalloc_keys)
         self.assertNotIn(f"CD:{retired_cd.id}", unalloc_keys)
+
+    def test_builtin_description_independent_of_allocation_and_schedule_compat(
+        self,
+    ):
+        from schedules.services import list_available_schedule_departments
+
+        self.client.force_authenticate(user=self.owner)
+        overview_a_url = f"/api/productions/{self.movie_a.id}/budgets/"
+        depts_a_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        custom_a_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/"
+        )
+        builtin_desc_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/"
+            f"builtin-departments/{self.lighting_tmpl.id}/description/"
+        )
+        original_tmpl_desc = self.lighting_tmpl.description
+
+        # 1. Built-in without allocation -> update description creates override ONLY, zero DepartmentBudget rows.
+        unalloc_resp = self.client.patch(
+            builtin_desc_url,
+            {"description": "  Pre-allocation custom lighting notes.  "},
+            format="json",
+        )
+        self.assertEqual(unalloc_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            unalloc_resp.data["description"],
+            "Pre-allocation custom lighting notes.",
+        )
+        self.assertIsNone(unalloc_resp.data["department_budget_id"])
+        self.assertFalse(unalloc_resp.data["has_budget_allocation"])
+        self.assertIsNone(unalloc_resp.data["allocated_amount"])
+        self.assertFalse(unalloc_resp.data["is_allocation_active"])
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
+        )
+        self.lighting_tmpl.refresh_from_db()
+        self.assertEqual(self.lighting_tmpl.description, original_tmpl_desc)
+
+        # Visible in Overview & Manage Departments for Movie A, isolated from Movie B.
+        overview_a = self.client.get(overview_a_url)
+        lighting_a = next(
+            d
+            for d in overview_a.data["departments"]
+            if d["department_template_id"] == self.lighting_tmpl.id
+        )
+        self.assertEqual(
+            lighting_a["description"],
+            "Pre-allocation custom lighting notes.",
+        )
+        self.assertIsNone(lighting_a["department_budget_id"])
+
+        overview_b = self.client.get(
+            f"/api/productions/{self.movie_b.id}/budgets/"
+        )
+        lighting_b = next(
+            d
+            for d in overview_b.data["departments"]
+            if d["department_template_id"] == self.lighting_tmpl.id
+        )
+        self.assertEqual(lighting_b["description"], original_tmpl_desc)
+
+        # 2. Clear built-in description -> deletes override & falls back to global default.
+        cleared_resp = self.client.patch(
+            builtin_desc_url,
+            {"description": "   "},
+            format="json",
+        )
+        self.assertEqual(cleared_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(cleared_resp.data["description"], original_tmpl_desc)
+        self.assertFalse(
+            ProductionDepartmentDescription.objects.filter(
+                production=self.movie_a,
+                department_template=self.lighting_tmpl,
+            ).exists()
+        )
+
+        # 3. Built-in description works when allocated, when allocation is inactive, and when template is inactive.
+        self.client.patch(
+            builtin_desc_url,
+            {"description": "Persisted across allocation"},
+            format="json",
+        )
+        alloc_resp = self.client.patch(
+            overview_a_url,
+            {
+                "departments": [
+                    {
+                        "department_template_id": self.lighting_tmpl.id,
+                        "allocated_amount": "120000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(alloc_resp.status_code, status.HTTP_200_OK)
+        lighting_db = DepartmentBudget.objects.get(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+        )
+
+        # Schedule service resolves the production-specific built-in override seamlessly.
+        sched_depts = list_available_schedule_departments(
+            self.movie_a.id, self.org
+        )
+        sched_lighting = next(
+            d
+            for d in sched_depts
+            if d["department_template_id"] == self.lighting_tmpl.id
+        )
+        self.assertEqual(
+            sched_lighting["description"],
+            "Persisted across allocation",
+        )
+
+        # Update description after allocation -> allocation & status stay unchanged.
+        alloc_desc_resp = self.client.patch(
+            builtin_desc_url,
+            {"description": "Allocated SkyPanel override"},
+            format="json",
+        )
+        self.assertEqual(alloc_desc_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            alloc_desc_resp.data["allocated_amount"],
+            "120000.00",
+        )
+        self.assertTrue(alloc_desc_resp.data["is_allocation_active"])
+
+        # Inactive allocation still allows description editing without changing status/amount.
+        DepartmentBudget.objects.filter(pk=lighting_db.pk).update(
+            is_active=False
+        )
+        inact_alloc_desc = self.client.patch(
+            builtin_desc_url,
+            {"description": "Updated while allocation inactive"},
+            format="json",
+        )
+        self.assertEqual(inact_alloc_desc.status_code, status.HTTP_200_OK)
+        self.assertFalse(inact_alloc_desc.data["is_allocation_active"])
+        self.assertEqual(inact_alloc_desc.data["allocated_amount"], "120000.00")
+
+        # 4. Custom department created with name only -> empty description, editable regardless of allocation/status.
+        custom_created = self.client.post(
+            custom_a_url,
+            {"name": "Motion Control"},
+            format="json",
+        )
+        self.assertEqual(custom_created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(custom_created.data["description"], "")
+        self.assertIsNone(custom_created.data["department_budget_id"])
+        mc_id = custom_created.data["custom_department_id"]
+
+        # Edit unallocated custom, then allocate, then edit allocated, then deactivate & edit inactive.
+        mc_unalloc_edit = self.client.patch(
+            f"{custom_a_url}{mc_id}/",
+            {"description": "Milo rig unallocated"},
+            format="json",
+        )
+        self.assertEqual(mc_unalloc_edit.status_code, status.HTTP_200_OK)
+        self.assertIsNone(mc_unalloc_edit.data["department_budget_id"])
+
+        self.client.patch(
+            overview_a_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": mc_id,
+                        "allocated_amount": "0.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        # Positive alloc creates row -> update to positive then edit description -> zero & deactivate -> edit inactive.
+        self.client.patch(
+            overview_a_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": mc_id,
+                        "allocated_amount": "45000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        mc_alloc_edit = self.client.patch(
+            f"{custom_a_url}{mc_id}/",
+            {"description": "Milo rig allocated"},
+            format="json",
+        )
+        self.assertEqual(mc_alloc_edit.status_code, status.HTTP_200_OK)
+        self.assertEqual(mc_alloc_edit.data["allocated_amount"], "45000.00")
+        self.assertEqual(mc_alloc_edit.data["description"], "Milo rig allocated")
+
+        # Schedule resolves custom department description from ProductionCustomDepartment.
+        sched_depts_2 = list_available_schedule_departments(
+            self.movie_a.id, self.org
+        )
+        sched_mc = next(
+            d for d in sched_depts_2 if d["name"] == "Motion Control"
+        )
+        self.assertEqual(sched_mc["description"], "Milo rig allocated")
+
+        self.client.patch(
+            overview_a_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": mc_id,
+                        "allocated_amount": "0.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.client.delete(f"{custom_a_url}{mc_id}/")
+        mc_inact_edit = self.client.patch(
+            f"{custom_a_url}{mc_id}/",
+            {"description": "Edited while inactive"},
+            format="json",
+        )
+        self.assertEqual(mc_inact_edit.status_code, status.HTTP_200_OK)
+        self.assertFalse(mc_inact_edit.data["is_department_active"])
+        self.assertEqual(
+            mc_inact_edit.data["description"],
+            "Edited while inactive",
+        )
+
+        # 5. Permissions & read-only protections on builtin-departments/<id>/description/.
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.patch(
+                builtin_desc_url,
+                {"description": "Denied"},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(user=self.outsider)
+        self.assertEqual(
+            self.client.patch(
+                builtin_desc_url,
+                {"description": "Denied"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.client.force_authenticate(user=self.manager)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/productions/{self.movie_completed.id}/budgets/"
+                f"builtin-departments/{self.lighting_tmpl.id}/description/",
+                {"description": "Readonly production"},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )

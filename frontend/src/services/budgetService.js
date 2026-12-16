@@ -71,17 +71,9 @@ export const listCustomDepartments = async (
   return response.data;
 };
 
-export const createCustomDepartment = async (
-  productionId,
-  name,
-  description = ""
-) => {
-  const trimmedDescription =
-    typeof description === "string" ? description.trim() : "";
-
+export const createCustomDepartment = async (productionId, name) => {
   const payload = {
     name: name.trim(),
-    ...(trimmedDescription ? { description: trimmedDescription } : {}),
   };
 
   const response = await api.post(
@@ -130,6 +122,28 @@ export const restoreCustomDepartment = async (
 ) => {
   const response = await api.post(
     `/productions/${productionId}/budgets/custom-departments/${customDepartmentId}/restore/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE PRODUCTION-SPECIFIC BUILT-IN DESCRIPTION
+// =========================================
+
+export const updateBuiltinDepartmentDescription = async (
+  productionId,
+  departmentTemplateId,
+  description = ""
+) => {
+  const trimmedDescription =
+    typeof description === "string" ? description.trim() : "";
+
+  const response = await api.patch(
+    `/productions/${productionId}/budgets/builtin-departments/${departmentTemplateId}/description/`,
+    {
+      description: trimmedDescription,
+    }
   );
 
   return response.data;

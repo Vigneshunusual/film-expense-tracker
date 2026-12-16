@@ -22,8 +22,8 @@ import {
   listProductionDepartments,
   restoreCustomDepartment,
   restoreProductionDepartment,
+  updateBuiltinDepartmentDescription,
   updateCustomDepartment,
-  updateDepartmentDescription,
 } from "../../services/budgetService";
 import {
   formatInrFromPaise,
@@ -46,7 +46,7 @@ const STATUS_RANK = {
 };
 
 function getDepartmentBudgetId(item) {
-  return item?.department_budget_id ?? item?.id ?? null;
+  return item?.department_budget_id ?? null;
 }
 
 function isCustomDepartmentRecord(item) {
@@ -268,9 +268,7 @@ function ManageDepartmentsDialog({
   const isAllocationActive = Boolean(
     selectedBudgetId !== null && selectedDept?.is_allocation_active
   );
-  const canEditMetadata = Boolean(
-    selectedDept && (isCustomSelected || selectedBudgetId !== null)
-  );
+  const canEditDescription = Boolean(selectedDept);
   const canDeactivateSelected = Boolean(
     selectedDept &&
       (isCustomSelected
@@ -299,7 +297,7 @@ function ManageDepartmentsDialog({
   const originalDescription = (selectedDept?.description || "").trim();
   const isDescriptionDirty = Boolean(
     selectedDept &&
-      canEditMetadata &&
+      canEditDescription &&
       (trimmedDescription !== originalDescription ||
         (isCustomSelected && trimmedName !== originalName))
   );
@@ -372,7 +370,7 @@ function ManageDepartmentsDialog({
 
   const handleSaveDescription = async (event) => {
     event.preventDefault();
-    if (!selectedDept || !canEditMetadata || isBusy) {
+    if (!selectedDept || !canEditDescription || isBusy) {
       return;
     }
 
@@ -412,9 +410,9 @@ function ManageDepartmentsDialog({
               description: trimmedDescription,
             }
           )
-        : await updateDepartmentDescription(
+        : await updateBuiltinDepartmentDescription(
             productionId,
-            selectedBudgetId,
+            selectedDept.department_template_id,
             trimmedDescription
           );
 
@@ -776,12 +774,8 @@ function ManageDepartmentsDialog({
                     id={descriptionId}
                     rows={3}
                     maxLength={MAX_DESCRIPTION_LENGTH}
-                    disabled={isBusy || !canEditMetadata}
-                    placeholder={
-                      canEditMetadata
-                        ? "Enter or update department description..."
-                        : "Global template description shown. Save a positive allocation on the Budget screen to customize a production-specific description."
-                    }
+                    disabled={isBusy}
+                    placeholder="Enter or update department description..."
                     value={description}
                     onChange={(event) => {
                       setDescription(event.target.value);
@@ -794,14 +788,6 @@ function ManageDepartmentsDialog({
                     }}
                     className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
                   />
-
-                  {!canEditMetadata && (
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      Global description shown. Save a positive allocation on the
-                      Budget screen first to customize a production-specific
-                      description.
-                    </p>
-                  )}
                 </div>
               )}
 

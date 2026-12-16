@@ -30,6 +30,7 @@ from .services import (
     restore_department_budget,
     restore_production_custom_department,
     soft_delete_department_budget,
+    update_builtin_department_description,
     update_department_budget_description,
     update_production_custom_department,
 )
@@ -235,6 +236,32 @@ class ProductionCustomDepartmentRestoreView(APIView):
         output_serializer = ProductionCustomDepartmentOutputSerializer(
             restored_item
         )
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+
+class BuiltinDepartmentDescriptionUpdateView(APIView):
+    """
+    PATCH: Create, update, or clear a production-specific description override
+    for a global built-in DepartmentTemplate without creating a DepartmentBudget
+    or altering allocation amount / status.
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionBudget]
+
+    def patch(self, request, production_id, template_id):
+        organization = _get_request_organization(request)
+        serializer = DepartmentBudgetDescriptionUpdateSerializer(
+            data=request.data
+        )
+        serializer.is_valid(raise_exception=True)
+
+        updated_item = update_builtin_department_description(
+            production_id,
+            template_id,
+            organization,
+            description=serializer.validated_data["description"],
+        )
+        output_serializer = DepartmentSelectionOutputSerializer(updated_item)
         return Response(output_serializer.data, status=status.HTTP_200_OK)
 
 

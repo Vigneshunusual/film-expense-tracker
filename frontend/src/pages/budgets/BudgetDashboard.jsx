@@ -299,14 +299,10 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     }
   };
 
-  const handleCreateCustomDepartment = async (
-    departmentName,
-    description = ""
-  ) => {
+  const handleCreateCustomDepartment = async (departmentName) => {
     const created = await createCustomDepartment(
       productionId,
-      departmentName,
-      description
+      departmentName
     );
 
     if (!isMountedRef.current) {

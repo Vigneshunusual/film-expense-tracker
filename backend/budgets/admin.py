@@ -4,6 +4,7 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
+    ProductionDepartmentDescription,
 )
 
 
@@ -50,6 +51,26 @@ class ProductionCustomDepartmentAdmin(admin.ModelAdmin):
         return fields
 
 
+@admin.register(ProductionDepartmentDescription)
+class ProductionDepartmentDescriptionAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "production",
+        "department_template",
+        "updated_at",
+    )
+    list_filter = ("production",)
+    search_fields = (
+        "description",
+        "department_template__name",
+        "department_template__code",
+        "production__name",
+        "production__code",
+    )
+    ordering = ("production", "department_template_id", "id")
+    readonly_fields = ("created_at", "updated_at")
+
+
 @admin.register(DepartmentBudget)
 class DepartmentBudgetAdmin(admin.ModelAdmin):
     list_display = (
@@ -68,7 +89,6 @@ class DepartmentBudgetAdmin(admin.ModelAdmin):
     search_fields = (
         "name",
         "code",
-        "description",
         "production__name",
         "production__code",
     )
