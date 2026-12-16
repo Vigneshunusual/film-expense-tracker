@@ -116,7 +116,7 @@ class DepartmentBudgetListCreateView(APIView):
             department_template_id=template_id,
             custom_department_id=custom_id,
             name=serializer.validated_data.get("name", ""),
-            description=serializer.validated_data.get("description", ""),
+            description="",
             sort_order=serializer.validated_data.get("sort_order"),
             reuse_existing_active=True,
             return_created=True,
@@ -165,7 +165,7 @@ class ProductionCustomDepartmentListCreateView(APIView):
             production_id,
             organization,
             name=serializer.validated_data["name"],
-            description=serializer.validated_data.get("description", ""),
+            description="",
             sort_order=serializer.validated_data.get("sort_order"),
         )
         output_serializer = ProductionCustomDepartmentOutputSerializer(

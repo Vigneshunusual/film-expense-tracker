@@ -834,8 +834,8 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
 
         self.client.force_authenticate(user=self.owner)
 
-        # Create custom department with description (leading/trailing spaces trimmed).
-        misc_resp = self.client.post(
+        # Creating custom department with non-empty description is rejected (Manage Departments owns descriptions).
+        desc_on_create = self.client.post(
             f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
             {
                 "name": "Misc",
@@ -846,17 +846,50 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             },
             format="json",
         )
+        self.assertEqual(desc_on_create.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Creating via legacy /departments/ with non-empty description is also rejected.
+        legacy_desc_on_create = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            {
+                "name": "Misc",
+                "description": "Should not be accepted on create",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            legacy_desc_on_create.status_code, status.HTTP_400_BAD_REQUEST
+        )
+
+        # Name-only creation creates identity with empty description, then Manage Departments edits description.
+        misc_resp = self.client.post(
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            {"name": "Misc"},
+            format="json",
+        )
         self.assertEqual(misc_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(misc_resp.data["description"], "")
+        self.assertIsNone(misc_resp.data["department_budget_id"])
+
+        misc_cd_id = misc_resp.data["custom_department_id"]
+        misc_edit = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{misc_cd_id}/",
+            {
+                "description": (
+                    "  General production expenses not covered by "
+                    "predefined departments.  "
+                ),
+            },
+            format="json",
+        )
+        self.assertEqual(misc_edit.status_code, status.HTTP_200_OK)
 
         expected_desc = (
             "General production expenses not covered by predefined departments."
         )
-        self.assertEqual(misc_resp.data["description"], expected_desc)
-        self.assertIsNone(misc_resp.data["department_budget_id"])
+        self.assertEqual(misc_edit.data["description"], expected_desc)
         self.assertEqual(
-            ProductionCustomDepartment.objects.get(
-                pk=misc_resp.data["custom_department_id"]
-            ).description,
+            ProductionCustomDepartment.objects.get(pk=misc_cd_id).description,
             expected_desc,
         )
 
@@ -887,13 +920,10 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             self.camera_tmpl.description,
         )
 
-        # Reject > 1000-character custom description.
-        too_long = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {
-                "name": "Long Desc Unit",
-                "description": "x" * 1001,
-            },
+        # Reject > 1000-character custom description on Manage Departments update.
+        too_long = self.client.patch(
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{misc_cd_id}/",
+            {"description": "x" * 1001},
             format="json",
         )
         self.assertEqual(
@@ -923,15 +953,12 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             original_camera_description,
         )
 
-        # ACCOUNTANT cannot create custom departments with description.
+        # ACCOUNTANT cannot create custom departments or edit descriptions.
         self.client.force_authenticate(user=self.accountant)
 
         acct_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {
-                "name": "Acct Dept",
-                "description": "Denied",
-            },
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            {"name": "Acct Dept"},
             format="json",
         )
         self.assertEqual(
@@ -943,11 +970,8 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         self.client.force_authenticate(user=self.outsider)
 
         outsider_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {
-                "name": "Outsider Dept",
-                "description": "Isolated",
-            },
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            {"name": "Outsider Dept"},
             format="json",
         )
         self.assertEqual(
@@ -985,10 +1009,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         )
         drone_a = self.client.post(
             f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
-            {
-                "name": "Drone Unit",
-                "description": "Initial drone desc",
-            },
+            {"name": "Drone Unit"},
             format="json",
         )
         self.assertEqual(drone_a.status_code, status.HTTP_201_CREATED)
@@ -2001,14 +2022,15 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             status.HTTP_403_FORBIDDEN,
         )
 
-        # OWNER creates "Software" custom department -> NO DepartmentBudget row created.
+        # OWNER creates "Software" custom department (name-only) -> NO DepartmentBudget row created.
         self.client.force_authenticate(user=self.owner)
         created = self.client.post(
             custom_url,
-            {"name": "Software", "description": "Software department"},
+            {"name": "Software"},
             format="json",
         )
         self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(created.data["description"], "")
         cd_id = created.data["custom_department_id"]
         self.assertEqual(created.data["department_key"], f"CD:{cd_id}")
         self.assertEqual(created.data["source_type"], "CUSTOM")
@@ -2453,10 +2475,24 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             department_template=self.lighting_tmpl,
         )
 
-        # Schedule service resolves the production-specific built-in override seamlessly.
-        sched_depts = list_available_schedule_departments(
-            self.movie_a.id, self.org
+        # Schedule service resolves the production-specific built-in override without N+1 queries.
+        extra_tmpl = DepartmentTemplate.objects.get(code="FOOD")
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            department_template=extra_tmpl,
+            name=extra_tmpl.name,
+            allocated_amount=Decimal("25000.00"),
+            sort_order=extra_tmpl.sort_order,
         )
+        ProductionDepartmentDescription.objects.create(
+            production=self.movie_a,
+            department_template=extra_tmpl,
+            description="Food truck catering override",
+        )
+        with self.assertNumQueries(3):
+            sched_depts = list_available_schedule_departments(
+                self.movie_a.id, self.org
+            )
         sched_lighting = next(
             d
             for d in sched_depts
@@ -2465,6 +2501,15 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(
             sched_lighting["description"],
             "Persisted across allocation",
+        )
+        sched_food = next(
+            d
+            for d in sched_depts
+            if d["department_template_id"] == extra_tmpl.id
+        )
+        self.assertEqual(
+            sched_food["description"],
+            "Food truck catering override",
         )
 
         # Update description after allocation -> allocation & status stay unchanged.
@@ -2492,6 +2537,48 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(inact_alloc_desc.status_code, status.HTTP_200_OK)
         self.assertFalse(inact_alloc_desc.data["is_allocation_active"])
         self.assertEqual(inact_alloc_desc.data["allocated_amount"], "120000.00")
+
+        # Globally inactive built-in template with an existing override remains listed and editable in Manage Departments.
+        sound_tmpl = DepartmentTemplate.objects.get(code="SOUND")
+        ProductionDepartmentDescription.objects.create(
+            production=self.movie_a,
+            department_template=sound_tmpl,
+            description="Initial sound override",
+        )
+        DepartmentTemplate.objects.filter(pk=sound_tmpl.pk).update(
+            is_active=False
+        )
+        try:
+            manage_list = self.client.get(depts_a_url)
+            self.assertEqual(manage_list.status_code, status.HTTP_200_OK)
+            sound_item = next(
+                (
+                    d
+                    for d in manage_list.data
+                    if d["department_template_id"] == sound_tmpl.id
+                ),
+                None,
+            )
+            self.assertIsNotNone(sound_item)
+            self.assertEqual(sound_item["status"], "INACTIVE")
+            self.assertIsNone(sound_item["department_budget_id"])
+
+            sound_edit = self.client.patch(
+                f"/api/productions/{self.movie_a.id}/budgets/"
+                f"builtin-departments/{sound_tmpl.id}/description/",
+                {"description": "Updated inactive global built-in"},
+                format="json",
+            )
+            self.assertEqual(sound_edit.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                sound_edit.data["description"],
+                "Updated inactive global built-in",
+            )
+            self.assertIsNone(sound_edit.data["department_budget_id"])
+        finally:
+            DepartmentTemplate.objects.filter(pk=sound_tmpl.pk).update(
+                is_active=True
+            )
 
         # 4. Custom department created with name only -> empty description, editable regardless of allocation/status.
         custom_created = self.client.post(

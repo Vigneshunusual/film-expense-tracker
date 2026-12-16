@@ -238,7 +238,12 @@ class ProductionCustomDepartmentCreateSerializer(serializers.Serializer):
         return cleaned
 
     def validate_description(self, value):
-        return (value or "").strip()
+        cleaned = (value or "").strip()
+        if cleaned:
+            raise serializers.ValidationError(
+                "Custom department descriptions can only be added or edited in Manage Departments."
+            )
+        return ""
 
 
 class ProductionCustomDepartmentUpdateSerializer(serializers.Serializer):
@@ -322,17 +327,17 @@ class DepartmentBudgetCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Provide exactly one of department_template_id, custom_department_id, or a custom department name."
             )
-        if (template_id is not None or custom_id is not None) and cleaned_description:
+        if cleaned_description:
             raise serializers.ValidationError(
                 {
                     "description": (
-                        "Description can only be provided when creating a custom department."
+                        "Department descriptions can only be added or edited in Manage Departments."
                     )
                 }
             )
 
         attrs["name"] = cleaned_name
-        attrs["description"] = cleaned_description
+        attrs["description"] = ""
         return attrs
 
 

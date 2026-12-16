@@ -21,7 +21,10 @@ from django.db.models.functions import Lower, Trim
 from rest_framework.exceptions import NotFound, ValidationError
 
 from budgets.models import DepartmentBudget, DepartmentTemplate
-from budgets.services import resolve_department_description
+from budgets.services import (
+    get_builtin_description_map,
+    resolve_department_description,
+)
 from productions.models import Production
 
 from .models import (
@@ -600,9 +603,10 @@ def list_available_schedule_departments(production_id, organization):
             production=production,
             is_active=True,
         )
-        .select_related("department_template")
+        .select_related("department_template", "custom_department")
         .order_by("sort_order", "name")
     )
+    override_map = get_builtin_description_map(production)
     return [
         {
             "id": dept.id,
@@ -612,7 +616,10 @@ def list_available_schedule_departments(production_id, organization):
             "is_custom": dept.department_template_id is None,
             "name": dept.name,
             "code": dept.code,
-            "description": resolve_department_description(dept),
+            "description": resolve_department_description(
+                dept,
+                override_map=override_map,
+            ),
             "sort_order": dept.sort_order,
         }
         for dept in dept_budgets

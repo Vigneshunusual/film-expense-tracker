@@ -156,6 +156,7 @@ function formatDepartmentOptionLabel(dept) {
 function ManageDepartmentsDialog({
   productionId,
   productionName = "",
+  isReadOnly = false,
   onClose,
   onDepartmentMutated,
   onNotify,
@@ -268,15 +269,17 @@ function ManageDepartmentsDialog({
   const isAllocationActive = Boolean(
     selectedBudgetId !== null && selectedDept?.is_allocation_active
   );
-  const canEditDescription = Boolean(selectedDept);
+  const canEditDescription = Boolean(selectedDept && !isReadOnly);
   const canDeactivateSelected = Boolean(
     selectedDept &&
+      !isReadOnly &&
       (isCustomSelected
         ? isCustomIdentityActive
         : selectedStatus === "ACTIVE" && selectedBudgetId !== null)
   );
   const canRestoreSelected = Boolean(
     selectedDept &&
+      !isReadOnly &&
       selectedStatus === "INACTIVE" &&
       ((isCustomSelected && !isCustomIdentityActive) ||
         (selectedBudgetId !== null &&
@@ -370,7 +373,7 @@ function ManageDepartmentsDialog({
 
   const handleSaveDescription = async (event) => {
     event.preventDefault();
-    if (!selectedDept || !canEditDescription || isBusy) {
+    if (!selectedDept || !canEditDescription || isReadOnly || isBusy) {
       return;
     }
 
@@ -454,7 +457,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleRequestDelete = () => {
-    if (!canDeactivateSelected || isBusy) {
+    if (!canDeactivateSelected || isReadOnly || isBusy) {
       return;
     }
 
@@ -486,7 +489,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleConfirmDelete = async () => {
-    if (!canDeactivateSelected || isBusy) {
+    if (!canDeactivateSelected || isReadOnly || isBusy) {
       return;
     }
     if (!isCustomSelected && selectedBudgetId === null) {
@@ -542,7 +545,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleRestore = async () => {
-    if (!selectedDept || selectedStatus !== "INACTIVE" || isBusy) {
+    if (!canRestoreSelected || isReadOnly || isBusy) {
       return;
     }
 
@@ -698,6 +701,20 @@ function ManageDepartmentsDialog({
             </div>
           ) : (
             <form onSubmit={handleSaveDescription} className="mt-4 space-y-4">
+              {isReadOnly && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-xl border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground"
+                >
+                  <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                  <span>
+                    This budget is read-only. You can view department details,
+                    but changes require Owner or Manager access on an editable
+                    production.
+                  </span>
+                </div>
+              )}
+
               {/* Select Department */}
               <div>
                 <label
@@ -738,7 +755,7 @@ function ManageDepartmentsDialog({
                     id={nameInputId}
                     type="text"
                     maxLength={MAX_NAME_LENGTH}
-                    disabled={isBusy}
+                    disabled={isBusy || isReadOnly}
                     placeholder="Enter custom department name..."
                     value={departmentName}
                     onChange={(event) => {
@@ -774,7 +791,7 @@ function ManageDepartmentsDialog({
                     id={descriptionId}
                     rows={3}
                     maxLength={MAX_DESCRIPTION_LENGTH}
-                    disabled={isBusy}
+                    disabled={isBusy || isReadOnly}
                     placeholder="Enter or update department description..."
                     value={description}
                     onChange={(event) => {
@@ -858,7 +875,9 @@ function ManageDepartmentsDialog({
 
                   <button
                     type="submit"
-                    disabled={isBusy || !selectedDept || !isDescriptionDirty}
+                    disabled={
+                      isBusy || isReadOnly || !selectedDept || !isDescriptionDirty
+                    }
                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {activeAction === "save" && (

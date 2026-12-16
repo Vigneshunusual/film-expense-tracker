@@ -504,6 +504,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
         isOpen={isManageModalOpen}
         productionId={productionId}
         productionName={summary?.production_name || selectedProduction.name}
+        isReadOnly={isReadOnly}
         onClose={() => setIsManageModalOpen(false)}
         onDepartmentMutated={handleDepartmentsMutated}
         onNotify={handleManageNotify}

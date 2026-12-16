@@ -404,7 +404,7 @@ def _get_production_custom_department_or_404(production, custom_dept_id):
     return custom_dept
 
 
-def _builtin_description_map(production):
+def get_builtin_description_map(production):
     return {
         template_id: (desc or "").strip()
         for template_id, desc in ProductionDepartmentDescription.objects.filter(
@@ -412,6 +412,10 @@ def _builtin_description_map(production):
         ).values_list("department_template_id", "description")
         if (desc or "").strip()
     }
+
+
+def _builtin_description_map(production):
+    return get_builtin_description_map(production)
 
 
 def resolve_department_description(dept, *, override_map=None):
@@ -870,6 +874,15 @@ def list_production_department_budgets(production_id, organization):
         .order_by("sort_order", "name")
     )
 
+    inactive_override_templates = list(
+        DepartmentTemplate.objects.filter(
+            is_active=False,
+            id__in=builtin_desc_map.keys(),
+        )
+        .exclude(id__in=represented_template_ids)
+        .order_by("sort_order", "name")
+    )
+
     unallocated_customs = list(
         ProductionCustomDepartment.objects.filter(production=production)
         .exclude(id__in=budget_by_custom_id.keys())
@@ -888,6 +901,35 @@ def list_production_department_budgets(production_id, organization):
             active_entries.append(item)
         else:
             inactive_entries.append(item)
+
+    for tmpl in inactive_override_templates:
+        inactive_entries.append(
+            {
+                "id": None,
+                "department_budget_id": None,
+                "department_key": f"DT:{tmpl.id}",
+                "source_type": "BUILTIN",
+                "production_id": production.id,
+                "department_template_id": tmpl.id,
+                "custom_department_id": None,
+                "name": tmpl.name,
+                "code": tmpl.code,
+                "description": (
+                    builtin_desc_map.get(tmpl.id)
+                    or (tmpl.description or "").strip()
+                ),
+                "is_custom": False,
+                "has_budget_allocation": False,
+                "allocated_amount": None,
+                "is_active": False,
+                "is_department_active": False,
+                "is_allocation_active": False,
+                "status": "INACTIVE",
+                "sort_order": tmpl.sort_order,
+                "created_at": None,
+                "updated_at": None,
+            }
+        )
 
     for custom_dept in unallocated_customs:
         item = {
