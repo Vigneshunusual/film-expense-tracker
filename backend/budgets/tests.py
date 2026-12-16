@@ -1369,6 +1369,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
         constraint_removed = False
         code_constraint = None
         Budget0007 = None
+        created_budget_ids = []
         try:
             executor.migrate([("budgets", "0007_unique_dept_budget_name_ci")])
             executor.loader.build_graph()
@@ -1407,6 +1408,8 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 code="",
                 allocated_amount=Decimal("10000.00"),
             )
+            created_budget_ids.append(blank_1.pk)
+
             blank_2 = Budget0007.objects.create(
                 production=prod,
                 department_template=None,
@@ -1414,6 +1417,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 code="",
                 allocated_amount=Decimal("20000.00"),
             )
+            created_budget_ids.append(blank_2.pk)
 
             executor.loader.build_graph()
             with self.assertRaises(RuntimeError) as ctx:
@@ -1428,9 +1432,9 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
             msg = str(ctx.exception)
             self.assertIn(f"production_id={prod.id}", msg)
             self.assertIn(f"[{blank_1.id}, {blank_2.id}]", msg)
-
-            Budget0007.objects.filter(pk__in=[blank_1.pk, blank_2.pk]).delete()
         finally:
+            if Budget0007 is not None and created_budget_ids:
+                Budget0007.objects.filter(pk__in=created_budget_ids).delete()
             if (
                 constraint_removed
                 and Budget0007 is not None
