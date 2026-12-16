@@ -797,6 +797,217 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
         self.leo_camera_budget.refresh_from_db()
         self.assertEqual(self.leo_camera_budget.allocated_amount, Decimal("1000000.00"))
 
+    def test_inactive_custom_department_blocked_for_new_schedule_ops_but_history_readable(
+        self,
+    ):
+        self.client.force_authenticate(self.owner)
+
+        # 1. Create custom department and save a ₹0.00 DepartmentBudget record.
+        custom_resp = self.client.post(
+            f"/api/productions/{self.leo.id}/budgets/custom-departments/",
+            {"name": "Aerial Rig"},
+            format="json",
+        )
+        self.assertEqual(custom_resp.status_code, status.HTTP_201_CREATED)
+        aerial_cd_id = custom_resp.data["custom_department_id"]
+
+        aerial_cd = ProductionCustomDepartment.objects.get(pk=aerial_cd_id)
+        aerial_budget = DepartmentBudget.objects.create(
+            production=self.leo,
+            custom_department=aerial_cd,
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+            sort_order=aerial_cd.sort_order,
+        )
+
+        # 2. Record historical Schedule usage (Day 1 department + item, custom subcategory, shared cost)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Inactive Custom Guard Schedule", "planned_days_count": 2},
+            format="json",
+        ).data
+        sid = sched["id"]
+        day1_id = sched["days"][0]["id"]
+        day2_id = sched["days"][1]["id"]
+
+        hist_dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": aerial_budget.id},
+            format="json",
+        )
+        self.assertEqual(hist_dd.status_code, status.HTTP_201_CREATED)
+        hist_dd_id = hist_dd.data["id"]
+
+        hist_sub = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/subcategories/",
+            ),
+            {"name": "Historical Cable Cam"},
+            format="json",
+        )
+        self.assertEqual(hist_sub.status_code, status.HTTP_201_CREATED)
+        hist_sub_id = hist_sub.data["id"]
+
+        hist_item = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/subcategories/{hist_sub_id}/items/",
+            ),
+            {
+                "item_name": "Historical Rig Package",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "12000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(hist_item.status_code, status.HTTP_201_CREATED)
+
+        hist_shared = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "custom_subcategory_name": "Historical Generator",
+                "title": "Historical Shared Rig",
+                "total_amount": "4000.00",
+                "allocations": [
+                    {"shooting_day_id": day1_id, "allocated_amount": "4000.00"}
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(hist_shared.status_code, status.HTTP_201_CREATED)
+
+        # 3. Deactivate custom department via Budget API (DepartmentBudget.is_active stays True).
+        deact = self.client.delete(
+            f"/api/productions/{self.leo.id}/budgets/custom-departments/{aerial_cd_id}/"
+        )
+        self.assertEqual(deact.status_code, status.HTTP_200_OK)
+        self.assertFalse(deact.data["is_department_active"])
+        aerial_budget.refresh_from_db()
+        self.assertTrue(aerial_budget.is_active)
+
+        # 4. Excluded from available Schedule departments.
+        avail_after_deact = self.client.get(
+            self._schedules_url(self.leo.id, "departments/")
+        )
+        self.assertEqual(avail_after_deact.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            aerial_budget.id,
+            [d["department_budget_id"] for d in avail_after_deact.data],
+        )
+
+        # 5. Rejected when adding to another shooting day (Day 2).
+        add_day2 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day2_id}/departments/"),
+            {"department_budget_id": aerial_budget.id},
+            format="json",
+        )
+        self.assertEqual(add_day2.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("DEPARTMENT_BUDGET_NOT_FOUND", str(add_day2.data))
+
+        # 6. Rejected when creating a new custom subcategory under it.
+        new_csub = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "name": "Blocked New Subcat",
+            },
+            format="json",
+        )
+        self.assertEqual(new_csub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("DEPARTMENT_BUDGET_NOT_FOUND", str(new_csub.data))
+
+        # 7. Rejected as a new shared-cost target.
+        new_shared = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "custom_subcategory_name": "Blocked Shared Sub",
+                "title": "Blocked Shared Cost",
+                "total_amount": "5000.00",
+                "allocations": [
+                    {"shooting_day_id": day2_id, "allocated_amount": "5000.00"}
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(new_shared.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("DEPARTMENT_BUDGET_NOT_FOUND", str(new_shared.data))
+
+        # 8. Historical Schedule records remain completely readable & intact.
+        sched_read = self.client.get(self._schedules_url(self.leo.id, f"{sid}/"))
+        self.assertEqual(sched_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            Decimal(sched_read.data["estimated_total"]), Decimal("16000.00")
+        )
+        day_dept_read = self.client.get(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/estimate/",
+            )
+        )
+        self.assertEqual(day_dept_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            Decimal(day_dept_read.data["department_total"]), Decimal("16000.00")
+        )
+        comp_read = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/comparison/")
+        )
+        self.assertEqual(comp_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            Decimal(comp_read.data["summary"]["original_estimate"]),
+            Decimal("16000.00"),
+        )
+
+        # 9. Restoring the custom department restores Schedule availability and selection.
+        restored = self.client.post(
+            f"/api/productions/{self.leo.id}/budgets/custom-departments/{aerial_cd_id}/restore/"
+        )
+        self.assertEqual(restored.status_code, status.HTTP_200_OK)
+        self.assertTrue(restored.data["is_department_active"])
+
+        avail_after_restore = self.client.get(
+            self._schedules_url(self.leo.id, "departments/")
+        )
+        self.assertEqual(avail_after_restore.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            aerial_budget.id,
+            [d["department_budget_id"] for d in avail_after_restore.data],
+        )
+
+        add_day2_ok = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day2_id}/departments/"),
+            {"department_budget_id": aerial_budget.id},
+            format="json",
+        )
+        self.assertEqual(add_day2_ok.status_code, status.HTTP_201_CREATED)
+
+        new_csub_ok = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "name": "Restored Subcat",
+            },
+            format="json",
+        )
+        self.assertEqual(new_csub_ok.status_code, status.HTTP_201_CREATED)
+
+        new_shared_ok = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "custom_subcategory_name": "Restored Shared Sub",
+                "title": "Restored Shared Cost",
+                "total_amount": "5000.00",
+                "allocations": [
+                    {"shooting_day_id": day2_id, "allocated_amount": "5000.00"}
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(new_shared_ok.status_code, status.HTTP_201_CREATED)
+
 
 class EstimateCalculationAndTotalsTest(ScheduleModuleAPITestBase):
     def test_all_six_calculation_modes_and_validations(self):

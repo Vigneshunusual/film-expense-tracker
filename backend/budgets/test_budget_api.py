@@ -2373,6 +2373,54 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertNotIn(f"CD:{vfx_cd.id}", unalloc_keys)
         self.assertNotIn(f"CD:{retired_cd.id}", unalloc_keys)
 
+        # Deactivating a custom department that has an active ₹0.00 DepartmentBudget
+        # excludes it from summary.department_count while preserving historical
+        # allocation totals for any remaining active DepartmentBudget records.
+        zero_custom_cd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            name="Zero Active Custom",
+            is_active=True,
+            sort_order=640,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=zero_custom_cd,
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+            sort_order=640,
+        )
+        before_deact = self.client.get(overview_url)
+        self.assertEqual(before_deact.status_code, status.HTTP_200_OK)
+        self.assertEqual(before_deact.data["summary"]["department_count"], 2)
+        self.assertEqual(
+            before_deact.data["summary"]["total_allocated"], "30000.00"
+        )
+
+        deact_resp = self.client.delete(
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{zero_custom_cd.id}/"
+        )
+        self.assertEqual(deact_resp.status_code, status.HTTP_200_OK)
+
+        after_deact = self.client.get(overview_url)
+        self.assertEqual(after_deact.status_code, status.HTTP_200_OK)
+        self.assertEqual(after_deact.data["summary"]["department_count"], 1)
+        self.assertEqual(
+            after_deact.data["summary"]["total_allocated"], "30000.00"
+        )
+
+        # Even if an inactive custom identity carries a legacy active non-zero
+        # allocation, total_allocated preserves that amount while department_count
+        # counts only active department identities.
+        ProductionCustomDepartment.objects.filter(pk=vfx_cd.id).update(
+            is_active=False
+        )
+        hist_check = self.client.get(overview_url)
+        self.assertEqual(hist_check.status_code, status.HTTP_200_OK)
+        self.assertEqual(hist_check.data["summary"]["department_count"], 0)
+        self.assertEqual(
+            hist_check.data["summary"]["total_allocated"], "30000.00"
+        )
+
     def test_builtin_description_independent_of_allocation_and_schedule_compat(
         self,
     ):

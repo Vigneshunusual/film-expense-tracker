@@ -17,7 +17,7 @@ atomic transaction before validating status permissions and total budget limits.
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Max, Sum
+from django.db.models import Max, Q, Sum
 from django.db.models.functions import Lower, Trim
 from rest_framework.exceptions import NotFound, ValidationError
 
@@ -529,10 +529,18 @@ def _build_budget_summary(
         total_allocated = get_production_allocated_total(production.pk)
 
     if department_count is None:
-        department_count = DepartmentBudget.objects.filter(
-            production=production,
-            is_active=True,
-        ).count()
+        department_count = (
+            DepartmentBudget.objects.filter(
+                production=production,
+                is_active=True,
+                custom_department__is_active=True,
+            )
+            .filter(
+                Q(custom_department__department_template__isnull=True)
+                | Q(custom_department__department_template__is_active=True)
+            )
+            .count()
+        )
 
     unallocated = (
         production.total_budget - total_allocated
@@ -636,11 +644,20 @@ def get_production_budget_overview(
         (row.allocated_amount for row in active_dept_rows),
         ZERO,
     )
+    active_identity_count = sum(
+        1
+        for row in active_dept_rows
+        if (
+            row.custom_department.is_active
+            if row.custom_department.department_template_id is None
+            else row.custom_department.department_template.is_active
+        )
+    )
 
     summary = _build_budget_summary(
         production,
         total_allocated=total_allocated,
-        department_count=len(active_dept_rows),
+        department_count=active_identity_count,
     )
 
     entries = []

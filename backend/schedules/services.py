@@ -592,19 +592,37 @@ def get_schedule_library(department_template_id=None):
     ]
 
 
+def _active_schedule_department_budgets_qs(production):
+    """
+    Return DepartmentBudget rows eligible for new Schedule operations:
+    allocation is active, production matches, and underlying department identity
+    (custom ProductionCustomDepartment or global DepartmentTemplate) is active.
+    """
+    return (
+        DepartmentBudget.objects.filter(
+            production=production,
+            is_active=True,
+            custom_department__is_active=True,
+        )
+        .filter(
+            Q(custom_department__department_template__isnull=True)
+            | Q(custom_department__department_template__is_active=True)
+        )
+        .select_related("custom_department__department_template")
+    )
+
+
 def list_available_schedule_departments(production_id, organization):
     """
     Retrieve all active production departments (built-in and custom) from
     budgets.DepartmentBudget without reading or modifying allocated_amount.
+    Excludes departments whose underlying identity has been deactivated.
     """
     production = _get_production_or_404(production_id, organization)
     dept_budgets = list(
-        DepartmentBudget.objects.filter(
-            production=production,
-            is_active=True,
+        _active_schedule_department_budgets_qs(production).order_by(
+            "sort_order", "id"
         )
-        .select_related("custom_department__department_template")
-        .order_by("sort_order", "id")
     )
     dept_budgets.sort(
         key=lambda dept: (dept.sort_order, (dept.name or "").lower(), dept.id)
@@ -781,14 +799,8 @@ def create_production_custom_subcategory(
     """
     production = _lock_writable_production(production_id, organization)
     dept_budget = (
-        DepartmentBudget.objects.select_related(
-            "custom_department__department_template"
-        )
-        .filter(
-            pk=department_budget_id,
-            production=production,
-            is_active=True,
-        )
+        _active_schedule_department_budgets_qs(production)
+        .filter(pk=department_budget_id)
         .first()
     )
     if dept_budget is None:
@@ -2008,14 +2020,8 @@ def add_department_to_shooting_day(
     _ensure_day_writable(day)
 
     dept_budget = (
-        DepartmentBudget.objects.select_related(
-            "custom_department__department_template"
-        )
-        .filter(
-            pk=department_budget_id,
-            production=production,
-            is_active=True,
-        )
+        _active_schedule_department_budgets_qs(production)
+        .filter(pk=department_budget_id)
         .first()
     )
     if dept_budget is None:
@@ -3684,14 +3690,8 @@ def _resolve_shared_cost_targets(
         )
 
     dept_budget = (
-        DepartmentBudget.objects.select_related(
-            "custom_department__department_template"
-        )
-        .filter(
-            pk=dept_budget_id,
-            production=production,
-            is_active=True,
-        )
+        _active_schedule_department_budgets_qs(production)
+        .filter(pk=dept_budget_id)
         .first()
     )
     if dept_budget is None:
