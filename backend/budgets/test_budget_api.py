@@ -13,7 +13,6 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
-    ProductionDepartmentDescription,
 )
 from .services import NOT_CONFIGURED_MESSAGE
 
@@ -122,6 +121,42 @@ class BudgetModuleAPITestBase(APITestCase):
         self.camera_tmpl = DepartmentTemplate.objects.get(code="CAMERA")
         self.food_tmpl = DepartmentTemplate.objects.get(code="FOOD")
         self.lighting_tmpl = DepartmentTemplate.objects.get(code="LIGHTING")
+
+    def _create_builtin_budget(
+        self,
+        production,
+        template,
+        *,
+        description="",
+        allocated_amount=Decimal("0.00"),
+        is_active=True,
+        sort_order=None,
+    ):
+        identity, _ = ProductionCustomDepartment.objects.get_or_create(
+            production=production,
+            department_template=template,
+            defaults={
+                "name": "",
+                "code": "",
+                "description": description,
+                "is_active": True,
+                "sort_order": (
+                    sort_order if sort_order is not None else template.sort_order
+                ),
+            },
+        )
+        if description and identity.description != description:
+            identity.description = description
+            identity.save(update_fields=["description", "updated_at"])
+        return DepartmentBudget.objects.create(
+            production=production,
+            custom_department=identity,
+            allocated_amount=allocated_amount,
+            is_active=is_active,
+            sort_order=(
+                sort_order if sort_order is not None else template.sort_order
+            ),
+        )
 
 
 class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
@@ -301,7 +336,7 @@ class BudgetPermissionAndTenantIsolationAPITests(BudgetModuleAPITestBase):
         )
         dept_id = DepartmentBudget.objects.get(
             production=self.movie_a,
-            department_template=self.camera_tmpl,
+            custom_department__department_template=self.camera_tmpl,
         ).id
 
         # The department list endpoint returns ACTIVE records plus NOT_ADDED templates.
@@ -512,7 +547,6 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         other_dept = DepartmentBudget.objects.create(
             production=self.other_movie,
             custom_department=other_cd,
-            name="Rival Unit",
         )
 
         self.client.force_authenticate(user=self.owner)
@@ -531,7 +565,7 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         )
         cam_id = DepartmentBudget.objects.get(
             production=self.movie_a,
-            department_template=self.camera_tmpl,
+            custom_department__department_template=self.camera_tmpl,
         ).id
 
         # Reject empty departments list, negative, > 2 decimals, new zero, and foreign IDs.
@@ -622,7 +656,7 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         self.assertFalse(
             DepartmentBudget.objects.filter(
                 production=self.movie_a,
-                department_template=self.food_tmpl,
+                custom_department__department_template=self.food_tmpl,
             ).exists()
         )
 
@@ -662,10 +696,9 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         self.assertEqual(new_zero.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("ZERO_ALLOCATION_NOT_ALLOWED", str(new_zero.data))
 
-        existing_zero = DepartmentBudget.objects.create(
-            production=self.movie_unconfigured,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        existing_zero = self._create_builtin_budget(
+            self.movie_unconfigured,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
         )
         save_zero = self.client.patch(
@@ -829,7 +862,6 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         legacy_custom = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=legacy_cd,
-            name="Legacy Custom",
         )
 
         self.client.force_authenticate(user=self.owner)
@@ -993,17 +1025,15 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             f"/api/productions/{self.movie_b.id}/budgets/departments/"
         )
 
-        cam_a = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        cam_a = self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             sort_order=self.camera_tmpl.sort_order,
         )
-        cam_b = DepartmentBudget.objects.create(
-            production=self.movie_b,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        cam_b = self._create_builtin_budget(
+            self.movie_b,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             sort_order=self.camera_tmpl.sort_order,
         )
@@ -1122,31 +1152,24 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
             f"/api/productions/{self.movie_b.id}/budgets/departments/"
         )
 
-        cam_a = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
-            allocated_amount=Decimal("0.00"),
-            is_active=True,
-            sort_order=self.camera_tmpl.sort_order,
-        )
-        ProductionDepartmentDescription.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
+        cam_a = self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
             description="Movie A Camera override",
-        )
-        cam_b = DepartmentBudget.objects.create(
-            production=self.movie_b,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=self.camera_tmpl.sort_order,
         )
-        food_a = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.food_tmpl,
-            name=self.food_tmpl.name,
+        cam_b = self._create_builtin_budget(
+            self.movie_b,
+            self.camera_tmpl,
+            allocated_amount=Decimal("0.00"),
+            is_active=True,
+            sort_order=self.camera_tmpl.sort_order,
+        )
+        food_a = self._create_builtin_budget(
+            self.movie_a,
+            self.food_tmpl,
             allocated_amount=Decimal("250000.00"),
             is_active=True,
             sort_order=self.food_tmpl.sort_order,
@@ -1160,7 +1183,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         drone_a = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=drone_cd,
-            name="Drone Unit",
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=500,
@@ -1324,10 +1346,9 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         )
 
         # Legacy inactive record with non-zero allocation cannot be restored.
-        legacy_nonzero = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.lighting_tmpl,
-            name=self.lighting_tmpl.name,
+        legacy_nonzero = self._create_builtin_budget(
+            self.movie_a,
+            self.lighting_tmpl,
             allocated_amount=Decimal("50000.00"),
             is_active=False,
         )
@@ -1382,31 +1403,27 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
     def test_manage_departments_permissions_cross_production_and_readonly_status(
         self,
     ):
-        dept_a = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        dept_a = self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=True,
         )
-        dept_b = DepartmentBudget.objects.create(
-            production=self.movie_b,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        dept_b = self._create_builtin_budget(
+            self.movie_b,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=True,
         )
-        completed_dept = DepartmentBudget.objects.create(
-            production=self.movie_completed,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        completed_dept = self._create_builtin_budget(
+            self.movie_completed,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=True,
         )
-        archived_dept = DepartmentBudget.objects.create(
-            production=self.movie_archived,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        archived_dept = self._create_builtin_budget(
+            self.movie_archived,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=False,
         )
@@ -1601,10 +1618,9 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertIsNone(first_virtual["updated_at"])
 
         # Add mixed ACTIVE and INACTIVE built-in + custom records.
-        DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name=self.camera_tmpl.name,
+        self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=self.camera_tmpl.sort_order,
@@ -1618,15 +1634,13 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=aerial_cd,
-            name="Aerial Rig",
             allocated_amount=Decimal("0.00"),
             is_active=True,
             sort_order=500,
         )
-        inactive_lighting = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.lighting_tmpl,
-            name=self.lighting_tmpl.name,
+        inactive_lighting = self._create_builtin_budget(
+            self.movie_a,
+            self.lighting_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=False,
             sort_order=self.lighting_tmpl.sort_order,
@@ -1640,7 +1654,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=stunt_cd,
-            name="Stunt Rig",
             allocated_amount=Decimal("0.00"),
             is_active=False,
             sort_order=510,
@@ -1746,7 +1759,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         self.assertEqual(
             DepartmentBudget.objects.filter(
                 production=self.movie_a,
-                department_template=self.lighting_tmpl,
+                custom_department__department_template=self.lighting_tmpl,
             ).count(),
             0,
         )
@@ -1766,7 +1779,7 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         )
         lighting_budget = DepartmentBudget.objects.get(
             production=self.movie_a,
-            department_template=self.lighting_tmpl,
+            custom_department__department_template=self.lighting_tmpl,
         )
 
         patched = self.client.patch(
@@ -1823,7 +1836,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=drone_cd,
-            name="Drone Unit",
             allocated_amount=Decimal("0.00"),
             is_active=True,
         )
@@ -1835,23 +1847,20 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=stunt_cd,
-            name="Stunt Crew",
             allocated_amount=Decimal("0.00"),
             is_active=False,
         )
-        inactive_food = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.food_tmpl,
-            name=self.food_tmpl.name,
+        inactive_food = self._create_builtin_budget(
+            self.movie_a,
+            self.food_tmpl,
             allocated_amount=Decimal("0.00"),
             is_active=False,
             sort_order=self.food_tmpl.sort_order,
         )
         # Legacy inactive built-in with non-zero allocation.
-        legacy_lighting = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.lighting_tmpl,
-            name=self.lighting_tmpl.name,
+        legacy_lighting = self._create_builtin_budget(
+            self.movie_a,
+            self.lighting_tmpl,
             allocated_amount=Decimal("50000.00"),
             is_active=False,
             sort_order=self.lighting_tmpl.sort_order,
@@ -1922,8 +1931,6 @@ class ManageDepartmentsAPITests(BudgetModuleAPITestBase):
         conflicting_custom = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=conflicting_cd,
-            name="Sound",
-            code="CUSTOM_SOUND_CONFLICT",
             allocated_amount=Decimal("0.00"),
             is_active=False,
         )
@@ -2225,19 +2232,15 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         software_inactive_budget = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=software_cd,
-            name="Software",
-            code="SOFTWARE",
             allocated_amount=Decimal("50000.00"),
             is_active=False,
             sort_order=600,
         )
 
         # 2. Active built-in identity with inactive historical allocation (₹20,000)
-        lighting_inactive_budget = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.lighting_tmpl,
-            name=self.lighting_tmpl.name,
-            code=self.lighting_tmpl.code,
+        lighting_inactive_budget = self._create_builtin_budget(
+            self.movie_a,
+            self.lighting_tmpl,
             allocated_amount=Decimal("20000.00"),
             is_active=False,
             sort_order=self.lighting_tmpl.sort_order,
@@ -2263,8 +2266,6 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         vfx_active_budget = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=vfx_cd,
-            name="VFX Unit",
-            code="VFX_UNIT",
             allocated_amount=Decimal("30000.00"),
             is_active=True,
             sort_order=620,
@@ -2281,8 +2282,6 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=retired_cd,
-            name="Retired Rig",
-            code="RETIRED_RIG",
             allocated_amount=Decimal("10000.00"),
             is_active=False,
             sort_order=630,
@@ -2445,7 +2444,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(cleared_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(cleared_resp.data["description"], original_tmpl_desc)
         self.assertFalse(
-            ProductionDepartmentDescription.objects.filter(
+            ProductionCustomDepartment.objects.filter(
                 production=self.movie_a,
                 department_template=self.lighting_tmpl,
             ).exists()
@@ -2472,24 +2471,19 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(alloc_resp.status_code, status.HTTP_200_OK)
         lighting_db = DepartmentBudget.objects.get(
             production=self.movie_a,
-            department_template=self.lighting_tmpl,
+            custom_department__department_template=self.lighting_tmpl,
         )
 
         # Schedule service resolves the production-specific built-in override without N+1 queries.
         extra_tmpl = DepartmentTemplate.objects.get(code="FOOD")
-        DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=extra_tmpl,
-            name=extra_tmpl.name,
+        self._create_builtin_budget(
+            self.movie_a,
+            extra_tmpl,
+            description="Food truck catering override",
             allocated_amount=Decimal("25000.00"),
             sort_order=extra_tmpl.sort_order,
         )
-        ProductionDepartmentDescription.objects.create(
-            production=self.movie_a,
-            department_template=extra_tmpl,
-            description="Food truck catering override",
-        )
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(2):
             sched_depts = list_available_schedule_departments(
                 self.movie_a.id, self.org
             )
@@ -2540,7 +2534,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
 
         # Globally inactive built-in template with an existing override remains listed and editable in Manage Departments.
         sound_tmpl = DepartmentTemplate.objects.get(code="SOUND")
-        ProductionDepartmentDescription.objects.create(
+        ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             department_template=sound_tmpl,
             description="Initial sound override",
@@ -2696,4 +2690,31 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
                 format="json",
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
+        )
+
+        # 6. Built-in ProductionCustomDepartment links are excluded from /custom-departments/ endpoints.
+        lighting_builtin_pcd = ProductionCustomDepartment.objects.get(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+        )
+        self.client.force_authenticate(user=self.owner)
+        custom_list = self.client.get(f"{custom_a_url}?include_inactive=true")
+        self.assertEqual(custom_list.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            lighting_builtin_pcd.id,
+            [item["custom_department_id"] for item in custom_list.data],
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"{custom_a_url}{lighting_builtin_pcd.id}/",
+                {"description": "Hijack"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"{custom_a_url}{lighting_builtin_pcd.id}/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
         )

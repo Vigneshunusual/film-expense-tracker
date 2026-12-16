@@ -116,10 +116,9 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         read_only=True,
         allow_null=True,
     )
-    custom_department_id = serializers.IntegerField(
-        read_only=True,
-        allow_null=True,
-    )
+    custom_department_id = serializers.SerializerMethodField()
+    name = serializers.CharField(read_only=True)
+    code = serializers.CharField(read_only=True)
     department_key = serializers.SerializerMethodField()
     source_type = serializers.SerializerMethodField()
     description = serializers.SerializerMethodField()
@@ -156,6 +155,14 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_custom_department_id(self, obj):
+        if (
+            obj.custom_department_id is not None
+            and obj.department_template_id is None
+        ):
+            return obj.custom_department_id
+        return None
+
     def get_department_key(self, obj):
         if obj.department_template_id is not None:
             return f"DT:{obj.department_template_id}"
@@ -164,19 +171,19 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         return f"DB:{obj.id}"
 
     def get_source_type(self, obj):
-        return "CUSTOM" if obj.custom_department_id is not None else "BUILTIN"
+        return "CUSTOM" if obj.department_template_id is None else "BUILTIN"
 
     def get_description(self, obj):
         return resolve_department_description(obj)
 
     def get_is_custom(self, obj):
-        return obj.custom_department_id is not None
+        return obj.department_template_id is None
 
     def get_is_department_active(self, obj):
-        if obj.custom_department_id is not None and obj.custom_department:
-            return obj.custom_department.is_active
         if obj.department_template_id is not None and obj.department_template:
             return obj.department_template.is_active
+        if obj.custom_department_id is not None and obj.custom_department:
+            return obj.custom_department.is_active
         return True
 
     def get_has_budget_allocation(self, obj):

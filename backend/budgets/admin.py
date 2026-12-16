@@ -4,7 +4,6 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
-    ProductionDepartmentDescription,
 )
 
 
@@ -27,8 +26,9 @@ class ProductionCustomDepartmentAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "production",
-        "name",
-        "code",
+        "department_template",
+        "display_name",
+        "display_code",
         "is_active",
         "sort_order",
         "updated_at",
@@ -38,37 +38,34 @@ class ProductionCustomDepartmentAdmin(admin.ModelAdmin):
         "name",
         "code",
         "description",
-        "production__name",
-        "production__code",
-    )
-    ordering = ("production", "sort_order", "name", "id")
-    readonly_fields = ("created_at", "updated_at")
-
-    def get_readonly_fields(self, request, obj=None):
-        fields = list(super().get_readonly_fields(request, obj=obj))
-        if obj is not None and "production" not in fields:
-            fields.append("production")
-        return fields
-
-
-@admin.register(ProductionDepartmentDescription)
-class ProductionDepartmentDescriptionAdmin(admin.ModelAdmin):
-    list_display = (
-        "id",
-        "production",
-        "department_template",
-        "updated_at",
-    )
-    list_filter = ("production",)
-    search_fields = (
-        "description",
         "department_template__name",
         "department_template__code",
         "production__name",
         "production__code",
     )
-    ordering = ("production", "department_template_id", "id")
+    ordering = ("production", "sort_order", "name", "id")
     readonly_fields = ("created_at", "updated_at")
+    list_select_related = ("production", "department_template")
+
+    @admin.display(description="Name")
+    def display_name(self, obj):
+        return obj.effective_name
+
+    @admin.display(description="Code")
+    def display_code(self, obj):
+        return obj.effective_code
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj=obj))
+        if obj is not None:
+            for field_name in ("production", "department_template"):
+                if field_name not in fields:
+                    fields.append(field_name)
+        return fields
+
+    def save_model(self, request, obj, form, change):
+        obj.full_clean()
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(DepartmentBudget)
@@ -76,10 +73,9 @@ class DepartmentBudgetAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "production",
-        "department_template",
         "custom_department",
-        "name",
-        "code",
+        "display_name",
+        "display_code",
         "allocated_amount",
         "is_active",
         "sort_order",
@@ -87,13 +83,28 @@ class DepartmentBudgetAdmin(admin.ModelAdmin):
     )
     list_filter = ("is_active", "production")
     search_fields = (
-        "name",
-        "code",
+        "custom_department__name",
+        "custom_department__code",
+        "custom_department__department_template__name",
+        "custom_department__department_template__code",
         "production__name",
         "production__code",
     )
-    ordering = ("production", "sort_order", "name", "id")
+    ordering = ("production", "sort_order", "id")
     readonly_fields = ("created_at", "updated_at")
+    list_select_related = (
+        "production",
+        "custom_department",
+        "custom_department__department_template",
+    )
+
+    @admin.display(description="Department")
+    def display_name(self, obj):
+        return obj.name
+
+    @admin.display(description="Code")
+    def display_code(self, obj):
+        return obj.code
 
     def get_readonly_fields(self, request, obj=None):
         fields = list(super().get_readonly_fields(request, obj=obj))

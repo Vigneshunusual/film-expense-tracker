@@ -10,7 +10,11 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import Organization, OrganizationMembership, User
-from budgets.models import DepartmentBudget, DepartmentTemplate
+from budgets.models import (
+    DepartmentBudget,
+    DepartmentTemplate,
+    ProductionCustomDepartment,
+)
 from productions.models import Production
 
 from .models import (
@@ -163,70 +167,98 @@ class ScheduleModuleAPITestBase(APITestCase):
         )
 
         # Budget departments owned by Budget Module for LEO
-        self.leo_camera_budget = DepartmentBudget.objects.create(
+        self.leo_camera_budget = self._create_budget_dept(
             production=self.leo,
             department_template=self.camera_tmpl,
-            name="Camera",
-            code="CAMERA",
             allocated_amount=Decimal("1000000.00"),
             is_active=True,
             sort_order=10,
         )
-        self.leo_lighting_budget = DepartmentBudget.objects.create(
+        self.leo_lighting_budget = self._create_budget_dept(
             production=self.leo,
             department_template=self.lighting_tmpl,
-            name="Lighting",
-            code="LIGHTING",
             allocated_amount=Decimal("500000.00"),
             is_active=True,
             sort_order=20,
         )
-        self.leo_drone_budget = DepartmentBudget.objects.create(
+        self.leo_drone_budget = self._create_budget_dept(
             production=self.leo,
-            department_template=None,
             name="Drone Unit",
             code="DRONE_UNIT",
             allocated_amount=Decimal("250000.00"),
             is_active=True,
             sort_order=200,
         )
-        self.leo_inactive_budget = DepartmentBudget.objects.create(
+        self.leo_inactive_budget = self._create_budget_dept(
             production=self.leo,
             department_template=self.food_tmpl,
-            name="Food",
-            code="FOOD",
             allocated_amount=Decimal("300000.00"),
             is_active=False,
             sort_order=30,
         )
 
         # Budget departments for VIKRAM & Completed & Other Org
-        self.vikram_camera_budget = DepartmentBudget.objects.create(
+        self.vikram_camera_budget = self._create_budget_dept(
             production=self.vikram,
             department_template=self.camera_tmpl,
-            name="Camera",
-            code="CAMERA",
             allocated_amount=Decimal("400000.00"),
             is_active=True,
             sort_order=10,
         )
-        self.completed_camera_budget = DepartmentBudget.objects.create(
+        self.completed_camera_budget = self._create_budget_dept(
             production=self.completed_prod,
             department_template=self.camera_tmpl,
-            name="Camera",
-            code="CAMERA",
             allocated_amount=Decimal("100000.00"),
             is_active=True,
             sort_order=10,
         )
-        self.other_org_camera_budget = DepartmentBudget.objects.create(
+        self.other_org_camera_budget = self._create_budget_dept(
             production=self.other_org_prod,
             department_template=self.camera_tmpl,
-            name="Camera",
-            code="CAMERA",
             allocated_amount=Decimal("100000.00"),
             is_active=True,
             sort_order=10,
+        )
+
+    def _create_budget_dept(
+        self,
+        *,
+        production,
+        department_template=None,
+        name="",
+        code="",
+        allocated_amount=Decimal("0.00"),
+        is_active=True,
+        sort_order=0,
+    ):
+        if department_template is not None:
+            identity, _ = ProductionCustomDepartment.objects.get_or_create(
+                production=production,
+                department_template=department_template,
+                defaults={
+                    "name": "",
+                    "code": "",
+                    "description": "",
+                    "is_active": True,
+                    "sort_order": sort_order,
+                },
+            )
+        else:
+            identity = ProductionCustomDepartment.objects.create(
+                production=production,
+                department_template=None,
+                name=name,
+                code=code,
+                description="",
+                is_active=True,
+                sort_order=sort_order,
+            )
+        return DepartmentBudget.objects.create(
+            production=production,
+            custom_department=identity,
+            allocated_amount=allocated_amount,
+            is_active=is_active,
+            sort_order=sort_order,
         )
 
     def _schedules_url(self, prod_id, suffix=""):

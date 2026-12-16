@@ -20,7 +20,6 @@ from .models import (
     DepartmentBudget,
     DepartmentTemplate,
     ProductionCustomDepartment,
-    ProductionDepartmentDescription,
     build_unique_budget_code,
     generate_budget_code,
 )
@@ -121,13 +120,47 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         )
         self.assertEqual(next_code, "DRONE_UNIT_3")
 
-    def test_department_budget_direct_allocation_and_constraints(self):
-        cam = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name="Camera",
+    def _create_builtin_budget(
+        self,
+        production,
+        template,
+        *,
+        description="",
+        allocated_amount=Decimal("0.00"),
+        is_active=True,
+        sort_order=None,
+    ):
+        identity, _ = ProductionCustomDepartment.objects.get_or_create(
+            production=production,
+            department_template=template,
+            defaults={
+                "name": "",
+                "code": "",
+                "description": description,
+                "is_active": True,
+                "sort_order": (
+                    sort_order if sort_order is not None else template.sort_order
+                ),
+            },
         )
+        return DepartmentBudget.objects.create(
+            production=production,
+            custom_department=identity,
+            allocated_amount=allocated_amount,
+            is_active=is_active,
+            sort_order=(
+                sort_order if sort_order is not None else template.sort_order
+            ),
+        )
+
+    def test_department_budget_direct_allocation_and_constraints(self):
+        cam = self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
+        )
+        self.assertEqual(cam.name, "Camera")
         self.assertEqual(cam.code, "CAMERA")
+        self.assertEqual(cam.department_template_id, self.camera_tmpl.id)
         self.assertEqual(cam.allocated_amount, Decimal("0.00"))
 
         cam.allocated_amount = Decimal("500000.75")
@@ -136,10 +169,13 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         cam.refresh_from_db()
         self.assertEqual(cam.allocated_amount, Decimal("500000.75"))
 
-        bad_neg = DepartmentBudget(
+        light_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             department_template=self.lighting_tmpl,
-            name="Lighting",
+        )
+        bad_neg = DepartmentBudget(
+            production=self.movie_a,
+            custom_department=light_cd,
             allocated_amount=Decimal("-1.00"),
         )
         with self.assertRaises(DjangoValidationError):
@@ -149,34 +185,64 @@ class BudgetModelAndCodeGenerationTests(TestCase):
             with transaction.atomic():
                 DepartmentBudget.objects.create(
                     production=self.movie_a,
-                    department_template=self.lighting_tmpl,
-                    name="DB Negative Check",
+                    custom_department=light_cd,
                     allocated_amount=Decimal("-0.01"),
                 )
 
-        # Single-source identity CheckConstraint: neither or both rejected in DB & clean().
-        neither = DepartmentBudget(production=self.movie_a, name="Neither")
+        # Unified identity CheckConstraint: built-in requires template + blank name/code;
+        # custom (template=NULL) requires non-whitespace custom name.
         with self.assertRaises(DjangoValidationError):
-            neither.full_clean()
+            ProductionCustomDepartment(
+                production=self.movie_a,
+                department_template=None,
+                name="   ",
+            ).full_clean()
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                DepartmentBudget.objects.create(
+                ProductionCustomDepartment.objects.create(
                     production=self.movie_a,
-                    name="DB Neither Check",
+                    department_template=None,
+                    name="",
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductionCustomDepartment.objects.create(
+                    production=self.movie_a,
+                    department_template=None,
+                    name="   ",
+                )
+        # Built-in link with non-empty name fails DB constraint unless normalized.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductionCustomDepartment.objects.bulk_create(
+                    [
+                        ProductionCustomDepartment(
+                            production=self.movie_a,
+                            department_template=self.lighting_tmpl,
+                            name="Camera Duplicate",
+                            code="CAM_DUP",
+                        )
+                    ]
+                )
+        # Duplicate built-in link per (production, template) rejected.
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ProductionCustomDepartment.objects.create(
+                    production=self.movie_a,
+                    department_template=self.camera_tmpl,
                 )
 
         drone_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             name="Drone Unit",
         )
+        # DepartmentBudget without custom_department rejected on clean() and DB NOT NULL.
+        missing_ident = DepartmentBudget(production=self.movie_a)
+        with self.assertRaises(DjangoValidationError):
+            missing_ident.full_clean()
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                DepartmentBudget.objects.create(
-                    production=self.movie_a,
-                    department_template=self.lighting_tmpl,
-                    custom_department=drone_cd,
-                    name="DB Both Check",
-                )
+                DepartmentBudget.objects.create(production=self.movie_a)
 
         # Duplicate custom code per production (case-insensitive) rejected by DB constraint.
         with self.assertRaises(IntegrityError):
@@ -195,7 +261,6 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         cross_prod_budget = DepartmentBudget(
             production=self.movie_a,
             custom_department=foreign_cd,
-            name="Foreign Rig",
             allocated_amount=Decimal("1000.00"),
         )
         with self.assertRaises(DjangoValidationError):
@@ -206,7 +271,6 @@ class BudgetModelAndCodeGenerationTests(TestCase):
                 DepartmentBudget.objects.create(
                     production=self.movie_a,
                     custom_department=foreign_cd,
-                    name="Foreign Rig",
                     allocated_amount=Decimal("1000.00"),
                 )
 
@@ -215,7 +279,6 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         own_budget = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=drone_cd,
-            name="Drone Unit",
             allocated_amount=Decimal("5000.00"),
         )
         with self.assertRaises(IntegrityError):
@@ -245,7 +308,6 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         budget_a = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=drone_a,
-            name="Drone Unit",
             allocated_amount=Decimal("5000.00"),
         )
 
@@ -271,7 +333,6 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         bad_obj = DepartmentBudget(
             production=self.movie_a,
             custom_department=drone_b,
-            name="Rig Unit",
             allocated_amount=Decimal("1000.00"),
         )
         with self.assertRaises(DjangoValidationError):
@@ -295,23 +356,20 @@ class BudgetModelAndCodeGenerationTests(TestCase):
         custom = DepartmentBudget.objects.create(
             production=self.movie_a,
             custom_department=custom_cd,
-            name="Drone Unit",
             allocated_amount=Decimal("250000.00"),
         )
         self.assertIsNone(custom.department_template_id)
         self.assertEqual(custom.custom_department_id, custom_cd.id)
 
     def test_protected_foreign_keys_and_inactive_exclusion(self):
-        cam = DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.camera_tmpl,
-            name="Camera",
+        cam = self._create_builtin_budget(
+            self.movie_a,
+            self.camera_tmpl,
             allocated_amount=Decimal("400000.00"),
         )
-        DepartmentBudget.objects.create(
-            production=self.movie_a,
-            department_template=self.lighting_tmpl,
-            name="Lighting",
+        self._create_builtin_budget(
+            self.movie_a,
+            self.lighting_tmpl,
             allocated_amount=Decimal("200000.00"),
             is_active=False,
         )
@@ -419,19 +477,23 @@ class BudgetServiceV1Tests(TestCase):
         matching_exc = IntegrityError("dup")
         matching_exc.__cause__ = FakePgError(
             "23505",
-            "unique_dept_budget_code_ci",
+            "unique_prod_custom_dept_code_ci",
         )
         self.assertTrue(
-            _is_code_uniqueness_error(matching_exc, "unique_dept_budget_code_ci")
+            _is_code_uniqueness_error(
+                matching_exc, "unique_prod_custom_dept_code_ci"
+            )
         )
 
         other_exc = IntegrityError("dup")
         other_exc.__cause__ = FakePgError(
             "23505",
-            "unique_active_dept_budget_name",
+            "unique_prod_custom_dept_name_ci",
         )
         self.assertFalse(
-            _is_code_uniqueness_error(other_exc, "unique_dept_budget_code_ci")
+            _is_code_uniqueness_error(
+                other_exc, "unique_prod_custom_dept_code_ci"
+            )
         )
 
         attempts = {"count": 0}
@@ -443,7 +505,9 @@ class BudgetServiceV1Tests(TestCase):
             return "ok"
 
         self.assertEqual(
-            _save_with_code_retry(_flaky_save, "unique_dept_budget_code_ci"),
+            _save_with_code_retry(
+                _flaky_save, "unique_prod_custom_dept_code_ci"
+            ),
             "ok",
         )
 
@@ -536,7 +600,6 @@ class BudgetServiceV1Tests(TestCase):
         other_dept = DepartmentBudget.objects.create(
             production=self.other_movie,
             custom_department_id=other_cd["custom_department_id"],
-            name="Other Custom",
             allocated_amount=Decimal("5000.00"),
         )
 
@@ -602,14 +665,15 @@ class BudgetServiceV1Tests(TestCase):
         self.assertEqual(overview["summary"]["allocation_status"], "UNDER_ALLOCATED")
         self.assertEqual(
             ProductionCustomDepartment.objects.filter(
-                production=self.movie_active
+                production=self.movie_active,
+                department_template__isnull=True,
             ).count(),
             1,
         )
 
         cam = DepartmentBudget.objects.get(
             production=self.movie_active,
-            department_template=self.camera_tmpl,
+            custom_department__department_template=self.camera_tmpl,
         )
         drone_budget = DepartmentBudget.objects.get(
             production=self.movie_active,
@@ -694,15 +758,18 @@ class BudgetServiceV1Tests(TestCase):
         self.assertFalse(
             DepartmentBudget.objects.filter(
                 production=self.movie_active,
-                department_template=self.lighting_tmpl,
+                custom_department__department_template=self.lighting_tmpl,
             ).exists()
         )
 
         # NULL total_budget: new 0.00 rejected, existing active record zeroing works, positive rejected.
-        unconf_cam = DepartmentBudget.objects.create(
+        unconf_cam_identity = ProductionCustomDepartment.objects.create(
             production=self.movie_unconfigured,
             department_template=self.camera_tmpl,
-            name="Camera",
+        )
+        unconf_cam = DepartmentBudget.objects.create(
+            production=self.movie_unconfigured,
+            custom_department=unconf_cam_identity,
             allocated_amount=ZERO,
         )
         zero_overview = bulk_update_production_budgets(
@@ -1033,7 +1100,7 @@ class BudgetConcurrencyTests(TransactionTestCase):
         self.assertEqual(
             DepartmentBudget.objects.filter(
                 production=self.movie,
-                department_template=self.camera_tmpl,
+                custom_department__department_template=self.camera_tmpl,
             ).count(),
             1,
         )
@@ -1142,7 +1209,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1277,7 +1344,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1394,7 +1461,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1488,7 +1555,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1559,7 +1626,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1698,7 +1765,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -1868,7 +1935,7 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
-                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",
@@ -2051,7 +2118,438 @@ class BudgetMigrationBackfillTests(TransactionTestCase):
                 [
                     (
                         "budgets",
+                        "0011_consolidate_production_department_descriptions",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0011_consolidates_into_three_models_preserving_data_and_schedule(
+        self,
+    ):
+        executor = MigrationExecutor(connection)
+
+        try:
+            executor.migrate(
+                [
+                    (
+                        "budgets",
                         "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+            apps_0010 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            ).apps
+
+            Org0010 = apps_0010.get_model("accounts", "Organization")
+            Prod0010 = apps_0010.get_model("productions", "Production")
+            Tmpl0010 = apps_0010.get_model("budgets", "DepartmentTemplate")
+            Custom0010 = apps_0010.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Desc0010 = apps_0010.get_model(
+                "budgets", "ProductionDepartmentDescription"
+            )
+            Budget0010 = apps_0010.get_model("budgets", "DepartmentBudget")
+
+            Sched0010 = apps_0010.get_model("schedules", "Schedule")
+            Day0010 = apps_0010.get_model("schedules", "ShootingDay")
+            DayDept0010 = apps_0010.get_model(
+                "schedules", "ScheduleDayDepartment"
+            )
+            CustSub0010 = apps_0010.get_model(
+                "schedules", "ScheduleCustomSubcategory"
+            )
+            Shared0010 = apps_0010.get_model("schedules", "ScheduleSharedCost")
+
+            org = Org0010.objects.create(name="Mig 0011 Org")
+            prod_a = Prod0010.objects.create(
+                organization=org,
+                name="Mig 0011 Film A",
+                code="M11-A",
+                status="ACTIVE",
+                start_date=date(2026, 9, 1),
+                total_budget=Decimal("5000000.00"),
+            )
+            prod_b = Prod0010.objects.create(
+                organization=org,
+                name="Mig 0011 Film B",
+                code="M11-B",
+                status="ACTIVE",
+                start_date=date(2026, 9, 10),
+                total_budget=Decimal("2000000.00"),
+            )
+            cam_tmpl = Tmpl0010.objects.get(code="CAMERA")
+            food_tmpl = Tmpl0010.objects.get(code="FOOD")
+            light_tmpl = Tmpl0010.objects.get(code="LIGHTING")
+
+            cam_budget = Budget0010.objects.create(
+                production=prod_a,
+                department_template=cam_tmpl,
+                name=cam_tmpl.name,
+                code=cam_tmpl.code,
+                allocated_amount=Decimal("150000.00"),
+                is_active=True,
+                sort_order=10,
+            )
+            Desc0010.objects.create(
+                production=prod_a,
+                department_template=cam_tmpl,
+                description="Prod A camera rig override",
+            )
+            food_desc = Desc0010.objects.create(
+                production=prod_a,
+                department_template=food_tmpl,
+                description="Prod A catering override",
+            )
+            light_budget = Budget0010.objects.create(
+                production=prod_a,
+                department_template=light_tmpl,
+                name=light_tmpl.name,
+                code=light_tmpl.code,
+                allocated_amount=Decimal("75000.00"),
+                is_active=False,
+                sort_order=20,
+            )
+            drone_cd = Custom0010.objects.create(
+                production=prod_a,
+                name="Drone Unit",
+                code="DRONE_UNIT",
+                description="Aerial drone team",
+                is_active=True,
+                sort_order=200,
+            )
+            drone_budget = Budget0010.objects.create(
+                production=prod_a,
+                custom_department=drone_cd,
+                name="Drone Unit",
+                code="DRONE_UNIT",
+                allocated_amount=Decimal("80000.00"),
+                is_active=True,
+                sort_order=200,
+            )
+            steadicam_cd = Custom0010.objects.create(
+                production=prod_a,
+                name="Steadicam Unit",
+                code="STEADICAM_UNIT",
+                description="Stabilizer gear",
+                is_active=True,
+                sort_order=210,
+            )
+            other_cd = Custom0010.objects.create(
+                production=prod_b,
+                name="Prod B VFX",
+                code="PROD_B_VFX",
+                description="Prod B only",
+                is_active=True,
+            )
+
+            sched = Sched0010.objects.create(
+                production=prod_a,
+                schedule_number=1,
+                name="Schedule 1",
+            )
+            day = Day0010.objects.create(schedule=sched, day_number=1)
+            dd_cam = DayDept0010.objects.create(
+                shooting_day=day,
+                department_budget=cam_budget,
+                name="Camera",
+                code="CAMERA",
+            )
+            dd_drone = DayDept0010.objects.create(
+                shooting_day=day,
+                department_budget=drone_budget,
+                name="Drone Unit",
+                code="DRONE_UNIT",
+            )
+            csub = CustSub0010.objects.create(
+                production=prod_a,
+                department_budget=cam_budget,
+                name="Special Camera Rig",
+                code="SPECIAL_CAMERA_RIG",
+            )
+            sc = Shared0010.objects.create(
+                schedule=sched,
+                department_budget=cam_budget,
+                custom_subcategory=csub,
+                title="Shared Package",
+                total_amount=Decimal("25000.00"),
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0011_consolidate_production_department_descriptions",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+            apps_0011 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0011_consolidate_production_department_descriptions",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            ).apps
+
+            Custom0011 = apps_0011.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+            Budget0011 = apps_0011.get_model("budgets", "DepartmentBudget")
+            DayDept0011 = apps_0011.get_model(
+                "schedules", "ScheduleDayDepartment"
+            )
+            CustSub0011 = apps_0011.get_model(
+                "schedules", "ScheduleCustomSubcategory"
+            )
+            Shared0011 = apps_0011.get_model("schedules", "ScheduleSharedCost")
+
+            self.assertNotIn(
+                "budgets_productiondepartmentdescription",
+                connection.introspection.table_names(),
+            )
+            budget_fields = {f.name for f in Budget0011._meta.fields}
+            self.assertNotIn("department_template", budget_fields)
+            self.assertNotIn("name", budget_fields)
+            self.assertNotIn("code", budget_fields)
+            self.assertNotIn("description", budget_fields)
+
+            cam_pcd = Custom0011.objects.get(
+                production_id=prod_a.id,
+                department_template_id=cam_tmpl.id,
+            )
+            self.assertEqual(cam_pcd.name, "")
+            self.assertEqual(cam_pcd.code, "")
+            self.assertEqual(cam_pcd.description, "Prod A camera rig override")
+
+            food_pcd = Custom0011.objects.get(
+                production_id=prod_a.id,
+                department_template_id=food_tmpl.id,
+            )
+            self.assertEqual(food_pcd.description, "Prod A catering override")
+            self.assertEqual(food_pcd.created_at, food_desc.created_at)
+
+            light_pcd = Custom0011.objects.get(
+                production_id=prod_a.id,
+                department_template_id=light_tmpl.id,
+            )
+            self.assertEqual(light_pcd.description, "")
+
+            m_cam = Budget0011.objects.get(pk=cam_budget.pk)
+            self.assertEqual(m_cam.custom_department_id, cam_pcd.pk)
+            self.assertEqual(m_cam.allocated_amount, Decimal("150000.00"))
+            self.assertTrue(m_cam.is_active)
+
+            m_light = Budget0011.objects.get(pk=light_budget.pk)
+            self.assertEqual(m_light.custom_department_id, light_pcd.pk)
+            self.assertEqual(m_light.allocated_amount, Decimal("75000.00"))
+            self.assertFalse(m_light.is_active)
+
+            m_drone = Budget0011.objects.get(pk=drone_budget.pk)
+            self.assertEqual(m_drone.custom_department_id, drone_cd.pk)
+            self.assertEqual(m_drone.allocated_amount, Decimal("80000.00"))
+
+            self.assertEqual(
+                Custom0011.objects.get(pk=steadicam_cd.pk).description,
+                "Stabilizer gear",
+            )
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    Budget0011.objects.create(
+                        production_id=prod_a.id,
+                        custom_department_id=other_cd.pk,
+                        allocated_amount=Decimal("100.00"),
+                    )
+
+            self.assertEqual(
+                DayDept0011.objects.get(pk=dd_cam.pk).department_budget_id,
+                cam_budget.pk,
+            )
+            self.assertEqual(
+                DayDept0011.objects.get(pk=dd_drone.pk).department_budget_id,
+                drone_budget.pk,
+            )
+            self.assertEqual(
+                CustSub0011.objects.get(pk=csub.pk).department_budget_id,
+                cam_budget.pk,
+            )
+            self.assertEqual(
+                Shared0011.objects.get(pk=sc.pk).department_budget_id,
+                cam_budget.pk,
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+            apps_rev = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    )
+                ]
+            ).apps
+            DescRev = apps_rev.get_model(
+                "budgets", "ProductionDepartmentDescription"
+            )
+            BudgetRev = apps_rev.get_model("budgets", "DepartmentBudget")
+            rev_cam_desc = DescRev.objects.get(
+                production_id=prod_a.id,
+                department_template_id=cam_tmpl.id,
+            )
+            self.assertEqual(
+                rev_cam_desc.description, "Prod A camera rig override"
+            )
+            rev_food_desc = DescRev.objects.get(
+                production_id=prod_a.id,
+                department_template_id=food_tmpl.id,
+            )
+            self.assertEqual(
+                rev_food_desc.description, "Prod A catering override"
+            )
+            rev_cam_budget = BudgetRev.objects.get(pk=cam_budget.pk)
+            self.assertEqual(rev_cam_budget.department_template_id, cam_tmpl.id)
+            self.assertEqual(rev_cam_budget.name, cam_tmpl.name)
+            self.assertEqual(
+                BudgetRev.objects.get(pk=drone_budget.pk).custom_department_id,
+                drone_cd.pk,
+            )
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0011_consolidate_production_department_descriptions",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+
+    def test_migration_0011_rejects_duplicate_names_and_reports_ids(self):
+        executor = MigrationExecutor(connection)
+
+        try:
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    ),
+                    (
+                        "schedules",
+                        "0007_scheduleestimaterevision_estimate_item_id_snapshot",
+                    ),
+                ]
+            )
+            apps_0010 = executor.loader.project_state(
+                [
+                    (
+                        "budgets",
+                        "0010_productiondepartmentdescription_and_remove_departmentbudget_description",
+                    )
+                ]
+            ).apps
+
+            Org0010 = apps_0010.get_model("accounts", "Organization")
+            Prod0010 = apps_0010.get_model("productions", "Production")
+            Custom0010 = apps_0010.get_model(
+                "budgets", "ProductionCustomDepartment"
+            )
+
+            org = Org0010.objects.create(name="Conflict 0011 Org")
+            prod = Prod0010.objects.create(
+                organization=org,
+                name="Conflict Film",
+                code="CNF-11",
+                status="ACTIVE",
+                start_date=date(2026, 9, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "DROP INDEX IF EXISTS unique_prod_custom_dept_name_ci;"
+                )
+            c1 = Custom0010.objects.create(
+                production=prod,
+                name="Camera",
+                code="CAMERA_DUP_1",
+            )
+            c2 = Custom0010.objects.create(
+                production=prod,
+                name="  camera ",
+                code="CAMERA_DUP_2",
+            )
+
+            executor.loader.build_graph()
+            with self.assertRaises(RuntimeError) as ctx:
+                executor.migrate(
+                    [
+                        (
+                            "budgets",
+                            "0011_consolidate_production_department_descriptions",
+                        )
+                    ]
+                )
+            msg = str(ctx.exception)
+            self.assertIn(str(c1.pk), msg)
+            self.assertIn(str(c2.pk), msg)
+            self.assertIn(str(prod.pk), msg)
+
+            Custom0010.objects.filter(pk__in=[c1.pk, c2.pk]).delete()
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX unique_prod_custom_dept_name_ci "
+                    "ON budgets_productioncustomdepartment (production_id, (LOWER(TRIM(name))));"
+                )
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(
+                [
+                    (
+                        "budgets",
+                        "0011_consolidate_production_department_descriptions",
                     ),
                     (
                         "schedules",

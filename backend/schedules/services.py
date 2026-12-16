@@ -253,7 +253,7 @@ def _get_day_department_or_404(shooting_day, day_dept_id, *, lock=False):
             pk=day_dept_id,
             shooting_day=shooting_day,
         )
-        .select_related("department_budget__department_template")
+        .select_related("department_budget__custom_department__department_template")
     )
     if lock:
         qs = qs.select_for_update(of=("self",))
@@ -603,10 +603,12 @@ def list_available_schedule_departments(production_id, organization):
             production=production,
             is_active=True,
         )
-        .select_related("department_template", "custom_department")
-        .order_by("sort_order", "name")
+        .select_related("custom_department__department_template")
+        .order_by("sort_order", "id")
     )
-    override_map = get_builtin_description_map(production)
+    dept_budgets.sort(
+        key=lambda dept: (dept.sort_order, (dept.name or "").lower(), dept.id)
+    )
     return [
         {
             "id": dept.id,
@@ -616,10 +618,7 @@ def list_available_schedule_departments(production_id, organization):
             "is_custom": dept.department_template_id is None,
             "name": dept.name,
             "code": dept.code,
-            "description": resolve_department_description(
-                dept,
-                override_map=override_map,
-            ),
+            "description": resolve_department_description(dept),
             "sort_order": dept.sort_order,
         }
         for dept in dept_budgets
@@ -661,7 +660,7 @@ def list_production_custom_subcategories(
     production = _get_production_or_404(production_id, organization)
     qs = ScheduleCustomSubcategory.objects.filter(
         production=production,
-    ).select_related("department_budget")
+    ).select_related("department_budget__custom_department__department_template")
 
     if not include_inactive:
         qs = qs.filter(is_active=True)
@@ -782,7 +781,9 @@ def create_production_custom_subcategory(
     """
     production = _lock_writable_production(production_id, organization)
     dept_budget = (
-        DepartmentBudget.objects.select_related("department_template")
+        DepartmentBudget.objects.select_related(
+            "custom_department__department_template"
+        )
         .filter(
             pk=department_budget_id,
             production=production,
@@ -948,7 +949,7 @@ def _load_schedule_tree(schedule):
     ).order_by("sort_order", "name", "id")
     day_depts_qs = (
         ScheduleDayDepartment.objects.select_related(
-            "department_budget__department_template",
+            "department_budget__custom_department__department_template",
         )
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
@@ -1702,7 +1703,7 @@ def get_shooting_day_detail(production_id, schedule_id, day_id, organization):
     )
     day_depts = list(
         ScheduleDayDepartment.objects.filter(shooting_day=day)
-        .select_related("department_budget__department_template")
+        .select_related("department_budget__custom_department__department_template")
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
     )
@@ -2007,7 +2008,9 @@ def add_department_to_shooting_day(
     _ensure_day_writable(day)
 
     dept_budget = (
-        DepartmentBudget.objects.select_related("department_template")
+        DepartmentBudget.objects.select_related(
+            "custom_department__department_template"
+        )
         .filter(
             pk=department_budget_id,
             production=production,
@@ -2108,7 +2111,7 @@ def get_day_department_estimate(
 
     all_day_depts = list(
         ScheduleDayDepartment.objects.filter(shooting_day=day)
-        .select_related("department_budget__department_template")
+        .select_related("department_budget__custom_department__department_template")
         .prefetch_related(Prefetch("subcategories", queryset=subcats_qs))
         .order_by("sort_order", "name", "id")
     )
@@ -3633,7 +3636,7 @@ def list_shared_costs(production_id, schedule_id, organization):
     shared_costs = (
         ScheduleSharedCost.objects.filter(schedule=schedule)
         .select_related(
-            "department_budget__department_template",
+            "department_budget__custom_department__department_template",
             "subcategory_template",
             "custom_subcategory",
         )
@@ -3649,7 +3652,7 @@ def get_shared_cost_detail(production_id, schedule_id, shared_cost_id, organizat
     sc = (
         ScheduleSharedCost.objects.filter(pk=shared_cost_id, schedule=schedule)
         .select_related(
-            "department_budget__department_template",
+            "department_budget__custom_department__department_template",
             "subcategory_template",
             "custom_subcategory",
         )
@@ -3681,7 +3684,9 @@ def _resolve_shared_cost_targets(
         )
 
     dept_budget = (
-        DepartmentBudget.objects.select_related("department_template")
+        DepartmentBudget.objects.select_related(
+            "custom_department__department_template"
+        )
         .filter(
             pk=dept_budget_id,
             production=production,
@@ -4671,7 +4676,7 @@ def _recover_deleted_items_for_comparison(schedule, active_item_ids):
         )
         .select_related(
             "shooting_day",
-            "day_department__department_budget__department_template",
+            "day_department__department_budget__custom_department__department_template",
         )
         .order_by("created_at", "id")
     )
@@ -5093,7 +5098,9 @@ def get_schedule_comparison(production_id, schedule_id, organization):
             if prod_dept_budgets_by_name is None:
                 prod_dept_budgets_by_name = {
                     _normalized_name(db.name): db
-                    for db in DepartmentBudget.objects.filter(production=production)
+                    for db in DepartmentBudget.objects.filter(
+                        production=production
+                    ).select_related("custom_department__department_template")
                 }
             dept_name = del_item["department_name"] or "Deleted Department"
             matched_db = prod_dept_budgets_by_name.get(_normalized_name(dept_name))
