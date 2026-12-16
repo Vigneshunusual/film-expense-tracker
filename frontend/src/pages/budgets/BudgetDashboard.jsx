@@ -80,6 +80,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
     unallocatedCountAll,
     allocatedRows,
     unallocatedRows,
+    inactivePreservedRows,
     isBudgetConfigured,
     totalBudgetPaise,
     liveTotalAllocatedPaise,
@@ -474,6 +475,7 @@ function BudgetDashboardContent({ selectedProduction, userRole }) {
             <BudgetDepartmentList
               allocatedRows={allocatedRows}
               unallocatedRows={unallocatedRows}
+              inactivePreservedRows={inactivePreservedRows}
               searchQuery={searchQuery}
               filterMode={filterMode}
               isAllocationEditable={isAllocationEditable}

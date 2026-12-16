@@ -2077,7 +2077,44 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         db_row.refresh_from_db()
         self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
 
-        # Deactivating custom dept rejects selection & allocation edits, preserves ₹50,000.
+        # Non-zero saved allocation blocks deactivating custom identity (safeguard).
+        blocked_deact = self.client.delete(f"{custom_url}{cd_id}/")
+        self.assertEqual(blocked_deact.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("NON_ZERO_ALLOCATION", str(blocked_deact.data))
+        db_row.refresh_from_db()
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+        self.assertTrue(
+            ProductionCustomDepartment.objects.get(pk=cd_id).is_active
+        )
+
+        # Unallocated custom department can always be deactivated directly.
+        temp_cd_resp = self.client.post(
+            custom_url,
+            {"name": "Temp Rig"},
+            format="json",
+        )
+        self.assertEqual(temp_cd_resp.status_code, status.HTTP_201_CREATED)
+        temp_cd_id = temp_cd_resp.data["custom_department_id"]
+        temp_deact = self.client.delete(f"{custom_url}{temp_cd_id}/")
+        self.assertEqual(temp_deact.status_code, status.HTTP_200_OK)
+        self.assertFalse(temp_deact.data["is_active"])
+
+        # Saving allocation to ₹0 allows deactivation while preserving DepartmentBudget record.
+        zero_alloc = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": cd_id,
+                        "allocated_amount": "0.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(zero_alloc.status_code, status.HTTP_200_OK)
+
+        # Deactivating custom dept at ₹0 succeeds, rejects selection/allocation edits, preserves DB row.
         deact = self.client.delete(f"{custom_url}{cd_id}/")
         self.assertEqual(deact.status_code, status.HTTP_200_OK)
         self.assertFalse(deact.data["is_active"])
@@ -2120,12 +2157,12 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             status.HTTP_404_NOT_FOUND,
         )
 
-        # MANAGER explicitly restores Software -> ₹50,000 preserved and edits work again.
+        # MANAGER explicitly restores Software -> ₹0.00 preserved and edits work again.
         self.client.force_authenticate(user=self.manager)
         restored = self.client.post(f"{custom_url}{cd_id}/restore/")
         self.assertEqual(restored.status_code, status.HTTP_200_OK)
         self.assertTrue(restored.data["is_active"])
-        self.assertEqual(restored.data["allocated_amount"], "50000.00")
+        self.assertEqual(restored.data["allocated_amount"], "0.00")
 
         updated_alloc = self.client.patch(
             overview_url,

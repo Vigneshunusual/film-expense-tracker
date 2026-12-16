@@ -1142,13 +1142,21 @@ def deactivate_production_custom_department(
             code="CUSTOM_DEPARTMENT_ALREADY_INACTIVE",
         )
 
-    custom_dept.is_active = False
-    custom_dept.save(update_fields=["is_active", "updated_at"])
-
     linked_budget = DepartmentBudget.objects.filter(
         production=production,
         custom_department=custom_dept,
     ).first()
+    if linked_budget is not None and linked_budget.allocated_amount > ZERO:
+        raise _validation_error(
+            f'Cannot delete "{custom_dept.name}" while it has a saved allocation of '
+            f"₹{linked_budget.allocated_amount}. Set its allocation to ₹0 and save changes first.",
+            code="NON_ZERO_ALLOCATION",
+            field="allocated_amount",
+        )
+
+    custom_dept.is_active = False
+    custom_dept.save(update_fields=["is_active", "updated_at"])
+
     return serialize_custom_department_identity(custom_dept, linked_budget)
 
 

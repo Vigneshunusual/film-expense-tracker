@@ -23,14 +23,47 @@ function getDuplicateDepartmentError(
   );
 
   if (matchedRecord) {
-    const isInactiveRecord =
-      matchedRecord.status === "INACTIVE" ||
-      matchedRecord.is_department_active === false ||
-      ((matchedRecord.id !== null && matchedRecord.id !== undefined) &&
-        matchedRecord.is_active === false);
+    const isCustom =
+      Boolean(matchedRecord.is_custom) ||
+      (matchedRecord.custom_department_id !== null &&
+        matchedRecord.custom_department_id !== undefined);
 
-    if (isInactiveRecord) {
-      return `A deleted department named "${matchedRecord.name}" already exists in this production. Restore it from Manage Departments instead.`;
+    if (isCustom) {
+      const isIdentityActive =
+        matchedRecord.is_department_active !== undefined &&
+        matchedRecord.is_department_active !== null
+          ? Boolean(matchedRecord.is_department_active)
+          : matchedRecord.status !== "INACTIVE";
+      const budgetId = matchedRecord.department_budget_id ?? matchedRecord.id;
+      const hasAllocation = budgetId !== null && budgetId !== undefined;
+      const isAllocationInactive =
+        hasAllocation && matchedRecord.is_allocation_active === false;
+
+      if (!isIdentityActive) {
+        return `A deleted custom department named "${matchedRecord.name}" already exists in this production. Restore it from Manage Departments instead.`;
+      }
+
+      if (isAllocationInactive) {
+        return `An active custom department named "${matchedRecord.name}" already exists in this production (its budget allocation is currently inactive).`;
+      }
+
+      return `A department named "${matchedRecord.name}" already exists in this production.`;
+    }
+
+    const isTemplateInactive = matchedRecord.is_department_active === false;
+    const budgetId = matchedRecord.department_budget_id ?? matchedRecord.id;
+    const hasAllocation = budgetId !== null && budgetId !== undefined;
+    const isAllocationInactive =
+      hasAllocation &&
+      (matchedRecord.is_allocation_active === false ||
+        matchedRecord.status === "INACTIVE");
+
+    if (isTemplateInactive) {
+      return `A globally inactive built-in department named "${matchedRecord.name}" already exists for this production.`;
+    }
+
+    if (isAllocationInactive) {
+      return `A built-in department named "${matchedRecord.name}" already exists in this production (its budget allocation is currently inactive).`;
     }
 
     return `A department named "${matchedRecord.name}" already exists in this production or built-in library.`;

@@ -746,13 +746,41 @@ class BudgetServiceV1Tests(TestCase):
             production=self.movie_active, custom_department_id=cd_id
         )
 
-        # Deactivating custom department keeps DepartmentBudget.is_active & allocated_amount intact.
-        deactivated = deactivate_production_custom_department(
-            self.movie_active.id,
-            cd_id,
-            self.org,
+        # Zero-allocation safeguard: custom identity with active non-zero allocation cannot be deactivated.
+        with self.assertRaises(DRFValidationError) as non_zero_exc:
+            deactivate_production_custom_department(
+                self.movie_active.id,
+                cd_id,
+                self.org,
+            )
+        self.assertIn("NON_ZERO_ALLOCATION", str(non_zero_exc.exception))
+        cd_obj = ProductionCustomDepartment.objects.get(pk=cd_id)
+        db_row.refresh_from_db()
+        self.assertTrue(cd_obj.is_active)
+        self.assertTrue(db_row.is_active)
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+
+        # Even if linked allocation is inactive in historical data, non-zero amount still blocks deactivation.
+        DepartmentBudget.objects.filter(pk=db_row.pk).update(is_active=False)
+        with self.assertRaises(DRFValidationError) as inactive_non_zero_exc:
+            deactivate_production_custom_department(
+                self.movie_active.id,
+                cd_id,
+                self.org,
+            )
+        self.assertIn("NON_ZERO_ALLOCATION", str(inactive_non_zero_exc.exception))
+        cd_obj.refresh_from_db()
+        db_row.refresh_from_db()
+        self.assertTrue(cd_obj.is_active)
+        self.assertFalse(db_row.is_active)
+        self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
+        DepartmentBudget.objects.filter(pk=db_row.pk).update(is_active=True)
+
+        # Simulate historical pre-existing state (inactive custom identity + active ₹50,000 allocation):
+        # preserves DepartmentBudget.is_active & allocated_amount intact while blocking edits.
+        ProductionCustomDepartment.objects.filter(pk=cd_id).update(
+            is_active=False
         )
-        self.assertFalse(deactivated["is_active"])
         db_row.refresh_from_db()
         self.assertTrue(db_row.is_active)
         self.assertEqual(db_row.allocated_amount, Decimal("50000.00"))
@@ -783,12 +811,24 @@ class BudgetServiceV1Tests(TestCase):
         self.assertTrue(restored["is_active"])
         self.assertEqual(restored["allocated_amount"], Decimal("50000.00"))
 
-        # Zero existing allocation -> soft-delete DepartmentBudget -> keep custom dept active.
+        # Zero existing allocation -> custom deactivation succeeds without deleting DepartmentBudget.
         bulk_update_production_budgets(
             self.movie_active.id,
             self.org,
             departments=[{"custom_department_id": cd_id, "allocated_amount": "0.00"}],
         )
+        deactivated_zero = deactivate_production_custom_department(
+            self.movie_active.id,
+            cd_id,
+            self.org,
+        )
+        self.assertFalse(deactivated_zero["is_active"])
+        db_row.refresh_from_db()
+        self.assertTrue(db_row.is_active)
+        self.assertEqual(db_row.allocated_amount, Decimal("0.00"))
+        restore_production_custom_department(self.movie_active.id, cd_id, self.org)
+
+        # Zero existing allocation -> soft-delete DepartmentBudget -> keep custom dept active.
         soft_delete_department_budget(self.movie_active.id, db_row.id, self.org)
         cd_obj = ProductionCustomDepartment.objects.get(pk=cd_id)
         db_row.refresh_from_db()

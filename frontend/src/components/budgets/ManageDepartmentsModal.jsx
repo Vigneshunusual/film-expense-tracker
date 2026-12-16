@@ -10,7 +10,6 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
-  Plus,
   RotateCcw,
   Trash2,
   X,
@@ -23,7 +22,6 @@ import {
   listProductionDepartments,
   restoreCustomDepartment,
   restoreProductionDepartment,
-  selectBuiltinDepartment,
   updateCustomDepartment,
   updateDepartmentDescription,
 } from "../../services/budgetService";
@@ -73,8 +71,9 @@ function getDepartmentStatus(item) {
   if (getDepartmentBudgetId(item) === null) {
     return "NOT_ADDED";
   }
+  const identityActive = item?.is_department_active ?? true;
   const allocationActive = item?.is_allocation_active ?? item?.is_active;
-  return allocationActive ? "ACTIVE" : "INACTIVE";
+  return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
 }
 
 function getDepartmentOptionKey(item) {
@@ -146,7 +145,7 @@ function sortDepartmentRecords(items) {
 function formatDepartmentOptionLabel(dept) {
   const status = getDepartmentStatus(dept);
   if (status === "NOT_ADDED") {
-    return `${dept.name} (Not Added)`;
+    return `${dept.name} (No Allocation)`;
   }
   if (status === "INACTIVE") {
     return `${dept.name} (Inactive)`;
@@ -278,6 +277,14 @@ function ManageDepartmentsDialog({
         ? isCustomIdentityActive
         : selectedStatus === "ACTIVE" && selectedBudgetId !== null)
   );
+  const canRestoreSelected = Boolean(
+    selectedDept &&
+      selectedStatus === "INACTIVE" &&
+      ((isCustomSelected && !isCustomIdentityActive) ||
+        (selectedBudgetId !== null &&
+          !isAllocationActive &&
+          (!isCustomSelected ? selectedDept?.is_department_active !== false : isCustomIdentityActive)))
+  );
 
   const savedPaise = useMemo(() => {
     if (!selectedDept || selectedBudgetId === null) {
@@ -361,61 +368,6 @@ function ManageDepartmentsDialog({
     setIsLoadingList(true);
     setLoadError("");
     setReloadNonce((prev) => prev + 1);
-  };
-
-  const handleAddNotAddedDepartment = async () => {
-    if (!selectedDept || selectedStatus !== "NOT_ADDED" || isBusy) {
-      return;
-    }
-
-    clearTimers();
-
-    try {
-      setActiveAction("add");
-      setActionError("");
-      setActionSuccess("");
-
-      const selected = await selectBuiltinDepartment(
-        productionId,
-        selectedDept.department_template_id
-      );
-      const normalized = upsertDepartmentInList(selected);
-      setSelectedKey(getDepartmentOptionKey(normalized));
-      if (!isDescriptionDirty) {
-        setDescription(normalized.description || "");
-      }
-      const hasAllocation = getDepartmentBudgetId(normalized) !== null;
-      setActionSuccess(
-        hasAllocation
-          ? `"${normalized.name}" added to this production.`
-          : `"${normalized.name}" is available in this production. Enter an allocation amount on the Budget screen to create a budget allocation.`
-      );
-      onDepartmentMutated?.({
-        action: "add",
-        department: normalized,
-      });
-      onNotify?.({
-        type: "success",
-        title: hasAllocation ? "Department added" : "Department selected",
-        message: hasAllocation
-          ? `${normalized.name} is now active in this production.`
-          : `${normalized.name} is ready for budget allocation.`,
-      });
-
-      successTimerRef.current = setTimeout(() => {
-        successTimerRef.current = null;
-        setActionSuccess("");
-      }, ACTION_SUCCESS_DISMISS_MS);
-    } catch (err) {
-      const fieldErrors = extractApiFieldErrors(err);
-      setActionError(
-        fieldErrors.name ||
-          fieldErrors.allocated_amount ||
-          extractApiErrorMessage(err, "Unable to add department.")
-      );
-    } finally {
-      setActiveAction("");
-    }
   };
 
   const handleSaveDescription = async (event) => {
@@ -512,27 +464,24 @@ function ManageDepartmentsDialog({
     setActionError("");
     setActionSuccess("");
 
-    if (isCustomSelected) {
-      setIsConfirmDeleteOpen(true);
-      return;
-    }
+    if (selectedBudgetId !== null) {
+      if (savedPaise === null) {
+        setDeleteBlockedMessage(
+          "Unable to verify the saved allocation. Please reload the department and try again."
+        );
+        setIsDeleteBlockedOpen(true);
+        return;
+      }
 
-    if (savedPaise === null) {
-      setDeleteBlockedMessage(
-        "Unable to verify the saved allocation. Please reload the department and try again."
-      );
-      setIsDeleteBlockedOpen(true);
-      return;
-    }
-
-    if (savedPaise !== 0n) {
-      setDeleteBlockedMessage(
-        `Cannot delete "${selectedDept.name}" yet. Its saved allocation is ${formatInrFromPaise(
-          savedPaise
-        )}. Please first set the allocation to ₹0 and save the budget changes before deleting this department.`
-      );
-      setIsDeleteBlockedOpen(true);
-      return;
+      if (savedPaise > 0n) {
+        setDeleteBlockedMessage(
+          `This department currently has an allocation of ${formatInrFromPaise(
+            savedPaise
+          )}. Please change its allocated amount to ₹0 and save the Budget before deleting this department.`
+        );
+        setIsDeleteBlockedOpen(true);
+        return;
+      }
     }
 
     setIsConfirmDeleteOpen(true);
@@ -831,7 +780,7 @@ function ManageDepartmentsDialog({
                     placeholder={
                       canEditMetadata
                         ? "Enter or update department description..."
-                        : "Allocate a budget amount on the main Budget screen to customize this built-in department's description."
+                        : "Global template description shown. Save a positive allocation on the Budget screen to customize a production-specific description."
                     }
                     value={description}
                     onChange={(event) => {
@@ -845,6 +794,14 @@ function ManageDepartmentsDialog({
                     }}
                     className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
                   />
+
+                  {!canEditMetadata && (
+                    <p className="mt-1.5 text-xs text-muted-foreground">
+                      Global description shown. Save a positive allocation on the
+                      Budget screen first to customize a production-specific
+                      description.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -884,23 +841,7 @@ function ManageDepartmentsDialog({
                     </button>
                   )}
 
-                  {selectedDept && selectedStatus === "NOT_ADDED" && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={handleAddNotAddedDepartment}
-                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300 sm:w-auto"
-                    >
-                      {activeAction === "add" ? (
-                        <Loader2 size={14} className="animate-spin" />
-                      ) : (
-                        <Plus size={14} />
-                      )}
-                      Add Department
-                    </button>
-                  )}
-
-                  {selectedDept && selectedStatus === "INACTIVE" && (
+                  {canRestoreSelected && (
                     <button
                       type="button"
                       disabled={isBusy}
@@ -948,7 +889,7 @@ function ManageDepartmentsDialog({
 
       <ConfirmDialog
         isOpen={isDeleteBlockedOpen}
-        title="Cannot delete this department"
+        title="Cannot delete department"
         description={deleteBlockedMessage}
         confirmLabel="Understood"
         cancelLabel="Close"

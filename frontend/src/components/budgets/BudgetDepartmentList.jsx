@@ -3,6 +3,7 @@ import DepartmentAllocationRow from "./DepartmentAllocationRow";
 export default function BudgetDepartmentList({
   allocatedRows,
   unallocatedRows,
+  inactivePreservedRows = [],
   searchQuery,
   filterMode,
   isAllocationEditable,
@@ -11,7 +12,11 @@ export default function BudgetDepartmentList({
   onAmountChange,
   onAmountBlur,
 }) {
-  if (allocatedRows.length === 0 && unallocatedRows.length === 0) {
+  if (
+    allocatedRows.length === 0 &&
+    unallocatedRows.length === 0 &&
+    inactivePreservedRows.length === 0
+  ) {
     return (
       <div className="rounded-xl border border-border bg-card p-8 text-center">
         <p className="text-sm font-medium text-foreground">
@@ -52,14 +57,15 @@ export default function BudgetDepartmentList({
           shorthandNote={row.shorthandNote}
           error={row.error}
           isDirty={row.isDirty}
-          isEditable={isAllocationEditable}
+          isEditable={isAllocationEditable && row.isIdentityActive !== false}
           isSaving={isSaving}
           effectivePaise={row.effectivePaise}
           roundTop={false}
           roundBottom={idx === allocatedRows.length - 1}
           hasTopBorder={false}
           sectionMarginBottom={
-            idx === allocatedRows.length - 1 && unallocatedRows.length > 0
+            idx === allocatedRows.length - 1 &&
+            (unallocatedRows.length > 0 || inactivePreservedRows.length > 0)
           }
           registerInputRef={(el) => registerInputRef(row.key, el)}
           onAmountChange={(event) =>
@@ -91,18 +97,56 @@ export default function BudgetDepartmentList({
           shorthandNote={row.shorthandNote}
           error={row.error}
           isDirty={row.isDirty}
-          isEditable={isAllocationEditable}
+          isEditable={isAllocationEditable && row.isIdentityActive !== false}
           isSaving={isSaving}
           effectivePaise={row.effectivePaise}
           roundTop={false}
           roundBottom={idx === unallocatedRows.length - 1}
           hasTopBorder={false}
-          sectionMarginBottom={false}
+          sectionMarginBottom={
+            idx === unallocatedRows.length - 1 &&
+            inactivePreservedRows.length > 0
+          }
           registerInputRef={(el) => registerInputRef(row.key, el)}
           onAmountChange={(event) =>
             onAmountChange(row.key, row.effectivePaise, event)
           }
           onAmountBlur={() => onAmountBlur(row.key)}
+        />
+      ))}
+
+      {inactivePreservedRows.length > 0 && (
+        <div
+          key="__section_inactive_preserved__"
+          className="flex items-center justify-between rounded-t-xl border border-border bg-muted/40 px-4 py-2.5 sm:px-5"
+        >
+          <span className="text-xs font-semibold tracking-tight text-foreground">
+            Inactive departments (preserved allocations)
+          </span>
+          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-2 text-xs font-medium text-muted-foreground">
+            {inactivePreservedRows.length}
+          </span>
+        </div>
+      )}
+
+      {inactivePreservedRows.map((row, idx) => (
+        <DepartmentAllocationRow
+          key={row.key}
+          item={row.dept}
+          draftValue={row.draftValue}
+          shorthandNote={row.shorthandNote}
+          error={null}
+          isDirty={false}
+          isEditable={false}
+          isSaving={isSaving}
+          effectivePaise={row.effectivePaise}
+          roundTop={false}
+          roundBottom={idx === inactivePreservedRows.length - 1}
+          hasTopBorder={false}
+          sectionMarginBottom={false}
+          registerInputRef={() => {}}
+          onAmountChange={() => {}}
+          onAmountBlur={() => {}}
         />
       ))}
     </div>

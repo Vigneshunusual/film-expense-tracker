@@ -213,6 +213,26 @@ export default function useBudgetDraft(overview) {
     for (let index = 0; index < departments.length; index += 1) {
       const dept = departments[index];
       const key = getDepartmentRowKey(dept);
+      const isIdentityActive = dept?.is_department_active !== false;
+      const initialPaise = initialPaiseMap[key] ?? 0n;
+
+      if (!isIdentityActive) {
+        totalAllocated += initialPaise;
+
+        enriched.push({
+          dept,
+          key,
+          originalIndex: index,
+          draftValue: decimalToEditableString(dept.allocated_amount),
+          shorthandNote: "",
+          error: null,
+          effectivePaise: initialPaise,
+          isDirty: false,
+          isIdentityActive: false,
+        });
+        continue;
+      }
+
       const draftValue =
         draftMap[key] ?? decimalToEditableString(dept.allocated_amount);
       const storedError = rowErrors[key] || null;
@@ -222,7 +242,6 @@ export default function useBudgetDraft(overview) {
         anyError = true;
       }
 
-      const initialPaise = initialPaiseMap[key] ?? 0n;
       const isValidComplete = Boolean(
         parsed && !parsed.error && parsed.paise !== null
       );
@@ -252,6 +271,7 @@ export default function useBudgetDraft(overview) {
         error: storedError,
         effectivePaise,
         isDirty: isRowDirty || !isValidComplete,
+        isIdentityActive: true,
       });
     }
 
@@ -316,53 +336,68 @@ export default function useBudgetDraft(overview) {
     return "UNDER_ALLOCATED";
   }, [isBudgetConfigured, totalBudgetPaise, liveTotalAllocatedPaise]);
 
-  const totalDeptCount = enrichedRows.length;
-  const allocatedCountAll = enrichedRows.filter(
+  const activeEnrichedRows = useMemo(
+    () => enrichedRows.filter((row) => row.isIdentityActive),
+    [enrichedRows]
+  );
+
+  const totalDeptCount = activeEnrichedRows.length;
+  const allocatedCountAll = activeEnrichedRows.filter(
     (row) => row.effectivePaise > 0n
   ).length;
   const unallocatedCountAll = totalDeptCount - allocatedCountAll;
 
-  const { allocatedRows, unallocatedRows } = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+  const { allocatedRows, unallocatedRows, inactivePreservedRows } =
+    useMemo(() => {
+      const query = searchQuery.trim().toLowerCase();
 
-    const matching = enrichedRows.filter((row) => {
-      if (query) {
-        const matchesName = row.dept.name.toLowerCase().includes(query);
-        const matchesCode = row.dept.code.toLowerCase().includes(query);
-        if (!matchesName && !matchesCode) {
-          return false;
+      const matching = enrichedRows.filter((row) => {
+        if (query) {
+          const matchesName = row.dept.name.toLowerCase().includes(query);
+          const matchesCode = row.dept.code.toLowerCase().includes(query);
+          if (!matchesName && !matchesCode) {
+            return false;
+          }
         }
-      }
 
-      if (filterMode === "allocated") {
-        return row.effectivePaise > 0n;
-      }
-      if (filterMode === "not_allocated") {
-        return row.effectivePaise === 0n;
-      }
-      return true;
-    });
-
-    const allocated = matching
-      .filter((row) => row.effectivePaise > 0n)
-      .sort((a, b) => {
-        const seqA = allocSeqMap[a.key] ?? Number.MAX_SAFE_INTEGER;
-        const seqB = allocSeqMap[b.key] ?? Number.MAX_SAFE_INTEGER;
-        if (seqA !== seqB) {
-          return seqA - seqB;
+        if (!row.isIdentityActive) {
+          return filterMode !== "not_allocated" && row.effectivePaise > 0n;
         }
-        return a.originalIndex - b.originalIndex;
+
+        if (filterMode === "allocated") {
+          return row.effectivePaise > 0n;
+        }
+        if (filterMode === "not_allocated") {
+          return row.effectivePaise === 0n;
+        }
+        return true;
       });
 
-    const unallocated = matching
-      .filter((row) => row.effectivePaise === 0n)
-      .sort((a, b) => a.originalIndex - b.originalIndex);
+      const allocated = matching
+        .filter((row) => row.isIdentityActive && row.effectivePaise > 0n)
+        .sort((a, b) => {
+          const seqA = allocSeqMap[a.key] ?? Number.MAX_SAFE_INTEGER;
+          const seqB = allocSeqMap[b.key] ?? Number.MAX_SAFE_INTEGER;
+          if (seqA !== seqB) {
+            return seqA - seqB;
+          }
+          return a.originalIndex - b.originalIndex;
+        });
 
-    return {
-      allocatedRows: allocated,
-      unallocatedRows: unallocated,
-    };
-  }, [enrichedRows, searchQuery, filterMode, allocSeqMap]);
+      const unallocated = matching
+        .filter((row) => row.isIdentityActive && row.effectivePaise === 0n)
+        .sort((a, b) => a.originalIndex - b.originalIndex);
+
+      const inactivePreserved = matching
+        .filter((row) => !row.isIdentityActive && row.effectivePaise > 0n)
+        .sort((a, b) => a.originalIndex - b.originalIndex);
+
+      return {
+        allocatedRows: allocated,
+        unallocatedRows: unallocated,
+        inactivePreservedRows: inactivePreserved,
+      };
+    }, [enrichedRows, searchQuery, filterMode, allocSeqMap]);
 
   // Synchronously preserve input focus & caret position when a row moves
   // between Other departments and Allocated departments.
@@ -575,6 +610,7 @@ export default function useBudgetDraft(overview) {
     unallocatedCountAll,
     allocatedRows,
     unallocatedRows,
+    inactivePreservedRows,
     isBudgetConfigured,
     totalBudgetPaise,
     liveTotalAllocatedPaise,
