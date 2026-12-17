@@ -18,6 +18,7 @@ import DepartmentAllocationPanel from "../../components/budgets/DepartmentAlloca
 import ManageDepartmentsModal from "../../components/budgets/ManageDepartmentsModal";
 import SelectDepartmentModal from "../../components/budgets/SelectDepartmentModal";
 import ProductionToast from "../../components/productions/shared/ProductionToast";
+import { useAuth } from "../../context/AuthContext";
 import { getDepartmentRowKey } from "../../hooks/budgets/useBudgetDraft";
 import useBudgetOverview from "../../hooks/budgets/useBudgetOverview";
 import {
@@ -41,24 +42,30 @@ function getIdentityKey(dept) {
 
 /**
  * Budget Module Dashboard matching Phase 4 UI/UX:
- * - Header breadcrumb & actions (Manage Departments + Add Department)
- * - 4 Executive KPI cards + Utilization donut card
- * - 4-column Department Allocation table + right-side Department Allocation panel
+ * - Authentic organization role resolved via AuthContext
+ * - Compact executive KPI strip + Utilization progress bar
+ * - Primary focus on 4-column Department Allocation table + right-side Allocation panel
  */
 export default function BudgetDashboard() {
   const navigate = useNavigate();
   const outletContext = useOutletContext() || {};
-  const { selectedProduction, organization } = outletContext;
+  const { selectedProduction } = outletContext;
+  const { organization, loading: authLoading } = useAuth();
 
   const productionId = selectedProduction?.id ?? null;
   const userRole = organization?.role || "";
+  const canViewByRole =
+    userRole === "OWNER" ||
+    userRole === "MANAGER" ||
+    userRole === "ACCOUNTANT";
   const canEditByRole = userRole === "OWNER" || userRole === "MANAGER";
 
   const {
     overview,
+    setOverview,
     isLoading,
-    error,
-    refresh,
+    loadError,
+    refreshOverview,
     appendCustomDepartment,
   } = useBudgetOverview(productionId);
 
@@ -98,14 +105,29 @@ export default function BudgetDashboard() {
   const [isSelectModalOpen, setIsSelectModalOpen] = useState(false);
   const [isManageModalOpen, setIsManageModalOpen] = useState(false);
   const [isAddCustomModalOpen, setIsAddCustomModalOpen] = useState(false);
-  const [selectCreatedAfterCustom, setSelectCreatedAfterCustom] = useState(false);
+  const [selectCreatedAfterCustom, setSelectCreatedAfterCustom] =
+    useState(false);
   const [manageRefreshKey, setManageRefreshKey] = useState(0);
   const [toast, setToast] = useState(null);
 
-  const summary = overview?.summary || null;
+  // Ignore overview belonging to a previously selected production while loading
+  const activeOverview =
+    overview &&
+    (overview.summary?.production_id == null ||
+      Number(overview.summary.production_id) === Number(productionId))
+      ? overview
+      : null;
+
+  const isEffectiveLoading =
+    isLoading || (Boolean(productionId) && activeOverview === null && !loadError);
+
+  const summary = activeOverview?.summary || null;
   const departments = useMemo(
-    () => (Array.isArray(overview?.departments) ? overview.departments : []),
-    [overview]
+    () =>
+      Array.isArray(activeOverview?.departments)
+        ? activeOverview.departments
+        : [],
+    [activeOverview]
   );
 
   const productionName =
@@ -120,15 +142,19 @@ export default function BudgetDashboard() {
       productionStatus === "ARCHIVED"
   );
 
-  const isReadOnly = !canEditByRole || isProductionReadOnly;
+  const isReadOnly = authLoading
+    ? true
+    : !canEditByRole || isProductionReadOnly;
 
   const readOnlyReason = isProductionReadOnly
     ? `Production is ${productionStatus.toLowerCase()}. Budget edits are locked.`
-    : !canEditByRole
-      ? `Signed in as ${userRole || "Member"}. Only Owners and Managers can modify budget allocations.`
-      : "";
-
-  const isBudgetConfigured = Boolean(summary?.is_budget_configured);
+    : authLoading
+      ? ""
+      : userRole === "ACCOUNTANT"
+        ? "Signed in as Accountant (view-only). Only Owners and Managers can modify budget allocations."
+        : !canEditByRole
+          ? `Signed in as ${userRole || "Member"}. Only Owners and Managers can modify budget allocations.`
+          : "";
 
   const totalBudgetPaise = useMemo(
     () =>
@@ -137,6 +163,21 @@ export default function BudgetDashboard() {
         : null,
     [summary]
   );
+
+  // Keep total_budget and configuration status aligned strictly with backend summary
+  const isBudgetConfigured = useMemo(() => {
+    if (!summary) {
+      return false;
+    }
+    const hasParsedBudget = typeof totalBudgetPaise === "bigint";
+    if (!hasParsedBudget) {
+      return false;
+    }
+    if (typeof summary.is_budget_configured === "boolean") {
+      return summary.is_budget_configured || totalBudgetPaise >= 0n;
+    }
+    return true;
+  }, [summary, totalBudgetPaise]);
 
   const totalAllocatedPaise = useMemo(
     () => parseAmountToPaise(summary?.total_allocated) ?? 0n,
@@ -221,14 +262,18 @@ export default function BudgetDashboard() {
       payloadItem,
     ]);
 
-    const nextOverview = updatedOverview || (await refresh({ silent: true }));
+    if (updatedOverview?.summary) {
+      setOverview(updatedOverview);
+    }
+
+    const nextOverview =
+      updatedOverview?.summary
+        ? updatedOverview
+        : await refreshOverview({ silent: true });
+
     const nextDepartments = Array.isArray(nextOverview?.departments)
       ? nextOverview.departments
       : [];
-
-    if (updatedOverview) {
-      await refresh({ silent: true });
-    }
 
     const targetIdentity = getIdentityKey(dept);
     const refreshedMatch = nextDepartments.find(
@@ -262,7 +307,7 @@ export default function BudgetDashboard() {
       `${created?.name || trimmedName} is now available in Budget and Schedule.`
     );
 
-    await refresh({ silent: true });
+    await refreshOverview({ silent: true });
   };
 
   // No production selected via global Project Switcher
@@ -291,7 +336,7 @@ export default function BudgetDashboard() {
   }
 
   return (
-    <div className="space-y-5 pb-10">
+    <div className="space-y-4 pb-10">
       <ProductionToast
         toast={toast}
         onDismiss={() => setToast(null)}
@@ -330,8 +375,9 @@ export default function BudgetDashboard() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            disabled={!canViewByRole && !authLoading}
             onClick={() => setIsManageModalOpen(true)}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 text-xs font-semibold text-foreground shadow-xs transition-colors hover:bg-accent"
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 text-xs font-semibold text-foreground shadow-xs transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Settings2 size={15} className="text-muted-foreground" />
             Manage Departments
@@ -339,7 +385,7 @@ export default function BudgetDashboard() {
 
           <button
             type="button"
-            disabled={isReadOnly || !isBudgetConfigured || isLoading}
+            disabled={isReadOnly || !isBudgetConfigured || isEffectiveLoading}
             onClick={() => setIsSelectModalOpen(true)}
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -349,8 +395,8 @@ export default function BudgetDashboard() {
         </div>
       </header>
 
-      {/* Read-only notice */}
-      {isReadOnly && (
+      {/* Read-only notice (shown once auth role resolves) */}
+      {!authLoading && isReadOnly && readOnlyReason && (
         <BudgetReadOnlyBanner
           reason={readOnlyReason}
           isProductionReadOnly={isProductionReadOnly}
@@ -359,16 +405,16 @@ export default function BudgetDashboard() {
       )}
 
       {/* Error State */}
-      {error && !isLoading && (
+      {loadError && !isEffectiveLoading && (
         <div className="flex flex-col gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-5 py-4 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2.5">
             <AlertCircle size={17} className="shrink-0" />
-            <span>{error}</span>
+            <span>{loadError}</span>
           </div>
 
           <button
             type="button"
-            onClick={() => refresh()}
+            onClick={() => refreshOverview()}
             className="inline-flex h-8 items-center justify-center gap-1.5 self-start rounded-xl border border-destructive/30 bg-background px-3 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 sm:self-auto"
           >
             <RefreshCw size={13} />
@@ -378,8 +424,8 @@ export default function BudgetDashboard() {
       )}
 
       {/* Unconfigured Total Budget Banner */}
-      {!isLoading && summary && !isBudgetConfigured && (
-        <div className="flex flex-col gap-3 rounded-2xl border border-violet-500/25 bg-violet-500/[0.06] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      {!isEffectiveLoading && summary && !isBudgetConfigured && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-violet-500/25 bg-violet-500/[0.06] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
               Total Production Budget not configured
@@ -390,20 +436,21 @@ export default function BudgetDashboard() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate(`/productions/${productionId}`)}
-            className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-violet-700"
-          >
-            Configure Production Budget
-          </button>
+          {canEditByRole && !isProductionReadOnly && (
+            <button
+              type="button"
+              onClick={() => navigate(`/productions/${productionId}`)}
+              className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-violet-700"
+            >
+              Configure Production Budget
+            </button>
+          )}
         </div>
       )}
 
-      {/* Main Split Workspace (Dashboard left + sticky Allocation Panel right) */}
-      <div className="flex flex-col gap-5 xl:flex-row xl:items-start">
-        <div className="min-w-0 flex-1 space-y-5">
-          {/* 4 Summary Cards */}
+      {/* Main Split Workspace (Compact summary above primary Department Allocation table + right-side Allocation Panel) */}
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
+        <div className="min-w-0 flex-1 space-y-4">
           <BudgetSummaryCards
             totalBudgetPaise={totalBudgetPaise}
             totalAllocatedPaise={totalAllocatedPaise}
@@ -411,19 +458,16 @@ export default function BudgetDashboard() {
             departmentCount={summary?.department_count ?? 0}
           />
 
-          {/* Budget Utilization Donut + Summary */}
           <BudgetUtilizationCard
             totalBudgetPaise={totalBudgetPaise}
             totalAllocatedPaise={totalAllocatedPaise}
             unallocatedPaise={unallocatedPaise}
-            departmentCount={summary?.department_count ?? 0}
           />
 
-          {/* 4-Column Department Allocation Table */}
           <BudgetDepartmentList
             rows={filteredDepartments}
             totalDepartmentCount={sortedDepartments.length}
-            isLoading={isLoading}
+            isLoading={isEffectiveLoading}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             allocationFilter={allocationFilter}
@@ -480,7 +524,7 @@ export default function BudgetDashboard() {
         }}
         onClose={() => setIsManageModalOpen(false)}
         onChanged={async () => {
-          await refresh({ silent: true });
+          await refreshOverview({ silent: true });
         }}
         onSuccess={(message) => showToast("success", "Updated", message)}
       />

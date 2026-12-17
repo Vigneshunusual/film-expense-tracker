@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Building2,
   Check,
+  CheckCircle2,
+  Clock,
   Loader2,
   Lock,
   X,
@@ -44,18 +46,23 @@ function DepartmentAllocationForm({
   );
 
   const parsed = parseAllocationInput(rawInput);
+  const isParsedValid =
+    !parsed.error &&
+    !parsed.isIncompleteShorthand &&
+    typeof parsed.paise === "bigint";
+
   const hasExistingAllocationRecord =
     department.department_budget_id !== null &&
     department.department_budget_id !== undefined;
 
   const effectiveDraftPaise =
-    parsed.isValid && parsed.paise !== null ? parsed.paise : initialPaise;
+    isParsedValid && parsed.paise !== null ? parsed.paise : initialPaise;
 
   const projectedTotalAllocatedPaise =
     summaryTotalAllocatedPaise - initialPaise + effectiveDraftPaise;
 
   const hasBudgetCeiling =
-    typeof summaryTotalBudgetPaise === "bigint" && summaryTotalBudgetPaise > 0n;
+    typeof summaryTotalBudgetPaise === "bigint" && summaryTotalBudgetPaise >= 0n;
 
   const projectedUnallocatedPaise = hasBudgetCeiling
     ? summaryTotalBudgetPaise - projectedTotalAllocatedPaise
@@ -67,7 +74,7 @@ function DepartmentAllocationForm({
 
   const isZeroForNewAllocation =
     !hasExistingAllocationRecord &&
-    parsed.isValid &&
+    isParsedValid &&
     parsed.paise !== null &&
     parsed.paise === 0n;
 
@@ -76,7 +83,7 @@ function DepartmentAllocationForm({
 
   const validationError = !panelEditable
     ? ""
-    : !parsed.isValid
+    : !isParsedValid
       ? parsed.error
       : isZeroForNewAllocation
         ? "New allocation must be greater than ₹0."
@@ -85,25 +92,25 @@ function DepartmentAllocationForm({
           : "";
 
   const isDirty =
-    parsed.isValid &&
+    isParsedValid &&
     parsed.paise !== null &&
     (parsed.paise !== initialPaise || !hasExistingAllocationRecord);
 
   const canSubmit =
     panelEditable &&
     !isSaving &&
-    parsed.isValid &&
+    isParsedValid &&
     parsed.paise !== null &&
     !validationError &&
     isDirty;
 
   const compactBadge =
-    parsed.isValid && parsed.paise !== null
+    isParsedValid && parsed.paise !== null
       ? formatCompactUnitFromPaise(parsed.paise)
       : "";
 
   const equivalentDisplay =
-    parsed.isValid && parsed.paise !== null
+    isParsedValid && parsed.paise !== null
       ? formatInrWithCompactFromPaise(parsed.paise, "₹0")
       : null;
 
@@ -140,19 +147,45 @@ function DepartmentAllocationForm({
     }
   };
 
+  const handleResetOrClose = () => {
+    if (isDirty && panelEditable && hasExistingAllocationRecord) {
+      const existingVal = decimalToEditableString(department.allocated_amount);
+      setRawInput(existingVal);
+      setSubmitError("");
+      return;
+    }
+    onClose?.();
+  };
+
   const panelContent = (
     <div className="flex h-full flex-col rounded-2xl border border-border/80 bg-card text-card-foreground shadow-sm">
       {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-border/80 px-5 py-4">
+      <div className="flex items-start justify-between gap-3 border-b border-border/80 px-5 py-3.5">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">
             Department Allocation – {department.name}
           </h2>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {hasExistingAllocationRecord
-              ? "Update existing budget allocation"
-              : "Set initial allocation for this department"}
-          </p>
+
+          {/* Explicit Save State indicator */}
+          <div className="mt-1 flex items-center gap-2">
+            {hasExistingAllocationRecord ? (
+              isDirty ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  <Clock size={11} />
+                  Unsaved changes
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 size={11} />
+                  Saved · {formatInrWithCompactFromPaise(initialPaise, "₹0")}
+                </span>
+              )
+            ) : (
+              <span className="inline-flex items-center rounded-full bg-violet-500/12 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                New allocation draft (unsaved)
+              </span>
+            )}
+          </div>
         </div>
 
         <button
@@ -167,10 +200,10 @@ function DepartmentAllocationForm({
       </div>
 
       {/* Department summary identity */}
-      <div className="border-b border-border/70 px-5 py-4">
+      <div className="border-b border-border/70 px-5 py-3.5">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-            <Building2 size={18} />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+            <Building2 size={17} />
           </div>
 
           <div className="min-w-0 flex-1">
@@ -277,44 +310,20 @@ function DepartmentAllocationForm({
             )}
           </div>
 
-          {/* Mini Financial Impact Strip */}
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
-              <p className="text-[10px] font-medium text-muted-foreground">
-                Total Budget
-              </p>
-              <p className="mt-1 truncate text-xs font-bold tabular-nums text-violet-700 dark:text-violet-300">
-                {formatInrWithCompactFromPaise(
-                  summaryTotalBudgetPaise,
-                  "Not Set"
-                )}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
-              <p className="text-[10px] font-medium text-muted-foreground">
-                Allocated
-              </p>
-              <p className="mt-1 truncate text-xs font-bold tabular-nums text-foreground">
-                {formatInrWithCompactFromPaise(
-                  projectedTotalAllocatedPaise,
-                  "₹0"
-                )}
-              </p>
-            </div>
-
-            <div
-              className={`rounded-xl border p-2.5 ${
-                isOverBudget
-                  ? "border-destructive/30 bg-destructive/10"
-                  : "border-emerald-500/20 bg-emerald-500/[0.06]"
-              }`}
-            >
-              <p className="text-[10px] font-medium text-muted-foreground">
-                Unallocated
-              </p>
-              <p
-                className={`mt-1 truncate text-xs font-bold tabular-nums ${
+          {/* Remaining Budget Highlight + Financial Impact Strip */}
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 ${
+              isOverBudget
+                ? "border-destructive/30 bg-destructive/10"
+                : "border-emerald-500/25 bg-emerald-500/[0.06]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Remaining Budget After Save
+              </span>
+              <span
+                className={`text-sm font-bold tabular-nums ${
                   isOverBudget
                     ? "text-destructive"
                     : "text-emerald-700 dark:text-emerald-400"
@@ -326,20 +335,46 @@ function DepartmentAllocationForm({
                       "₹0"
                     )
                   : "Not Set"}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
+              <p className="text-[10px] font-medium text-muted-foreground">
+                Production Budget
+              </p>
+              <p className="mt-1 truncate text-xs font-bold tabular-nums text-violet-700 dark:text-violet-300">
+                {formatInrWithCompactFromPaise(
+                  summaryTotalBudgetPaise,
+                  "Not Set"
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-border/70 bg-muted/30 p-2.5">
+              <p className="text-[10px] font-medium text-muted-foreground">
+                Projected Allocated
+              </p>
+              <p className="mt-1 truncate text-xs font-bold tabular-nums text-foreground">
+                {formatInrWithCompactFromPaise(
+                  projectedTotalAllocatedPaise,
+                  "₹0"
+                )}
               </p>
             </div>
           </div>
         </div>
 
         {/* Footer buttons */}
-        <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-border/70 pt-4">
+        <div className="mt-5 flex items-center justify-end gap-2.5 border-t border-border/70 pt-4">
           <button
             type="button"
             disabled={isSaving}
-            onClick={onClose}
+            onClick={handleResetOrClose}
             className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
-            Cancel
+            {isDirty && hasExistingAllocationRecord ? "Reset" : "Cancel"}
           </button>
 
           {panelEditable && (

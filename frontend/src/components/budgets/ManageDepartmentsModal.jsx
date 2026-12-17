@@ -6,6 +6,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
@@ -21,10 +22,6 @@ import {
   updateBuiltinDepartmentDescription,
   updateCustomDepartment,
 } from "../../services/budgetService";
-import {
-  formatInrWithCompactFromPaise,
-  parseAmountToPaise,
-} from "../../utils/budgetUtils";
 import {
   extractApiErrorMessage,
   extractApiFieldErrors,
@@ -60,6 +57,19 @@ function getDepartmentStatus(dept) {
   }
 
   return dept?.is_active === false ? "INACTIVE" : "ACTIVE";
+}
+
+function normalizeListResponse(data, nestedKey) {
+  if (Array.isArray(data)) {
+    return data;
+  }
+  if (nestedKey && Array.isArray(data?.[nestedKey])) {
+    return data[nestedKey];
+  }
+  if (Array.isArray(data?.results)) {
+    return data.results;
+  }
+  return [];
 }
 
 /**
@@ -388,7 +398,7 @@ function EditCustomNameModal({
 
 /**
  * Two-tab Manage Departments modal:
- * 1) Built-in Departments (read-only template library + production-specific description editing)
+ * 1) Built-in Departments (complete library with Added / Not Added / Inactive states + description editing)
  * 2) Custom Departments (create/rename/deactivate/restore production custom departments)
  */
 function ManageDepartmentsDialog({
@@ -406,13 +416,16 @@ function ManageDepartmentsDialog({
   const [activeTab, setActiveTab] = useState("BUILTIN");
   const [builtinSearch, setBuiltinSearch] = useState("");
   const [customSearch, setCustomSearch] = useState("");
+  const [customStatusFilter, setCustomStatusFilter] = useState("ALL");
 
   const [libraryDepartments, setLibraryDepartments] = useState([]);
   const [customDepartments, setCustomDepartments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [builtinLoadError, setBuiltinLoadError] = useState("");
+  const [customLoadError, setCustomLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [isMutating, setIsMutating] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
 
   const [editingBuiltin, setEditingBuiltin] = useState(null);
   const [editingCustom, setEditingCustom] = useState(null);
@@ -425,38 +438,50 @@ function ManageDepartmentsDialog({
         return;
       }
 
-      try {
-        setIsLoading(true);
-        setLoadError("");
+      setIsLoading(true);
+      setBuiltinLoadError("");
+      setCustomLoadError("");
 
-        const [libraryData, customData] = await Promise.all([
-          listProductionDepartments(productionId, { signal }),
-          listCustomDepartments(productionId, {
-            includeInactive: true,
-            signal,
-          }),
-        ]);
+      const [libraryResult, customResult] = await Promise.allSettled([
+        listProductionDepartments(productionId, { signal }),
+        listCustomDepartments(productionId, {
+          includeInactive: true,
+          signal,
+        }),
+      ]);
 
-        const libraryList = Array.isArray(libraryData?.departments)
-          ? libraryData.departments
-          : [];
-        const customList = Array.isArray(customData?.custom_departments)
-          ? customData.custom_departments
-          : [];
+      if (signal?.aborted) {
+        return;
+      }
 
-        setLibraryDepartments(libraryList);
-        setCustomDepartments(customList);
-      } catch (error) {
-        if (error?.name === "CanceledError" || error?.name === "AbortError") {
-          return;
-        }
-        setLoadError(
-          extractApiErrorMessage(error, "Unable to load departments.")
+      if (libraryResult.status === "fulfilled") {
+        setLibraryDepartments(
+          normalizeListResponse(libraryResult.value, "departments")
         );
-      } finally {
-        if (!signal?.aborted) {
-          setIsLoading(false);
+      } else {
+        const err = libraryResult.reason;
+        if (err?.name !== "CanceledError" && err?.name !== "AbortError") {
+          setBuiltinLoadError(
+            extractApiErrorMessage(err, "Unable to load built-in departments.")
+          );
         }
+      }
+
+      if (customResult.status === "fulfilled") {
+        setCustomDepartments(
+          normalizeListResponse(customResult.value, "custom_departments")
+        );
+      } else {
+        const err = customResult.reason;
+        if (err?.name !== "CanceledError" && err?.name !== "AbortError") {
+          setCustomLoadError(
+            extractApiErrorMessage(err, "Unable to load custom departments.")
+          );
+        }
+      }
+
+      if (!signal?.aborted) {
+        setIsLoading(false);
       }
     },
     [productionId]
@@ -471,7 +496,7 @@ function ManageDepartmentsDialog({
 
     loadInitial();
     return () => controller.abort();
-  }, [fetchAllDepartments, refreshKey]);
+  }, [fetchAllDepartments, refreshKey, retryToken]);
 
   const builtinDepartments = useMemo(() => {
     return libraryDepartments
@@ -492,15 +517,15 @@ function ManageDepartmentsDialog({
 
   const filteredBuiltin = useMemo(() => {
     const q = builtinSearch.trim().toLowerCase();
-    if (!q) {
-      return builtinDepartments;
-    }
-    return builtinDepartments.filter(
-      (dept) =>
+    return builtinDepartments.filter((dept) => {
+      if (!q) {
+        return true;
+      }
+      return (
         (dept.name || "").toLowerCase().includes(q) ||
-        (dept.code || "").toLowerCase().includes(q) ||
-        (dept.description || "").toLowerCase().includes(q)
-    );
+        (dept.code || "").toLowerCase().includes(q)
+      );
+    });
   }, [builtinDepartments, builtinSearch]);
 
   const filteredCustom = useMemo(() => {
@@ -512,13 +537,19 @@ function ManageDepartmentsDialog({
       return (a.name || "").localeCompare(b.name || "");
     });
 
-    if (!q) {
-      return sorted;
-    }
-    return sorted.filter((dept) =>
-      (dept.name || "").toLowerCase().includes(q)
-    );
-  }, [customDepartments, customSearch]);
+    return sorted.filter((dept) => {
+      if (customStatusFilter === "ACTIVE" && !dept.is_active) {
+        return false;
+      }
+      if (customStatusFilter === "INACTIVE" && dept.is_active) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      return (dept.name || "").toLowerCase().includes(q);
+    });
+  }, [customDepartments, customSearch, customStatusFilter]);
 
   const isBusy = isLoading || isMutating;
 
@@ -587,12 +618,20 @@ function ManageDepartmentsDialog({
     }
   };
 
+  const activeTabError =
+    activeTab === "BUILTIN" ? builtinLoadError : customLoadError;
+
   return (
     <>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
         onClick={() => {
-          if (!isMutating && !editingBuiltin && !editingCustom && !confirmDeactivateDept) {
+          if (
+            !isMutating &&
+            !editingBuiltin &&
+            !editingCustom &&
+            !confirmDeactivateDept
+          ) {
             onClose();
           }
         }}
@@ -602,7 +641,7 @@ function ManageDepartmentsDialog({
           aria-modal="true"
           aria-labelledby={titleId}
           onClick={(event) => event.stopPropagation()}
-          className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-xl"
+          className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-xl"
         >
           {/* Modal Header */}
           <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
@@ -615,7 +654,7 @@ function ManageDepartmentsDialog({
               </h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {productionName
-                  ? `Manage built-in descriptions and custom departments for ${productionName}.`
+                  ? `Built-in descriptions and custom departments for ${productionName}.`
                   : "Manage built-in descriptions and custom departments."}
               </p>
             </div>
@@ -632,48 +671,50 @@ function ManageDepartmentsDialog({
           </div>
 
           {/* Tabs */}
-          <div className="flex items-center gap-6 border-b border-border px-6">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("BUILTIN");
-                setActionError("");
-              }}
-              className={`relative py-3 text-sm font-semibold transition-colors ${
-                activeTab === "BUILTIN"
-                  ? "text-violet-700 dark:text-violet-300"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Built-in Departments
-              <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                {builtinDepartments.length}
-              </span>
-              {activeTab === "BUILTIN" && (
-                <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
-              )}
-            </button>
+          <div className="flex items-center justify-between border-b border-border px-6">
+            <div className="flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("BUILTIN");
+                  setActionError("");
+                }}
+                className={`relative py-3 text-sm font-semibold transition-colors ${
+                  activeTab === "BUILTIN"
+                    ? "text-violet-700 dark:text-violet-300"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Built-in Departments
+                <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                  {builtinDepartments.length}
+                </span>
+                {activeTab === "BUILTIN" && (
+                  <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("CUSTOM");
-                setActionError("");
-              }}
-              className={`relative py-3 text-sm font-semibold transition-colors ${
-                activeTab === "CUSTOM"
-                  ? "text-violet-700 dark:text-violet-300"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Custom Departments
-              <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                {customDepartments.length}
-              </span>
-              {activeTab === "CUSTOM" && (
-                <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("CUSTOM");
+                  setActionError("");
+                }}
+                className={`relative py-3 text-sm font-semibold transition-colors ${
+                  activeTab === "CUSTOM"
+                    ? "text-violet-700 dark:text-violet-300"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Custom Departments
+                <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                  {customDepartments.length}
+                </span>
+                {activeTab === "CUSTOM" && (
+                  <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Body */}
@@ -696,14 +737,24 @@ function ManageDepartmentsDialog({
             )}
 
             {isLoading ? (
-              <div className="flex items-center justify-center gap-2 py-14 text-sm text-muted-foreground">
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
                 <Loader2 size={18} className="animate-spin text-violet-600" />
                 <span>Loading departments...</span>
               </div>
-            ) : loadError ? (
-              <div className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-                <AlertCircle size={15} className="shrink-0" />
-                <span>{loadError}</span>
+            ) : activeTabError ? (
+              <div className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-4 text-xs text-destructive sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2">
+                  <AlertCircle size={16} className="shrink-0" />
+                  <span>{activeTabError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRetryToken((prev) => prev + 1)}
+                  className="inline-flex h-8 items-center gap-1.5 self-start rounded-lg border border-destructive/30 bg-background px-3 text-xs font-medium text-destructive hover:bg-destructive/10 sm:self-auto"
+                >
+                  <RefreshCw size={13} />
+                  Retry
+                </button>
               </div>
             ) : activeTab === "BUILTIN" ? (
               <div className="space-y-3">
@@ -722,17 +773,14 @@ function ManageDepartmentsDialog({
                   />
                 </div>
 
-                {/* Built-in table (NO delete button for global templates) */}
+                {/* Built-in table (NO description or budget state columns; click Edit to edit description) */}
                 <div className="overflow-x-auto rounded-xl border border-border/80">
                   <table className="w-full border-collapse text-left">
                     <thead>
                       <tr className="border-b border-border/70 bg-muted/35 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                         <th className="w-10 py-2.5 pr-2 pl-4">#</th>
                         <th className="py-2.5 pr-3">Department</th>
-                        <th className="py-2.5 pr-3">Description</th>
-                        <th className="w-24 py-2.5 pr-3">Status</th>
-                        <th className="w-36 py-2.5 pr-3">In Budget</th>
-                        <th className="w-20 py-2.5 pr-4 text-right">Actions</th>
+                        <th className="w-24 py-2.5 pr-4 text-right">Actions</th>
                       </tr>
                     </thead>
 
@@ -740,89 +788,56 @@ function ManageDepartmentsDialog({
                       {filteredBuiltin.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={6}
+                            colSpan={3}
                             className="py-8 text-center text-muted-foreground"
                           >
-                            No built-in departments match your search.
+                            {builtinDepartments.length === 0
+                              ? "No built-in departments available."
+                              : "No built-in departments match your search."}
                           </td>
                         </tr>
                       ) : (
-                        filteredBuiltin.map((dept, index) => {
-                          const status = getDepartmentStatus(dept);
-                          const hasBudget = getDepartmentBudgetId(dept) !== null;
-                          const allocatedPaise =
-                            parseAmountToPaise(dept.allocated_amount) ?? 0n;
+                        filteredBuiltin.map((dept, index) => (
+                          <tr
+                            key={`builtin-${dept.department_template_id}`}
+                            className="hover:bg-muted/25"
+                          >
+                            <td className="py-2.5 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
+                              {index + 1}
+                            </td>
 
-                          return (
-                            <tr
-                              key={`builtin-${dept.department_template_id}`}
-                              className="hover:bg-muted/25"
-                            >
-                              <td className="py-3 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
-                                {index + 1}
-                              </td>
-
-                              <td className="py-3 pr-3">
-                                <div className="font-semibold text-foreground">
+                            <td className="py-2.5 pr-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-foreground">
                                   {dept.name}
-                                </div>
-                                {dept.code && (
-                                  <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                                    {dept.code}
-                                  </div>
-                                )}
-                              </td>
-
-                              <td className="max-w-xs py-3 pr-3 text-muted-foreground">
-                                <p className="line-clamp-2">
-                                  {dept.description || "—"}
-                                </p>
-                              </td>
-
-                              <td className="py-3 pr-3">
-                                <span
-                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                    dept.is_department_active !== false
-                                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                                      : "bg-muted text-muted-foreground"
-                                  }`}
-                                >
-                                  {dept.is_department_active !== false
-                                    ? "Active"
-                                    : "Inactive"}
                                 </span>
-                              </td>
-
-                              <td className="py-3 pr-3">
-                                {hasBudget ? (
-                                  <span className="inline-flex items-center rounded-full bg-violet-500/12 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-violet-700 dark:text-violet-300">
-                                    {formatInrWithCompactFromPaise(
-                                      allocatedPaise,
-                                      "₹0"
-                                    )}
+                                {dept.is_department_active === false && (
+                                  <span className="inline-flex items-center rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                    Inactive
                                   </span>
-                                ) : status === "NOT_ADDED" || !hasBudget ? (
-                                  <span className="text-[11px] text-muted-foreground">
-                                    Not Allocated
-                                  </span>
-                                ) : null}
-                              </td>
+                                )}
+                              </div>
+                              {dept.code && (
+                                <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                                  {dept.code}
+                                </div>
+                              )}
+                            </td>
 
-                              <td className="py-3 pr-4 text-right">
-                                <button
-                                  type="button"
-                                  disabled={isBusy || isReadOnly}
-                                  onClick={() => setEditingBuiltin(dept)}
-                                  title="Edit description"
-                                  aria-label={`Edit ${dept.name} description`}
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                                >
-                                  <Pencil size={14} />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })
+                            <td className="py-2.5 pr-4 text-right">
+                              <button
+                                type="button"
+                                disabled={isBusy || isReadOnly}
+                                onClick={() => setEditingBuiltin(dept)}
+                                title="Edit description"
+                                aria-label={`Edit ${dept.name} description`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
                       )}
                     </tbody>
                   </table>
@@ -830,7 +845,7 @@ function ManageDepartmentsDialog({
               </div>
             ) : (
               <div className="space-y-3">
-                {/* Search + Create Custom Department */}
+                {/* Search + Filter + Create Custom Department */}
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="relative flex-1">
                     <Search
@@ -846,19 +861,42 @@ function ManageDepartmentsDialog({
                     />
                   </div>
 
-                  {onOpenCreateCustom && (
-                    <button
-                      type="button"
-                      disabled={isBusy || isReadOnly}
-                      onClick={() => {
-                        onOpenCreateCustom();
-                      }}
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Plus size={14} />
-                      Custom Department
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-xl border border-border bg-muted/40 p-0.5 text-[11px]">
+                      {[
+                        { id: "ALL", label: "All" },
+                        { id: "ACTIVE", label: "Active" },
+                        { id: "INACTIVE", label: "Inactive" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setCustomStatusFilter(opt.id)}
+                          className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                            customStatusFilter === opt.id
+                              ? "bg-background text-violet-700 shadow-xs dark:text-violet-300"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {onOpenCreateCustom && (
+                      <button
+                        type="button"
+                        disabled={isBusy || isReadOnly}
+                        onClick={() => {
+                          onOpenCreateCustom();
+                        }}
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Plus size={14} />
+                        Custom Department
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Custom Departments table (strictly NO code/description columns) */}
@@ -880,9 +918,26 @@ function ManageDepartmentsDialog({
                             colSpan={4}
                             className="py-8 text-center text-muted-foreground"
                           >
-                            {customDepartments.length === 0
-                              ? "No custom departments created for this production yet."
-                              : "No custom departments match your search."}
+                            {customDepartments.length === 0 ? (
+                              <div className="flex flex-col items-center gap-2">
+                                <span>
+                                  No custom departments created for this
+                                  production yet.
+                                </span>
+                                {onOpenCreateCustom && !isReadOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenCreateCustom()}
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-violet-600 px-3 text-[11px] font-medium text-white hover:bg-violet-700"
+                                  >
+                                    <Plus size={13} />
+                                    Create Custom Department
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              "No custom departments match your search or filter."
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -891,15 +946,15 @@ function ManageDepartmentsDialog({
                             key={`custom-${dept.custom_department_id}`}
                             className="hover:bg-muted/25"
                           >
-                            <td className="py-3 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
+                            <td className="py-2.5 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
                               {index + 1}
                             </td>
 
-                            <td className="py-3 pr-3 font-semibold text-foreground">
+                            <td className="py-2.5 pr-3 font-semibold text-foreground">
                               {dept.name}
                             </td>
 
-                            <td className="py-3 pr-3">
+                            <td className="py-2.5 pr-3">
                               <span
                                 className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                   dept.is_active
@@ -911,7 +966,7 @@ function ManageDepartmentsDialog({
                               </span>
                             </td>
 
-                            <td className="py-3 pr-4 text-right">
+                            <td className="py-2.5 pr-4 text-right">
                               <div className="inline-flex items-center justify-end gap-1">
                                 {dept.is_active ? (
                                   <>

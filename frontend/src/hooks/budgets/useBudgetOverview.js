@@ -91,22 +91,36 @@ export default function useBudgetOverview(
     };
   }, [productionId, handleSuccess, handleError, handleFinally]);
 
-  const refreshOverview = useCallback(() => {
-    if (!productionId) {
-      return;
-    }
+  const refreshOverview = useCallback(
+    ({ silent = false } = {}) => {
+      if (!productionId) {
+        return Promise.resolve(null);
+      }
 
-    activeRequestControllerRef.current?.abort();
-    const controller = new AbortController();
-    activeRequestControllerRef.current = controller;
-    setIsLoading(true);
-    setLoadError("");
+      activeRequestControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeRequestControllerRef.current = controller;
 
-    getProductionBudgetOverview(productionId, { signal: controller.signal })
-      .then((data) => handleSuccess(data, controller))
-      .catch((err) => handleError(err, controller))
-      .finally(() => handleFinally(controller));
-  }, [productionId, handleSuccess, handleError, handleFinally]);
+      if (!silent) {
+        setIsLoading(true);
+      }
+      setLoadError("");
+
+      return getProductionBudgetOverview(productionId, {
+        signal: controller.signal,
+      })
+        .then((data) => {
+          handleSuccess(data, controller);
+          return data;
+        })
+        .catch((err) => {
+          handleError(err, controller);
+          return null;
+        })
+        .finally(() => handleFinally(controller));
+    },
+    [productionId, handleSuccess, handleError, handleFinally]
+  );
 
   const appendCustomDepartment = useCallback((created) => {
     const customDepartmentId = created?.custom_department_id ?? null;

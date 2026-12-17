@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -14,6 +15,19 @@ import {
   parseAmountToPaise,
 } from "../../utils/budgetUtils";
 import { extractApiErrorMessage } from "../../utils/productionUtils";
+
+function normalizeDepartmentList(data) {
+  if (Array.isArray(data)) {
+    return data;
+  }
+  if (Array.isArray(data?.departments)) {
+    return data.departments;
+  }
+  if (Array.isArray(data?.results)) {
+    return data.results;
+  }
+  return [];
+}
 
 /**
  * Browse/Select department modal triggered from "+ Add Department".
@@ -35,6 +49,7 @@ function SelectDepartmentDialog({
   const [loadError, setLoadError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
     if (!productionId) {
@@ -52,7 +67,7 @@ function SelectDepartmentDialog({
           signal: controller.signal,
         });
 
-        setRecords(Array.isArray(data?.departments) ? data.departments : []);
+        setRecords(normalizeDepartmentList(data));
       } catch (error) {
         if (error?.name === "CanceledError" || error?.name === "AbortError") {
           return;
@@ -70,7 +85,7 @@ function SelectDepartmentDialog({
     fetchLibrary();
 
     return () => controller.abort();
-  }, [productionId]);
+  }, [productionId, retryToken]);
 
   const overviewByIdentity = useMemo(() => {
     const map = new Map();
@@ -198,9 +213,19 @@ function SelectDepartmentDialog({
               <span>Loading available departments...</span>
             </div>
           ) : loadError ? (
-            <div className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-              <AlertCircle size={15} className="shrink-0" />
-              <span>{loadError}</span>
+            <div className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{loadError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRetryToken((prev) => prev + 1)}
+                className="inline-flex h-7 items-center gap-1 self-start rounded-lg border border-destructive/30 bg-background px-2.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 sm:self-auto"
+              >
+                <RefreshCw size={12} />
+                Retry
+              </button>
             </div>
           ) : availableDepartments.length === 0 ? (
             <div className="py-10 text-center text-xs text-muted-foreground">

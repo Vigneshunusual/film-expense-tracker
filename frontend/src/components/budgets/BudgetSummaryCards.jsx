@@ -11,7 +11,7 @@ import {
 } from "../../utils/budgetUtils";
 
 /**
- * Four executive KPI cards summarizing production budget, allocation,
+ * Compact executive KPI cards summarizing production budget, allocation,
  * remaining balance, and allocated departments.
  */
 export default function BudgetSummaryCards({
@@ -22,19 +22,26 @@ export default function BudgetSummaryCards({
   activeDepartmentCount = null,
 }) {
   const isBudgetConfigured =
+    typeof totalBudgetPaise === "bigint" && totalBudgetPaise >= 0n;
+
+  const isPositiveBudget =
     typeof totalBudgetPaise === "bigint" && totalBudgetPaise > 0n;
 
   const isOverAllocated =
     typeof unallocatedPaise === "bigint" && unallocatedPaise < 0n;
 
-  const allocatedPercent = isBudgetConfigured
+  const allocatedPercent = isPositiveBudget
     ? formatPercentageFromPaise(totalAllocatedPaise, totalBudgetPaise, "0.00%")
-    : "—";
+    : isBudgetConfigured
+      ? "0.00%"
+      : "—";
 
   const unallocatedPercent =
-    isBudgetConfigured && typeof unallocatedPaise === "bigint"
+    isPositiveBudget && typeof unallocatedPaise === "bigint"
       ? formatPercentageFromPaise(unallocatedPaise, totalBudgetPaise, "0.00%")
-      : "—";
+      : isBudgetConfigured
+        ? "0.00%"
+        : "—";
 
   const unallocatedLabel = isOverAllocated
     ? `Over by ${unallocatedPercent.replace("-", "")}`
@@ -43,21 +50,21 @@ export default function BudgetSummaryCards({
   return (
     <section
       aria-label="Budget summary metrics"
-      className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
     >
       {/* Card 1: Total Budget */}
-      <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-xs">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-            <Layers size={18} />
+      <div className="rounded-2xl border border-border/80 bg-card px-4 py-3 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+            <Layers size={16} />
           </div>
 
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-muted-foreground">
+            <p className="text-[11px] font-medium text-muted-foreground">
               Total Budget
             </p>
             <p
-              className="mt-1 truncate text-base font-bold tracking-tight tabular-nums text-violet-700 dark:text-violet-300"
+              className="mt-0.5 truncate text-sm font-bold tracking-tight tabular-nums text-violet-700 dark:text-violet-300"
               title={formatInrWithCompactFromPaise(
                 totalBudgetPaise,
                 "Not Configured"
@@ -68,32 +75,31 @@ export default function BudgetSummaryCards({
                 "Not Configured"
               )}
             </p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              Production ceiling
-            </p>
           </div>
         </div>
       </div>
 
       {/* Card 2: Allocated */}
-      <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.04] p-4 shadow-xs">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 size={18} />
+      <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.04] px-4 py-3 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 size={16} />
           </div>
 
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-muted-foreground">
-              Allocated
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Allocated
+              </p>
+              <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                {allocatedPercent}
+              </span>
+            </div>
             <p
-              className="mt-1 truncate text-base font-bold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400"
+              className="mt-0.5 truncate text-sm font-bold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400"
               title={formatInrWithCompactFromPaise(totalAllocatedPaise, "₹0")}
             >
               {formatInrWithCompactFromPaise(totalAllocatedPaise, "₹0")}
-            </p>
-            <p className="mt-0.5 text-[11px] font-medium tabular-nums text-foreground/75">
-              {allocatedPercent}
             </p>
           </div>
         </div>
@@ -101,29 +107,40 @@ export default function BudgetSummaryCards({
 
       {/* Card 3: Unallocated */}
       <div
-        className={`rounded-2xl border p-4 shadow-xs ${
+        className={`rounded-2xl border px-4 py-3 shadow-xs ${
           isOverAllocated
             ? "border-destructive/30 bg-destructive/[0.04]"
             : "border-blue-500/20 bg-blue-500/[0.04]"
         }`}
       >
-        <div className="flex items-start gap-3">
+        <div className="flex items-center gap-3">
           <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
               isOverAllocated
                 ? "bg-destructive/12 text-destructive"
                 : "bg-blue-500/12 text-blue-600 dark:text-blue-400"
             }`}
           >
-            <Wallet size={18} />
+            <Wallet size={16} />
           </div>
 
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-muted-foreground">
-              Unallocated
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Remaining
+              </p>
+              <span
+                className={`text-[11px] font-semibold tabular-nums ${
+                  isOverAllocated
+                    ? "text-destructive"
+                    : "text-foreground/75"
+                }`}
+              >
+                {unallocatedLabel}
+              </span>
+            </div>
             <p
-              className={`mt-1 truncate text-base font-bold tracking-tight tabular-nums ${
+              className={`mt-0.5 truncate text-sm font-bold tracking-tight tabular-nums ${
                 isOverAllocated
                   ? "text-destructive"
                   : "text-violet-700 dark:text-violet-300"
@@ -138,36 +155,31 @@ export default function BudgetSummaryCards({
                 ? formatInrWithCompactFromPaise(unallocatedPaise, "₹0")
                 : "Not Configured"}
             </p>
-            <p
-              className={`mt-0.5 text-[11px] font-medium tabular-nums ${
-                isOverAllocated ? "text-destructive" : "text-foreground/75"
-              }`}
-            >
-              {unallocatedLabel}
-            </p>
           </div>
         </div>
       </div>
 
       {/* Card 4: Departments */}
-      <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-xs">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-            <Users size={18} />
+      <div className="rounded-2xl border border-border/80 bg-card px-4 py-3 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+            <Users size={16} />
           </div>
 
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-muted-foreground">
-              Departments
+            <p className="text-[11px] font-medium text-muted-foreground">
+              Allocated Depts
             </p>
-            <p className="mt-1 text-xl leading-6 font-bold tracking-tight tabular-nums text-foreground">
-              {departmentCount}
-            </p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {activeDepartmentCount !== null
-                ? `${activeDepartmentCount} active available`
-                : "Allocated departments"}
-            </p>
+            <div className="mt-0.5 flex items-baseline gap-1.5">
+              <p className="text-sm font-bold tracking-tight tabular-nums text-foreground">
+                {departmentCount}
+              </p>
+              {activeDepartmentCount !== null && (
+                <span className="truncate text-[11px] text-muted-foreground">
+                  / {activeDepartmentCount} active
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>

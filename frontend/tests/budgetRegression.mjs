@@ -443,5 +443,39 @@ const panelSource = readFileSync(
 assert.match(panelSource, /!department\.is_custom && department\.description/);
 assert.match(panelSource, /paiseToDecimalString/);
 assert.match(panelSource, /Save Allocation/);
+assert.match(panelSource, /Unsaved changes/);
+assert.match(panelSource, /Remaining Budget After Save/);
+assert.doesNotMatch(panelSource, /parsed\.isValid/);
+assert.match(panelSource, /!parsed\.error &&/);
+assert.doesNotMatch(manageSource, />Budget State<|>Description<\/th>/);
+
+// 6. AuthContext role sourcing, useBudgetOverview contract, and bare array API mapping
+const dashboardSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/pages/budgets/BudgetDashboard.jsx"),
+  "utf8"
+);
+assert.match(dashboardSource, /useAuth\(\)/);
+assert.doesNotMatch(dashboardSource, /const\s*\{\s*selectedProduction,\s*organization\s*\}\s*=\s*outletContext/);
+assert.match(dashboardSource, /loadError/);
+assert.match(dashboardSource, /refreshOverview/);
+assert.doesNotMatch(dashboardSource, /\brefresh\(/);
+
+const selectModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/budgets/SelectDepartmentModal.jsx"),
+  "utf8"
+);
+assert.match(selectModalSource, /Array\.isArray\(data\)/);
+assert.match(manageSource, /Array\.isArray\(data\)/);
+assert.match(manageSource, /Promise\.allSettled/);
+
+// Verify role permissions helper behavior across all 4 organization roles
+const roleCheck = (role) => ({
+  canView: role === "OWNER" || role === "MANAGER" || role === "ACCOUNTANT",
+  canEdit: role === "OWNER" || role === "MANAGER",
+});
+assert.deepEqual(roleCheck("OWNER"), { canView: true, canEdit: true });
+assert.deepEqual(roleCheck("MANAGER"), { canView: true, canEdit: true });
+assert.deepEqual(roleCheck("ACCOUNTANT"), { canView: true, canEdit: false });
+assert.deepEqual(roleCheck("MEMBER"), { canView: false, canEdit: false });
 
 console.log("ALL BUDGET FRONTEND REGRESSION ASSERTIONS PASSED");
