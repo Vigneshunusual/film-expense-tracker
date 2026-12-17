@@ -2519,7 +2519,12 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         )
         self.assertEqual(lighting_b["description"], original_tmpl_desc)
 
-        # 2. Clear built-in description -> deletes override & falls back to global default.
+        # 2. Clear built-in description (unallocated) -> keeps identity with description=""
+        #    and falls back to global default without creating DepartmentBudget.
+        unalloc_identity = ProductionCustomDepartment.objects.get(
+            production=self.movie_a,
+            department_template=self.lighting_tmpl,
+        )
         cleared_resp = self.client.patch(
             builtin_desc_url,
             {"description": "   "},
@@ -2527,14 +2532,18 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         )
         self.assertEqual(cleared_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(cleared_resp.data["description"], original_tmpl_desc)
-        self.assertFalse(
-            ProductionCustomDepartment.objects.filter(
-                production=self.movie_a,
-                department_template=self.lighting_tmpl,
-            ).exists()
+        self.assertIsNone(cleared_resp.data["department_budget_id"])
+        self.assertFalse(cleared_resp.data["has_budget_allocation"])
+        self.assertTrue(cleared_resp.data["is_department_active"])
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.movie_a).count(),
+            0,
         )
+        unalloc_identity.refresh_from_db()
+        self.assertEqual(unalloc_identity.description, "")
+        self.assertTrue(unalloc_identity.is_active)
 
-        # 3. Built-in description works when allocated, when allocation is inactive, and when template is inactive.
+        # 3. Built-in description works when allocated, selected in Schedule, and when cleared afterward.
         self.client.patch(
             builtin_desc_url,
             {"description": "Persisted across allocation"},
@@ -2556,6 +2565,66 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         lighting_db = DepartmentBudget.objects.get(
             production=self.movie_a,
             custom_department__department_template=self.lighting_tmpl,
+        )
+        self.assertEqual(lighting_db.custom_department_id, unalloc_identity.id)
+
+        # Link the built-in department inside Schedule (Day 1) before clearing description.
+        from schedules.models import Schedule, ScheduleDayDepartment, ShootingDay
+
+        sched = Schedule.objects.create(
+            production=self.movie_a,
+            schedule_number=1,
+            name="Description Fallback Schedule",
+        )
+        day1 = ShootingDay.objects.create(schedule=sched, day_number=1)
+        sched_day_dept = ScheduleDayDepartment.objects.create(
+            shooting_day=day1,
+            department_budget=lighting_db,
+            name=self.lighting_tmpl.name,
+            code=self.lighting_tmpl.code,
+            sort_order=self.lighting_tmpl.sort_order,
+        )
+
+        # Clear allocated built-in description while referenced in Schedule -> identity, allocation,
+        # status, and Schedule reference remain valid, while effective description falls back to global default.
+        cleared_alloc_resp = self.client.patch(
+            builtin_desc_url,
+            {"description": ""},
+            format="json",
+        )
+        self.assertEqual(cleared_alloc_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(cleared_alloc_resp.data["description"], original_tmpl_desc)
+        self.assertEqual(cleared_alloc_resp.data["department_budget_id"], lighting_db.id)
+        self.assertEqual(cleared_alloc_resp.data["allocated_amount"], "120000.00")
+        self.assertTrue(cleared_alloc_resp.data["is_department_active"])
+        self.assertTrue(cleared_alloc_resp.data["is_allocation_active"])
+
+        unalloc_identity.refresh_from_db()
+        lighting_db.refresh_from_db()
+        sched_day_dept.refresh_from_db()
+        self.assertEqual(unalloc_identity.description, "")
+        self.assertTrue(unalloc_identity.is_active)
+        self.assertEqual(lighting_db.allocated_amount, Decimal("120000.00"))
+        self.assertTrue(lighting_db.is_active)
+        self.assertEqual(sched_day_dept.department_budget_id, lighting_db.id)
+
+        sched_after_clear = list_available_schedule_departments(
+            self.movie_a.id, self.org
+        )
+        self.assertEqual(
+            next(
+                d["description"]
+                for d in sched_after_clear
+                if d["department_template_id"] == self.lighting_tmpl.id
+            ),
+            original_tmpl_desc,
+        )
+
+        # Re-set override before continuing allocated + Schedule override checks.
+        self.client.patch(
+            builtin_desc_url,
+            {"description": "Persisted across allocation"},
+            format="json",
         )
 
         # Schedule service resolves the production-specific built-in override without N+1 queries.

@@ -1568,15 +1568,9 @@ def update_builtin_department_description(
         elif builtin_identity.description != cleaned_description:
             builtin_identity.description = cleaned_description
             builtin_identity.save(update_fields=["description", "updated_at"])
-    elif builtin_identity is not None:
-        if existing_budget is not None:
-            if builtin_identity.description != "":
-                builtin_identity.description = ""
-                builtin_identity.save(
-                    update_fields=["description", "updated_at"]
-                )
-        else:
-            builtin_identity.delete()
+    elif builtin_identity is not None and builtin_identity.description != "":
+        builtin_identity.description = ""
+        builtin_identity.save(update_fields=["description", "updated_at"])
 
     return serialize_builtin_department_identity(
         production,
