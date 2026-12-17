@@ -23,10 +23,12 @@ from .services import (
     add_or_create_department_budget,
     bulk_update_production_budgets,
     create_production_custom_department,
+    deactivate_builtin_department,
     deactivate_production_custom_department,
     get_production_budget_overview,
     list_production_custom_departments,
     list_production_department_budgets,
+    restore_builtin_department,
     restore_department_budget,
     restore_production_custom_department,
     soft_delete_department_budget,
@@ -239,11 +241,13 @@ class ProductionCustomDepartmentRestoreView(APIView):
         return Response(output_serializer.data, status=status.HTTP_200_OK)
 
 
-class BuiltinDepartmentDescriptionUpdateView(APIView):
+class BuiltinDepartmentManageView(APIView):
     """
     PATCH: Create, update, or clear a production-specific description override
     for a global built-in DepartmentTemplate without creating a DepartmentBudget
     or altering allocation amount / status.
+    DELETE: Soft-deactivate a built-in department for one production without
+    mutating the global DepartmentTemplate or historical allocations.
     """
 
     permission_classes = [IsAuthenticated, CanManageProductionBudget]
@@ -262,6 +266,34 @@ class BuiltinDepartmentDescriptionUpdateView(APIView):
             description=serializer.validated_data["description"],
         )
         output_serializer = DepartmentSelectionOutputSerializer(updated_item)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, production_id, template_id):
+        organization = _get_request_organization(request)
+        deactivated_item = deactivate_builtin_department(
+            production_id,
+            template_id,
+            organization,
+        )
+        output_serializer = DepartmentSelectionOutputSerializer(deactivated_item)
+        return Response(output_serializer.data, status=status.HTTP_200_OK)
+
+
+class BuiltinDepartmentRestoreView(APIView):
+    """
+    POST: Restore an inactive built-in department for one production.
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionBudget]
+
+    def post(self, request, production_id, template_id):
+        organization = _get_request_organization(request)
+        restored_item = restore_builtin_department(
+            production_id,
+            template_id,
+            organization,
+        )
+        output_serializer = DepartmentSelectionOutputSerializer(restored_item)
         return Response(output_serializer.data, status=status.HTTP_200_OK)
 
 

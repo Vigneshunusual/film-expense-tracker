@@ -17,8 +17,10 @@ import {
 
 import ConfirmDialog from "../productions/shared/ConfirmDialog";
 import {
+  deactivateBuiltinDepartment,
   deactivateCustomDepartment,
   listProductionDepartments,
+  restoreBuiltinDepartment,
   restoreCustomDepartment,
   restoreProductionDepartment,
   updateBuiltinDepartmentDescription,
@@ -66,12 +68,15 @@ function getDepartmentStatus(item) {
       budgetId !== null ? item.is_allocation_active ?? true : true;
     return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
   }
-  if (getDepartmentBudgetId(item) === null) {
-    return "NOT_ADDED";
-  }
   const identityActive = item?.is_department_active ?? true;
+  if (!identityActive) {
+    return "INACTIVE";
+  }
+  if (getDepartmentBudgetId(item) === null) {
+    return item?.is_selected ? "ACTIVE" : "NOT_ADDED";
+  }
   const allocationActive = item?.is_allocation_active ?? item?.is_active;
-  return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
+  return allocationActive ? "ACTIVE" : "INACTIVE";
 }
 
 function getDepartmentOptionKey(item) {
@@ -258,6 +263,11 @@ function ManageDepartmentsDialog({
   const isCustomIdentityActive = isCustomSelected
     ? Boolean(selectedDept?.is_department_active)
     : false;
+  const isBuiltinIdentityActive =
+    !isCustomSelected && selectedDept
+      ? (selectedDept?.is_department_active ?? true) &&
+        selectedStatus !== "INACTIVE"
+      : false;
   const isAllocationActive = Boolean(
     selectedBudgetId !== null && selectedDept?.is_allocation_active
   );
@@ -275,9 +285,10 @@ function ManageDepartmentsDialog({
           (savedPaise === null || savedPaise > 0n)))
   );
   const canEditDescription = Boolean(selectedDept && !isReadOnly);
-  // Option 1: System built-in templates cannot be deleted; only production custom departments can be removed/deleted.
   const canDeactivateSelected = Boolean(
-    selectedDept && !isReadOnly && isCustomSelected && isCustomIdentityActive
+    selectedDept &&
+      !isReadOnly &&
+      (isCustomSelected ? isCustomIdentityActive : isBuiltinIdentityActive)
   );
   const removalActionLabel = hasPositiveSavedAllocation
     ? "Delete Department"
@@ -287,9 +298,12 @@ function ManageDepartmentsDialog({
       !isReadOnly &&
       selectedStatus === "INACTIVE" &&
       ((isCustomSelected && !isCustomIdentityActive) ||
+        (!isCustomSelected && !isBuiltinIdentityActive) ||
         (selectedBudgetId !== null &&
           !isAllocationActive &&
-          (!isCustomSelected ? selectedDept?.is_department_active !== false : isCustomIdentityActive)))
+          (isCustomSelected
+            ? isCustomIdentityActive
+            : isBuiltinIdentityActive)))
   );
 
   const trimmedDescription = description.trim();
@@ -463,7 +477,7 @@ function ManageDepartmentsDialog({
   };
 
   const handleConfirmDelete = async () => {
-    if (!canDeactivateSelected || !isCustomSelected || isReadOnly || isBusy) {
+    if (!canDeactivateSelected || isReadOnly || isBusy) {
       return;
     }
 
@@ -474,10 +488,15 @@ function ManageDepartmentsDialog({
       setActionError("");
       setActionSuccess("");
 
-      const deactivated = await deactivateCustomDepartment(
-        productionId,
-        selectedDept.custom_department_id
-      );
+      const deactivated = isCustomSelected
+        ? await deactivateCustomDepartment(
+            productionId,
+            selectedDept.custom_department_id
+          )
+        : await deactivateBuiltinDepartment(
+            productionId,
+            selectedDept.department_template_id
+          );
 
       setIsConfirmDeleteOpen(false);
       const normalized = upsertDepartmentInList(deactivated);
@@ -518,12 +537,19 @@ function ManageDepartmentsDialog({
 
     const shouldRestoreCustomIdentity =
       isCustomSelected && !isCustomIdentityActive;
+    const shouldRestoreBuiltinIdentity =
+      !isCustomSelected && !isBuiltinIdentityActive;
     const shouldRestoreAllocation =
       !shouldRestoreCustomIdentity &&
+      !shouldRestoreBuiltinIdentity &&
       selectedBudgetId !== null &&
       !isAllocationActive;
 
-    if (!shouldRestoreCustomIdentity && !shouldRestoreAllocation) {
+    if (
+      !shouldRestoreCustomIdentity &&
+      !shouldRestoreBuiltinIdentity &&
+      !shouldRestoreAllocation
+    ) {
       return;
     }
 
@@ -539,12 +565,17 @@ function ManageDepartmentsDialog({
             productionId,
             selectedDept.custom_department_id
           )
-        : await restoreProductionDepartment(productionId, selectedBudgetId);
+        : shouldRestoreBuiltinIdentity
+          ? await restoreBuiltinDepartment(
+              productionId,
+              selectedDept.department_template_id
+            )
+          : await restoreProductionDepartment(productionId, selectedBudgetId);
 
       const normalized = upsertDepartmentInList(restored);
       setSelectedKey(getDepartmentOptionKey(normalized));
       const keptInactiveAllocation =
-        shouldRestoreCustomIdentity &&
+        (shouldRestoreCustomIdentity || shouldRestoreBuiltinIdentity) &&
         getDepartmentBudgetId(normalized) !== null &&
         !normalized.is_allocation_active;
 
@@ -559,9 +590,10 @@ function ManageDepartmentsDialog({
       });
       onNotify?.({
         type: "success",
-        title: shouldRestoreCustomIdentity
-          ? "Department identity restored"
-          : "Department restored",
+        title:
+          shouldRestoreCustomIdentity || shouldRestoreBuiltinIdentity
+            ? "Department identity restored"
+            : "Department restored",
         message: keptInactiveAllocation
           ? `${normalized.name} is active again as an unallocated department.`
           : `${normalized.name} is active again in this production.`,
@@ -816,7 +848,8 @@ function ManageDepartmentsDialog({
                       ) : (
                         <RotateCcw size={14} />
                       )}
-                      {isCustomSelected && isCustomIdentityActive
+                      {(isCustomSelected && isCustomIdentityActive) ||
+                      (!isCustomSelected && isBuiltinIdentityActive)
                         ? "Restore Allocation"
                         : "Restore Department"}
                     </button>
@@ -876,9 +909,15 @@ function ManageDepartmentsDialog({
             ? `Delete "${selectedDept?.name || "department"}"?`
             : `Remove "${selectedDept?.name || "department"}"?`
         }
-        description={`This will deactivate custom department "${selectedDept?.name || "this department"}" in ${
-          productionName || "this production"
-        } while keeping any historical budget records intact. You can restore it later from Manage Departments.`}
+        description={
+          isCustomSelected
+            ? `This will deactivate custom department "${selectedDept?.name || "this department"}" in ${
+                productionName || "this production"
+              } while keeping any historical budget records intact. You can restore it later from Manage Departments.`
+            : `This will deactivate "${selectedDept?.name || "this department"}" for ${
+                productionName || "this production"
+              } while keeping the global template and historical budget records intact. You can restore it later from Manage Departments.`
+        }
         confirmLabel={
           activeAction === "delete"
             ? hasPositiveSavedAllocation

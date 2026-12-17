@@ -2470,7 +2470,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         )
         builtin_desc_url = (
             f"/api/productions/{self.movie_a.id}/budgets/"
-            f"builtin-departments/{self.lighting_tmpl.id}/description/"
+            f"builtin-departments/{self.lighting_tmpl.id}/"
         )
         original_tmpl_desc = self.lighting_tmpl.description
 
@@ -2712,7 +2712,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
 
             sound_edit = self.client.patch(
                 f"/api/productions/{self.movie_a.id}/budgets/"
-                f"builtin-departments/{sound_tmpl.id}/description/",
+                f"builtin-departments/{sound_tmpl.id}/",
                 {"description": "Updated inactive global built-in"},
                 format="json",
             )
@@ -2815,7 +2815,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             "Edited while inactive",
         )
 
-        # 5. Permissions & read-only protections on builtin-departments/<id>/description/.
+        # 5. Permissions & read-only protections on builtin-departments/<id>/.
         self.client.force_authenticate(user=self.accountant)
         self.assertEqual(
             self.client.patch(
@@ -2838,7 +2838,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertEqual(
             self.client.patch(
                 f"/api/productions/{self.movie_completed.id}/budgets/"
-                f"builtin-departments/{self.lighting_tmpl.id}/description/",
+                f"builtin-departments/{self.lighting_tmpl.id}/",
                 {"description": "Readonly production"},
                 format="json",
             ).status_code,
@@ -2871,3 +2871,170 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             ).status_code,
             status.HTTP_404_NOT_FOUND,
         )
+
+    def test_builtin_department_deactivate_restore_budget_and_schedule(self):
+        from schedules.services import list_available_schedule_departments
+
+        sound_tmpl = DepartmentTemplate.objects.create(
+            name="Sound FX",
+            description="Global sound description",
+            sort_order=85,
+        )
+        overview_url = f"/api/productions/{self.movie_a.id}/budgets/"
+        manage_url = f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        deactivate_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/"
+            f"builtin-departments/{sound_tmpl.id}/"
+        )
+        restore_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/"
+            f"builtin-departments/{sound_tmpl.id}/restore/"
+        )
+
+        # Accountant cannot deactivate or restore built-in departments.
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.delete(deactivate_url).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(restore_url).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Removed duplicate /description/ route returns 404.
+        self.client.force_authenticate(user=self.owner)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/productions/{self.movie_a.id}/budgets/"
+                f"builtin-departments/{sound_tmpl.id}/description/",
+                {"description": "Legacy path"},
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # 1. Owner deactivates an unallocated built-in department -> hidden from overview & INACTIVE in Manage Departments.
+        deact_resp = self.client.delete(deactivate_url)
+        self.assertEqual(deact_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(deact_resp.data["is_department_active"])
+        self.assertFalse(deact_resp.data["is_active"])
+
+        sound_tmpl.refresh_from_db()
+        self.assertTrue(sound_tmpl.is_active)
+
+        # Other productions in the same organization keep the built-in template active.
+        overview_b = self.client.get(
+            f"/api/productions/{self.movie_b.id}/budgets/"
+        )
+        self.assertEqual(overview_b.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            f"DT:{sound_tmpl.id}",
+            [d["department_key"] for d in overview_b.data["departments"]],
+        )
+
+        overview_after = self.client.get(overview_url)
+        self.assertEqual(overview_after.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            f"DT:{sound_tmpl.id}",
+            [d["department_key"] for d in overview_after.data["departments"]],
+        )
+
+        manage_after = self.client.get(manage_url)
+        self.assertEqual(manage_after.status_code, status.HTTP_200_OK)
+        sound_entry = next(
+            d
+            for d in manage_after.data
+            if d["department_key"] == f"DT:{sound_tmpl.id}"
+        )
+        self.assertEqual(sound_entry["status"], "INACTIVE")
+        self.assertFalse(sound_entry["is_department_active"])
+
+        # Cannot allocate to an inactive built-in department without restoring first.
+        blocked_patch = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "department_template_id": sound_tmpl.id,
+                        "allocated_amount": "5000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(blocked_patch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2. Restore built-in department -> becomes visible again without creating DepartmentBudget.
+        restored_resp = self.client.post(restore_url)
+        self.assertEqual(restored_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(restored_resp.data["is_department_active"])
+        self.assertIsNone(restored_resp.data["department_budget_id"])
+
+        overview_restored = self.client.get(overview_url)
+        self.assertIn(
+            f"DT:{sound_tmpl.id}",
+            [d["department_key"] for d in overview_restored.data["departments"]],
+        )
+
+        # 3. Allocate ₹25,000 -> delete blocked until ₹0 -> set ₹0 -> deactivate -> hidden from Budget & Schedule -> restore.
+        alloc_resp = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "department_template_id": sound_tmpl.id,
+                        "allocated_amount": "25000.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(alloc_resp.status_code, status.HTTP_200_OK)
+        sound_row = next(
+            d
+            for d in alloc_resp.data["departments"]
+            if d["department_key"] == f"DT:{sound_tmpl.id}"
+        )
+        sound_budget_id = sound_row["department_budget_id"]
+        self.assertIsNotNone(sound_budget_id)
+
+        blocked_delete = self.client.delete(deactivate_url)
+        self.assertEqual(blocked_delete.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            blocked_delete.data["allocated_amount"][0].code,
+            "NON_ZERO_ALLOCATION",
+        )
+
+        zero_resp = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {"id": sound_budget_id, "allocated_amount": "0.00"}
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(zero_resp.status_code, status.HTTP_200_OK)
+
+        zero_delete = self.client.delete(deactivate_url)
+        self.assertEqual(zero_delete.status_code, status.HTTP_200_OK)
+        self.assertFalse(zero_delete.data["is_department_active"])
+
+        overview_hidden = self.client.get(overview_url)
+        self.assertNotIn(
+            f"DT:{sound_tmpl.id}",
+            [d["department_key"] for d in overview_hidden.data["departments"]],
+        )
+
+        sched_depts = list_available_schedule_departments(
+            self.movie_a.id, self.movie_a.organization
+        )
+        self.assertNotIn(
+            sound_budget_id,
+            [d["department_budget_id"] for d in sched_depts],
+        )
+
+        restored_again = self.client.post(restore_url)
+        self.assertEqual(restored_again.status_code, status.HTTP_200_OK)
+        self.assertTrue(restored_again.data["is_department_active"])

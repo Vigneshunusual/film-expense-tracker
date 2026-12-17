@@ -132,6 +132,8 @@ await budgetService.updateCustomDepartment(11, 42, {
 });
 await budgetService.deactivateCustomDepartment(11, 42);
 await budgetService.restoreCustomDepartment(11, 42);
+await budgetService.deactivateBuiltinDepartment(11, 8);
+await budgetService.restoreBuiltinDepartment(11, 8);
 await budgetService.updateBuiltinDepartmentDescription(
   11,
   3,
@@ -147,15 +149,17 @@ assert.deepEqual(
     ["PATCH", "/productions/11/budgets/custom-departments/42/"],
     ["DELETE", "/productions/11/budgets/custom-departments/42/"],
     ["POST", "/productions/11/budgets/custom-departments/42/restore/"],
-    ["PATCH", "/productions/11/budgets/builtin-departments/3/description/"],
-    ["PATCH", "/productions/11/budgets/builtin-departments/3/description/"],
+    ["DELETE", "/productions/11/budgets/builtin-departments/8/"],
+    ["POST", "/productions/11/budgets/builtin-departments/8/restore/"],
+    ["PATCH", "/productions/11/budgets/builtin-departments/3/"],
+    ["PATCH", "/productions/11/budgets/builtin-departments/3/"],
   ]
 );
 assert.deepEqual(mockApi.recordedCalls[0].data, { name: "Drone Unit" });
-assert.deepEqual(mockApi.recordedCalls[5].data, {
+assert.deepEqual(mockApi.recordedCalls[7].data, {
   description: "Production lighting notes",
 });
-assert.deepEqual(mockApi.recordedCalls[6].data, { description: "" });
+assert.deepEqual(mockApi.recordedCalls[8].data, { description: "" });
 
 // 2. Identity keys and inactive custom identity with preserved active allocation
 assert.equal(
@@ -361,7 +365,8 @@ assert.match(manageSource, /Remove Department/);
 assert.match(manageSource, /Delete Department/);
 assert.match(manageSource, /Restore Department/);
 assert.match(manageSource, /Select Department/);
-assert.match(manageSource, /isCustomSelected && isCustomIdentityActive/);
+assert.match(manageSource, /deactivateBuiltinDepartment/);
+assert.match(manageSource, /restoreBuiltinDepartment/);
 assert.doesNotMatch(manageSource, /Enter custom department name/);
 assert.doesNotMatch(manageSource, /deleteProductionDepartment/);
 assert.doesNotMatch(manageSource, /Built-in Departments.*Custom Departments/s);
@@ -398,6 +403,17 @@ assert.equal(
     is_custom: false,
     department_budget_id: null,
     is_department_active: true,
+    is_selected: true,
+    is_active: false,
+  }),
+  "ACTIVE"
+);
+assert.equal(
+  getDepartmentStatus({
+    is_custom: false,
+    department_budget_id: null,
+    is_department_active: true,
+    is_selected: false,
     is_active: false,
   }),
   "NOT_ADDED"

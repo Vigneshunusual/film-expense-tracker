@@ -646,6 +646,12 @@ def get_production_budget_overview(
         and (ident.description or "").strip()
     }
 
+    deactivated_template_ids = {
+        ident.department_template_id
+        for ident in all_prod_identities
+        if ident.department_template_id is not None and not ident.is_active
+    }
+
     active_dept_rows = [row for row in all_dept_rows if row.is_active]
 
     # Exclude only identities that have an active DepartmentBudget row;
@@ -685,6 +691,8 @@ def get_production_budget_overview(
         tmpl_id = identity.department_template_id
         is_custom = tmpl_id is None
         is_dept_active = is_department_identity_active(identity)
+        if not is_dept_active and row.allocated_amount == ZERO:
+            continue
         entries.append(
             {
                 "department_budget_id": row.id,
@@ -742,7 +750,7 @@ def get_production_budget_overview(
 
     untouched_templates = (
         DepartmentTemplate.objects.filter(is_active=True)
-        .exclude(id__in=touched_template_ids)
+        .exclude(id__in=(touched_template_ids | deactivated_template_ids))
         .order_by("sort_order", "name")
     )
 
@@ -879,6 +887,12 @@ def list_production_department_budgets(production_id, organization):
         if row.department_template_id is None
     }
 
+    deactivated_template_ids = {
+        ident.department_template_id
+        for ident in all_prod_identities
+        if ident.department_template_id is not None and not ident.is_active
+    }
+
     represented_template_ids = {
         row.department_template_id
         for row in all_dept_rows
@@ -887,14 +901,14 @@ def list_production_department_budgets(production_id, organization):
 
     untouched_templates = list(
         DepartmentTemplate.objects.filter(is_active=True)
-        .exclude(id__in=represented_template_ids)
+        .exclude(id__in=(represented_template_ids | deactivated_template_ids))
         .order_by("sort_order", "name")
     )
 
     inactive_override_templates = list(
         DepartmentTemplate.objects.filter(
-            is_active=False,
-            id__in=builtin_desc_map.keys(),
+            Q(is_active=False, id__in=builtin_desc_map.keys())
+            | Q(is_active=True, id__in=deactivated_template_ids)
         )
         .exclude(id__in=represented_template_ids)
         .order_by("sort_order", "name")
@@ -1510,6 +1524,145 @@ def add_or_create_department_budget(
 
 
 @transaction.atomic
+def deactivate_builtin_department(
+    production_id,
+    template_id,
+    organization,
+):
+    """
+    Soft-deactivate a built-in DepartmentTemplate for one production
+    (ProductionCustomDepartment.is_active=False) when its saved allocation is
+    ₹0 or unallocated. Never modifies global DepartmentTemplate or historical
+    DepartmentBudget records.
+    """
+    production = _lock_writable_production(production_id, organization)
+    template = DepartmentTemplate.objects.filter(pk=template_id).first()
+    if template is None:
+        raise NotFound("Built-in department template not found.")
+    if not template.is_active:
+        raise _validation_error(
+            f'"{template.name}" is globally inactive in the department library.',
+            code="TEMPLATE_INACTIVE",
+        )
+
+    identity = (
+        ProductionCustomDepartment.objects.select_for_update()
+        .filter(
+            production=production,
+            department_template=template,
+        )
+        .first()
+    )
+    linked_budget = (
+        DepartmentBudget.objects.select_for_update(of=("self",))
+        .filter(
+            production=production,
+            custom_department__department_template=template,
+        )
+        .select_related("custom_department__department_template")
+        .first()
+    )
+
+    if identity is not None and not identity.is_active:
+        raise _validation_error(
+            f'"{template.name}" is already inactive in this production.',
+            code="BUILTIN_DEPARTMENT_ALREADY_INACTIVE",
+        )
+
+    if linked_budget is not None and linked_budget.allocated_amount > ZERO:
+        raise _validation_error(
+            f'Cannot delete "{template.name}" while it has a saved allocation of '
+            f"₹{linked_budget.allocated_amount}. Set its allocation to ₹0 and save changes first.",
+            code="NON_ZERO_ALLOCATION",
+            field="allocated_amount",
+        )
+
+    if identity is None:
+        identity = ProductionCustomDepartment.objects.create(
+            production=production,
+            department_template=template,
+            name="",
+            code="",
+            description="",
+            is_active=False,
+            sort_order=template.sort_order,
+        )
+    else:
+        identity.is_active = False
+        identity.save(update_fields=["is_active", "updated_at"])
+
+    if linked_budget is not None:
+        linked_budget.custom_department = identity
+
+    return serialize_builtin_department_identity(
+        production,
+        template,
+        linked_budget,
+    )
+
+
+@transaction.atomic
+def restore_builtin_department(
+    production_id,
+    template_id,
+    organization,
+):
+    """
+    Restore an inactive built-in department for one production without
+    creating a new DepartmentBudget or modifying historical allocations.
+    """
+    production = _lock_writable_production(production_id, organization)
+    template = DepartmentTemplate.objects.filter(pk=template_id).first()
+    if template is None:
+        raise NotFound("Built-in department template not found.")
+    if not template.is_active:
+        raise _validation_error(
+            f'"{template.name}" is globally inactive and cannot be restored.',
+            code="TEMPLATE_INACTIVE",
+        )
+
+    identity = (
+        ProductionCustomDepartment.objects.select_for_update()
+        .filter(
+            production=production,
+            department_template=template,
+        )
+        .first()
+    )
+    linked_budget = (
+        DepartmentBudget.objects.select_for_update(of=("self",))
+        .filter(
+            production=production,
+            custom_department__department_template=template,
+        )
+        .select_related("custom_department__department_template")
+        .first()
+    )
+
+    if identity is not None and not identity.is_active:
+        identity.is_active = True
+        identity.save(update_fields=["is_active", "updated_at"])
+        if linked_budget is not None:
+            linked_budget.custom_department = identity
+    elif linked_budget is not None and not linked_budget.is_active:
+        linked_budget = _reactivate_department_instance(
+            production,
+            linked_budget,
+        )
+    else:
+        raise _validation_error(
+            f'"{template.name}" is already active in this production.',
+            code="BUILTIN_DEPARTMENT_ALREADY_ACTIVE",
+        )
+
+    return serialize_builtin_department_identity(
+        production,
+        template,
+        linked_budget,
+    )
+
+
+@transaction.atomic
 def update_builtin_department_description(
     production_id,
     template_id,
@@ -1794,15 +1947,20 @@ def bulk_update_production_budgets(
                     field="custom_department_id",
                 )
 
-            if (
-                dept.department_template_id is None
-                and not dept.custom_department.is_active
-            ):
+            if not dept.custom_department.is_active:
+                is_custom_row = dept.department_template_id is None
                 raise _validation_error(
-                    f'"{dept.custom_department.name}" is inactive. Restore the '
-                    f"custom department before modifying its budget allocation.",
-                    code="INACTIVE_CUSTOM_DEPARTMENT",
-                    field="custom_department_id",
+                    f'"{dept.name}" is inactive. Restore the department before modifying its budget allocation.',
+                    code=(
+                        "INACTIVE_CUSTOM_DEPARTMENT"
+                        if is_custom_row
+                        else "INACTIVE_DEPARTMENT"
+                    ),
+                    field=(
+                        "custom_department_id"
+                        if is_custom_row
+                        else "department_template_id"
+                    ),
                 )
 
             if dept_id in seen_department_ids:
@@ -1925,6 +2083,14 @@ def bulk_update_production_budgets(
             raise _validation_error(
                 f"Department template #{tmpl_id} was not found or is inactive.",
                 code="TEMPLATE_NOT_FOUND",
+                field="department_template_id",
+            )
+
+        builtin_identity = builtin_identities_by_template_id.get(tmpl_id)
+        if builtin_identity is not None and not builtin_identity.is_active:
+            raise _validation_error(
+                f'"{template.name}" is inactive. Restore the department before allocating or changing its budget.',
+                code="INACTIVE_DEPARTMENT",
                 field="department_template_id",
             )
 

@@ -140,10 +140,32 @@ export const updateBuiltinDepartmentDescription = async (
     typeof description === "string" ? description.trim() : "";
 
   const response = await api.patch(
-    `/productions/${productionId}/budgets/builtin-departments/${departmentTemplateId}/description/`,
+    `/productions/${productionId}/budgets/builtin-departments/${departmentTemplateId}/`,
     {
       description: trimmedDescription,
     }
+  );
+
+  return response.data;
+};
+
+export const deactivateBuiltinDepartment = async (
+  productionId,
+  departmentTemplateId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/budgets/builtin-departments/${departmentTemplateId}/`
+  );
+
+  return response.data;
+};
+
+export const restoreBuiltinDepartment = async (
+  productionId,
+  departmentTemplateId
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/budgets/builtin-departments/${departmentTemplateId}/restore/`
   );
 
   return response.data;
