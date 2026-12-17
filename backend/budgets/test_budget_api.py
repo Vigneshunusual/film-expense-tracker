@@ -2421,6 +2421,42 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             hist_check.data["summary"]["total_allocated"], "30000.00"
         )
 
+        # Production-level built-in identity is_active=False also matches consistently across Budget overview & serializer.
+        camera_builtin_pcd = ProductionCustomDepartment.objects.create(
+            production=self.movie_a,
+            department_template=self.camera_tmpl,
+            is_active=True,
+            sort_order=self.camera_tmpl.sort_order,
+        )
+        DepartmentBudget.objects.create(
+            production=self.movie_a,
+            custom_department=camera_builtin_pcd,
+            allocated_amount=Decimal("25000.00"),
+            is_active=True,
+            sort_order=self.camera_tmpl.sort_order,
+        )
+        builtin_active_check = self.client.get(overview_url)
+        self.assertEqual(
+            builtin_active_check.data["summary"]["department_count"], 1
+        )
+        ProductionCustomDepartment.objects.filter(
+            pk=camera_builtin_pcd.id
+        ).update(is_active=False)
+        builtin_inactive_check = self.client.get(overview_url)
+        self.assertEqual(
+            builtin_inactive_check.data["summary"]["department_count"], 0
+        )
+        self.assertEqual(
+            builtin_inactive_check.data["summary"]["total_allocated"],
+            "55000.00",
+        )
+        cam_entry = next(
+            d
+            for d in builtin_inactive_check.data["departments"]
+            if d["department_key"] == f"DT:{self.camera_tmpl.id}"
+        )
+        self.assertFalse(cam_entry["is_department_active"])
+
     def test_builtin_description_independent_of_allocation_and_schedule_compat(
         self,
     ):

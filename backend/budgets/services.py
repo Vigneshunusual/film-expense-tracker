@@ -253,6 +253,22 @@ def serialize_custom_department_identity(custom_dept, budget_row=None):
     }
 
 
+def is_department_identity_active(identity):
+    """
+    Single source of truth for whether a ProductionCustomDepartment identity
+    (custom or production built-in link) is active.
+    """
+    if identity is None:
+        return False
+    if identity.department_template_id is not None:
+        return bool(
+            identity.is_active
+            and identity.department_template is not None
+            and identity.department_template.is_active
+        )
+    return bool(identity.is_active)
+
+
 def serialize_builtin_department_identity(
     production,
     template,
@@ -261,21 +277,27 @@ def serialize_builtin_department_identity(
     builtin_description=None,
 ):
     template_desc = (template.description or "").strip()
+    builtin_identity = (
+        budget_row.custom_department
+        if budget_row is not None and budget_row.custom_department_id is not None
+        else ProductionCustomDepartment.objects.filter(
+            production=production,
+            department_template=template,
+        ).first()
+    )
     if builtin_description is None:
         builtin_description = (
-            ProductionCustomDepartment.objects.filter(
-                production=production,
-                department_template=template,
-            )
-            .values_list("description", flat=True)
-            .first()
-            or ""
+            builtin_identity.description if builtin_identity is not None else ""
         )
     override_desc = (builtin_description or "").strip()
+    is_dept_active = (
+        template.is_active
+        and (builtin_identity.is_active if builtin_identity is not None else True)
+    )
     is_overall_active = (
-        (template.is_active and budget_row.is_active)
+        (is_dept_active and budget_row.is_active)
         if budget_row is not None
-        else template.is_active
+        else is_dept_active
     )
     return {
         "production_id": production.id,
@@ -289,7 +311,7 @@ def serialize_builtin_department_identity(
         "description": override_desc or template_desc,
         "is_custom": False,
         "is_active": is_overall_active,
-        "is_department_active": template.is_active,
+        "is_department_active": is_dept_active,
         "is_allocation_active": budget_row.is_active if budget_row else False,
         "has_budget_allocation": budget_row is not None,
         "allocated_amount": budget_row.allocated_amount if budget_row else None,
@@ -647,11 +669,7 @@ def get_production_budget_overview(
     active_identity_count = sum(
         1
         for row in active_dept_rows
-        if (
-            row.custom_department.is_active
-            if row.custom_department.department_template_id is None
-            else row.custom_department.department_template.is_active
-        )
+        if is_department_identity_active(row.custom_department)
     )
 
     summary = _build_budget_summary(
@@ -666,11 +684,7 @@ def get_production_budget_overview(
         identity = row.custom_department
         tmpl_id = identity.department_template_id
         is_custom = tmpl_id is None
-        is_dept_active = (
-            identity.is_active
-            if is_custom
-            else identity.department_template.is_active
-        )
+        is_dept_active = is_department_identity_active(identity)
         entries.append(
             {
                 "department_budget_id": row.id,
@@ -795,11 +809,7 @@ def _serialize_manage_department_row(row, *, override_map=None):
     identity = row.custom_department
     tmpl_id = identity.department_template_id
     is_custom = tmpl_id is None
-    is_dept_active = (
-        identity.is_active
-        if is_custom
-        else identity.department_template.is_active
-    )
+    is_dept_active = is_department_identity_active(identity)
     overall_active = row.is_active and is_dept_active
     return {
         "id": row.id,

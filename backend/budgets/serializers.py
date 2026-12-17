@@ -5,6 +5,7 @@ from .services import (
     MAX_ALLOCATED_AMOUNT,
     MAX_DESCRIPTION_LENGTH,
     ZERO,
+    is_department_identity_active,
     resolve_department_description,
 )
 
@@ -180,11 +181,9 @@ class DepartmentBudgetSerializer(serializers.ModelSerializer):
         return obj.department_template_id is None
 
     def get_is_department_active(self, obj):
-        if obj.department_template_id is not None and obj.department_template:
-            return obj.department_template.is_active
-        if obj.custom_department_id is not None and obj.custom_department:
-            return obj.custom_department.is_active
-        return True
+        return is_department_identity_active(
+            obj.custom_department if obj.custom_department_id is not None else None
+        )
 
     def get_has_budget_allocation(self, obj):
         return True

@@ -23,6 +23,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from budgets.models import DepartmentBudget, DepartmentTemplate
 from budgets.services import (
     get_builtin_description_map,
+    is_department_identity_active,
     resolve_department_description,
 )
 from productions.models import Production
@@ -592,6 +593,26 @@ def get_schedule_library(department_template_id=None):
     ]
 
 
+def _is_schedule_department_budget_active(dept_budget):
+    if dept_budget is None or not dept_budget.is_active:
+        return False
+    return is_department_identity_active(dept_budget.custom_department)
+
+
+def _ensure_department_budget_active_for_schedule_write(
+    dept_budget,
+    *,
+    field="day_department_id",
+):
+    if not _is_schedule_department_budget_active(dept_budget):
+        dept_label = dept_budget.name if dept_budget is not None else "Department"
+        raise _validation_error(
+            f'"{dept_label}" is inactive in Budget and cannot be modified or reused in Schedule. Restore it in Budget first.',
+            code="INACTIVE_DEPARTMENT",
+            field=field,
+        )
+
+
 def _active_schedule_department_budgets_qs(production):
     """
     Return DepartmentBudget rows eligible for new Schedule operations:
@@ -859,13 +880,19 @@ def update_production_custom_subcategory(
 ):
     production = _lock_writable_production(production_id, organization)
     obj = (
-        ScheduleCustomSubcategory.objects.select_for_update()
-        .select_related("department_budget")
+        ScheduleCustomSubcategory.objects.select_for_update(of=("self",))
+        .select_related("department_budget__custom_department__department_template")
         .filter(pk=custom_subcat_id, production=production)
         .first()
     )
     if obj is None:
         raise NotFound("Custom subcategory not found in this production.")
+
+    if name is not None or sort_order is not None or is_active is True:
+        _ensure_department_budget_active_for_schedule_write(
+            obj.department_budget,
+            field="department_budget_id",
+        )
 
     update_fields = ["updated_at"]
     if name is not None:
@@ -1373,6 +1400,7 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
     """
     source_depts = (
         ScheduleDayDepartment.objects.filter(shooting_day=source_day)
+        .select_related("department_budget__custom_department__department_template")
         .prefetch_related(
             Prefetch(
                 "subcategories",
@@ -1394,6 +1422,8 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
     schedule = target_day.schedule
 
     for src_dept in source_depts:
+        if not _is_schedule_department_budget_active(src_dept.department_budget):
+            continue
         dst_dept = ScheduleDayDepartment.objects.create(
             shooting_day=target_day,
             department_budget=src_dept.department_budget,
@@ -2339,6 +2369,7 @@ def save_day_department_estimate(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     if notes is not None:
         day_dept.notes = notes.strip()
@@ -2929,6 +2960,7 @@ def add_subcategory_to_day_department(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     sub_tmpl, custom_subcat, cleaned_name = _resolve_subcategory_target_for_day_department(
         production,
@@ -3032,6 +3064,7 @@ def update_day_department_subcategory(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     sub_obj = (
         ScheduleSubcategory.objects.select_for_update()
@@ -3107,6 +3140,7 @@ def delete_day_department_subcategory(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     sub_obj = (
         ScheduleSubcategory.objects.select_for_update()
@@ -3383,6 +3417,7 @@ def create_estimate_item(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     sub_obj = (
         ScheduleSubcategory.objects.select_for_update()
@@ -3447,6 +3482,7 @@ def update_estimate_item(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     item_obj = (
         ScheduleEstimateItem.objects.select_for_update()
@@ -3549,6 +3585,7 @@ def delete_estimate_item(
     day = _get_shooting_day_or_404(schedule, day_id, lock=True)
     _ensure_day_writable(day)
     day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_department_budget_active_for_schedule_write(day_dept.department_budget)
 
     item_obj = (
         ScheduleEstimateItem.objects.select_for_update()

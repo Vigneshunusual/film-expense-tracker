@@ -878,6 +878,35 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
         )
         self.assertEqual(hist_shared.status_code, status.HTTP_201_CREATED)
 
+        # Also add active Camera on Day 1 and create an inactive custom subcategory under Aerial Rig
+        # before deactivation to test _copy_day_structure and update_production_custom_subcategory.
+        cam_dd = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"department_budget_id": self.leo_camera_budget.id},
+            format="json",
+        )
+        self.assertEqual(cam_dd.status_code, status.HTTP_201_CREATED)
+        inactive_csub = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_budget_id": aerial_budget.id,
+                "name": "Retired Aerial Subcat",
+            },
+            format="json",
+        )
+        self.assertEqual(inactive_csub.status_code, status.HTTP_201_CREATED)
+        inactive_csub_id = inactive_csub.data["id"]
+        self.assertEqual(
+            self.client.patch(
+                self._schedules_url(
+                    self.leo.id, f"custom-subcategories/{inactive_csub_id}/"
+                ),
+                {"is_active": False},
+                format="json",
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
         # 3. Deactivate custom department via Budget API (DepartmentBudget.is_active stays True).
         deact = self.client.delete(
             f"/api/productions/{self.leo.id}/budgets/custom-departments/{aerial_cd_id}/"
@@ -897,7 +926,9 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
             [d["department_budget_id"] for d in avail_after_deact.data],
         )
 
-        # 5. Rejected when adding to another shooting day (Day 2).
+        # 5. Rejected when adding to another shooting day (Day 2), saving an existing estimate,
+        # adding a subcategory to the existing day department, adding/editing an item,
+        # reactivating a reusable custom subcategory, creating a custom subcategory, or creating a shared cost.
         add_day2 = self.client.post(
             self._schedules_url(self.leo.id, f"{sid}/days/{day2_id}/departments/"),
             {"department_budget_id": aerial_budget.id},
@@ -905,6 +936,86 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
         )
         self.assertEqual(add_day2.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("DEPARTMENT_BUDGET_NOT_FOUND", str(add_day2.data))
+
+        # 5A. save_day_department_estimate() rejected under inactive department.
+        est_put = self.client.put(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/estimate/",
+            ),
+            {
+                "subcategories": [
+                    {
+                        "name": "Blocked Replacement Subcat",
+                        "items": [
+                            {
+                                "item_name": "Blocked Item",
+                                "calculation_mode": "FIXED",
+                                "fixed_amount": "5000.00",
+                            }
+                        ],
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(est_put.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("INACTIVE_DEPARTMENT", str(est_put.data))
+
+        # 5B. add_subcategory_to_day_department() & create_estimate_item() rejected under inactive department.
+        add_sub_existing = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/subcategories/",
+            ),
+            {"name": "Blocked Extra Subcat"},
+            format="json",
+        )
+        self.assertEqual(add_sub_existing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("INACTIVE_DEPARTMENT", str(add_sub_existing.data))
+
+        add_item_existing = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/subcategories/{hist_sub_id}/items/",
+            ),
+            {
+                "item_name": "Blocked Extra Item",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "3000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(add_item_existing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("INACTIVE_DEPARTMENT", str(add_item_existing.data))
+
+        # 5C. update_production_custom_subcategory() reactivation rejected under inactive department.
+        react_csub = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"custom-subcategories/{inactive_csub_id}/"
+            ),
+            {"is_active": True},
+            format="json",
+        )
+        self.assertEqual(react_csub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("INACTIVE_DEPARTMENT", str(react_csub.data))
+
+        # 5D. _copy_day_structure() copies active departments (Camera) and skips inactive (Aerial Rig).
+        ext_resp = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {
+                "count": 1,
+                "copy_structure_from_day_id": day1_id,
+                "include_amounts": False,
+            },
+            format="json",
+        )
+        self.assertEqual(ext_resp.status_code, status.HTTP_201_CREATED)
+        copied_dept_budget_ids = [
+            d["department_budget_id"] for d in ext_resp.data[0]["departments"]
+        ]
+        self.assertIn(self.leo_camera_budget.id, copied_dept_budget_ids)
+        self.assertNotIn(aerial_budget.id, copied_dept_budget_ids)
 
         # 6. Rejected when creating a new custom subcategory under it.
         new_csub = self.client.post(
@@ -960,7 +1071,7 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
             Decimal("16000.00"),
         )
 
-        # 9. Restoring the custom department restores Schedule availability and selection.
+        # 9. Restoring the custom department restores Schedule availability and write operations.
         restored = self.client.post(
             f"/api/productions/{self.leo.id}/budgets/custom-departments/{aerial_cd_id}/restore/"
         )
@@ -974,6 +1085,73 @@ class DepartmentAndCustomSubcategoryTest(ScheduleModuleAPITestBase):
         self.assertIn(
             aerial_budget.id,
             [d["department_budget_id"] for d in avail_after_restore.data],
+        )
+
+        react_csub_ok = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"custom-subcategories/{inactive_csub_id}/"
+            ),
+            {"is_active": True},
+            format="json",
+        )
+        self.assertEqual(react_csub_ok.status_code, status.HTTP_200_OK)
+
+        add_sub_ok = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/subcategories/",
+            ),
+            {"name": "Restored Extra Subcat"},
+            format="json",
+        )
+        self.assertEqual(add_sub_ok.status_code, status.HTTP_201_CREATED)
+
+        current_subs = self.client.get(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/estimate/",
+            )
+        ).data["subcategories"]
+        est_payload_subs = [
+            {
+                "id": sub["id"],
+                "items": (
+                    [
+                        {
+                            "item_name": "Updated Rig Package",
+                            "calculation_mode": "FIXED",
+                            "fixed_amount": "14000.00",
+                        }
+                    ]
+                    if sub["id"] == hist_sub_id
+                    else sub["items"]
+                ),
+            }
+            for sub in current_subs
+        ]
+        est_put_ok = self.client.put(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{hist_dd_id}/estimate/",
+            ),
+            {"subcategories": est_payload_subs},
+            format="json",
+        )
+        self.assertEqual(est_put_ok.status_code, status.HTTP_200_OK)
+
+        ext_ok = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {
+                "count": 1,
+                "copy_structure_from_day_id": day1_id,
+                "include_amounts": False,
+            },
+            format="json",
+        )
+        self.assertEqual(ext_ok.status_code, status.HTTP_201_CREATED)
+        self.assertIn(
+            aerial_budget.id,
+            [d["department_budget_id"] for d in ext_ok.data[0]["departments"]],
         )
 
         add_day2_ok = self.client.post(
