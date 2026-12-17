@@ -424,3 +424,112 @@ export function formatAbbreviatedInrFromPaise(
 
   return `${sign}₹${formatScaledValue(scaledCrores, 3)} Cr`;
 }
+
+/**
+ * Format exact BigInt paise into compact Indian unit suffix only
+ * (e.g. "10K", "1L", "10L", "8.2Cr") or empty string below ₹1,000.
+ */
+export function formatCompactUnitFromPaise(paise) {
+  if (typeof paise !== "bigint") {
+    return "";
+  }
+
+  const isNegative = paise < 0n;
+  const abs = isNegative ? -paise : paise;
+  const sign = isNegative ? "-" : "";
+
+  if (abs < THOUSAND_PAISE) {
+    return "";
+  }
+
+  if (abs < LAKH_PAISE) {
+    const scaledThousands = roundScaledUnit(abs, THOUSAND_PAISE, 2);
+
+    if (scaledThousands >= 10000n) {
+      return `${sign}1L`;
+    }
+
+    return `${sign}${formatScaledValue(scaledThousands, 2)}K`;
+  }
+
+  if (abs < CRORE_PAISE) {
+    const scaledLakhs = roundScaledUnit(abs, LAKH_PAISE, 2);
+
+    if (scaledLakhs >= 10000n) {
+      return `${sign}1Cr`;
+    }
+
+    return `${sign}${formatScaledValue(scaledLakhs, 2)}L`;
+  }
+
+  const scaledCrores = roundScaledUnit(abs, CRORE_PAISE, 3);
+
+  return `${sign}${formatScaledValue(scaledCrores, 3)}Cr`;
+}
+
+/**
+ * Format exact BigInt paise as full Indian rupee amount paired with
+ * compact unit suffix when >= ₹1,000 (e.g. "₹10,000 (10K)", "₹8,20,00,000 (8.2Cr)").
+ * Values below ₹1,000 (such as ₹10) remain plain full INR ("₹10").
+ */
+export function formatInrWithCompactFromPaise(
+  paise,
+  fallback = "Not Configured"
+) {
+  if (typeof paise !== "bigint") {
+    return fallback;
+  }
+
+  const formattedInr = formatInrFromPaise(paise, fallback);
+  const compactUnit = formatCompactUnitFromPaise(paise);
+
+  if (!compactUnit) {
+    return formattedInr;
+  }
+
+  return `${formattedInr} (${compactUnit})`;
+}
+
+/**
+ * Compute exact 2-decimal percentage string from BigInt paise values.
+ */
+export function formatPercentageFromPaise(
+  partPaise,
+  totalPaise,
+  fallback = "0.00%"
+) {
+  if (
+    typeof partPaise !== "bigint" ||
+    typeof totalPaise !== "bigint" ||
+    totalPaise <= 0n
+  ) {
+    return fallback;
+  }
+
+  const isNegative = partPaise < 0n;
+  const absPart = isNegative ? -partPaise : partPaise;
+  const scaled = (absPart * 10000n + totalPaise / 2n) / totalPaise;
+  const whole = scaled / 100n;
+  const frac = (scaled % 100n).toString().padStart(2, "0");
+
+  return `${isNegative ? "-" : ""}${whole}.${frac}%`;
+}
+
+/**
+ * Compute numeric percentage clamped to [0, 100] for progress/donut visual rendering.
+ */
+export function getClampedPercentageNumber(partPaise, totalPaise) {
+  if (
+    typeof partPaise !== "bigint" ||
+    typeof totalPaise !== "bigint" ||
+    totalPaise <= 0n ||
+    partPaise <= 0n
+  ) {
+    return 0;
+  }
+
+  const scaledBps = (partPaise * 10000n + totalPaise / 2n) / totalPaise;
+  const clampedBps = scaledBps > 10000n ? 10000n : scaledBps;
+
+  return Number(clampedBps) / 100;
+}

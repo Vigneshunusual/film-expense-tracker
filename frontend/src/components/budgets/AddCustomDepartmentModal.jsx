@@ -228,8 +228,8 @@ function AddCustomDepartmentDialog({
 
             <p className="mt-1 text-xs text-muted-foreground">
               {productionName
-                ? `Scoped only to ${productionName}. Starts with ₹0 allocation.`
-                : "Scoped only to this production. Starts with ₹0 allocation."}
+                ? `Scoped only to ${productionName}. Available in Budget and Schedule.`
+                : "Scoped only to this production. Available in Budget and Schedule."}
             </p>
           </div>
 
@@ -271,7 +271,7 @@ function AddCustomDepartmentDialog({
                   setError("");
                 }
               }}
-              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
             />
 
             {displayedNameError && (
@@ -295,7 +295,7 @@ function AddCustomDepartmentDialog({
             <button
               type="submit"
               disabled={isSubmitting || Boolean(liveDuplicateError)}
-              className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-700 disabled:opacity-50"
             >
               {isSubmitting ? (
                 <>

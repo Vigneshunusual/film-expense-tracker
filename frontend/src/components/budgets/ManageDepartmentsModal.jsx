@@ -1,16 +1,13 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   AlertCircle,
-  CheckCircle2,
+  Building2,
   Loader2,
+  Lock,
+  Pencil,
+  Plus,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,15 +15,14 @@ import {
 import ConfirmDialog from "../productions/shared/ConfirmDialog";
 import {
   deactivateCustomDepartment,
-  deleteProductionDepartment,
+  listCustomDepartments,
   listProductionDepartments,
   restoreCustomDepartment,
-  restoreProductionDepartment,
   updateBuiltinDepartmentDescription,
   updateCustomDepartment,
 } from "../../services/budgetService";
 import {
-  formatInrFromPaise,
+  formatInrWithCompactFromPaise,
   parseAmountToPaise,
 } from "../../utils/budgetUtils";
 import {
@@ -34,585 +30,560 @@ import {
   extractApiFieldErrors,
 } from "../../utils/productionUtils";
 
-const MAX_NAME_LENGTH = 150;
-const MAX_DESCRIPTION_LENGTH = 1000;
-const SAVE_AUTO_CLOSE_MS = 2000;
-const ACTION_SUCCESS_DISMISS_MS = 3000;
-
 const STATUS_RANK = {
   ACTIVE: 0,
   NOT_ADDED: 1,
   INACTIVE: 2,
 };
 
-function getDepartmentBudgetId(item) {
-  return item?.department_budget_id ?? null;
+function getDepartmentBudgetId(dept) {
+  return dept?.department_budget_id ?? null;
 }
 
-function isCustomDepartmentRecord(item) {
-  return Boolean(
-    item?.is_custom &&
-      item?.custom_department_id !== null &&
-      item?.custom_department_id !== undefined
+function getDepartmentStatus(dept) {
+  if (dept?.status) {
+    return dept.status;
+  }
+
+  const budgetId = getDepartmentBudgetId(dept);
+
+  if (dept?.is_department_active === false) {
+    return "INACTIVE";
+  }
+
+  if (dept?.is_custom) {
+    return dept?.is_active === false ? "INACTIVE" : "ACTIVE";
+  }
+
+  if (budgetId === null) {
+    return "NOT_ADDED";
+  }
+
+  return dept?.is_active === false ? "INACTIVE" : "ACTIVE";
+}
+
+/**
+ * Nested modal for editing a Built-in department's production-specific description.
+ */
+function EditBuiltinDescriptionModal({
+  department,
+  productionId,
+  onClose,
+  onSaved,
+}) {
+  const titleId = useId();
+  const textareaId = useId();
+  const [description, setDescription] = useState(
+    department?.description || ""
+  );
+  const [error, setError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+
+  if (!department) {
+    return null;
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+
+    try {
+      setIsSaving(true);
+      setError("");
+
+      await updateBuiltinDepartmentDescription(
+        productionId,
+        department.department_template_id,
+        description.trim()
+      );
+
+      await onSaved?.();
+    } catch (err) {
+      const fieldErrors = extractApiFieldErrors(err);
+      setError(
+        fieldErrors.description ||
+          extractApiErrorMessage(err, "Unable to update description.")
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      onClick={() => {
+        if (!isSaving) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <h3
+            id={titleId}
+            className="text-base font-semibold tracking-tight text-foreground"
+          >
+            Edit Department Description
+          </h3>
+
+          <button
+            type="button"
+            aria-label="Close modal"
+            disabled={isSaving}
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          >
+            <X size={17} />
+          </button>
+        </div>
+
+        <div className="mt-4 flex items-center gap-3 rounded-xl border border-border/70 bg-muted/25 px-3.5 py-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+            <Building2 size={17} />
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="truncate text-sm font-semibold text-foreground">
+                {department.name}
+              </p>
+              <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                Built-in
+              </span>
+            </div>
+            {department.code && (
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {department.code}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor={textareaId}
+              className="block text-xs font-semibold text-foreground"
+            >
+              Description
+            </label>
+
+            <textarea
+              id={textareaId}
+              rows={3}
+              maxLength={500}
+              disabled={isSaving}
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                if (error) {
+                  setError("");
+                }
+              }}
+              placeholder="Enter production-specific description (leave empty to use global default)..."
+              className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none transition-colors focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
+            />
+
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Applies to this production only. Does not create or change budget
+              allocations.
+            </p>
+
+            {error && (
+              <p className="mt-1.5 text-xs font-medium text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onClose}
+              className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-medium text-white shadow-xs transition-colors hover:bg-violet-700 disabled:opacity-50"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  Updating...
+                </>
+              ) : (
+                "Update"
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }
 
-function getDepartmentStatus(item) {
-  if (item?.status) {
-    return item.status;
-  }
-  if (isCustomDepartmentRecord(item)) {
-    const identityActive = item.is_department_active ?? item.is_active;
-    const budgetId = getDepartmentBudgetId(item);
-    const allocationActive =
-      budgetId !== null ? item.is_allocation_active ?? true : true;
-    return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
-  }
-  if (getDepartmentBudgetId(item) === null) {
-    return "NOT_ADDED";
-  }
-  const identityActive = item?.is_department_active ?? true;
-  const allocationActive = item?.is_allocation_active ?? item?.is_active;
-  return identityActive && allocationActive ? "ACTIVE" : "INACTIVE";
-}
-
-function getDepartmentOptionKey(item) {
-  if (!item) {
-    return "";
-  }
-  if (typeof item.department_key === "string" && item.department_key.trim()) {
-    return item.department_key;
-  }
-  if (
-    item?.department_template_id !== null &&
-    item?.department_template_id !== undefined
-  ) {
-    return `DT:${item.department_template_id}`;
-  }
-  if (
-    item?.custom_department_id !== null &&
-    item?.custom_department_id !== undefined
-  ) {
-    return `CD:${item.custom_department_id}`;
-  }
-  const budgetId = getDepartmentBudgetId(item);
-  if (budgetId !== null && budgetId !== undefined) {
-    return `DB:${budgetId}`;
-  }
-  return "";
-}
-
-function normalizeDepartmentRecord(item) {
-  const budgetId = getDepartmentBudgetId(item);
-  const customId = item?.custom_department_id ?? null;
-  const templateId = item?.department_template_id ?? null;
-  const isCustom = isCustomDepartmentRecord(item);
-  const status = getDepartmentStatus(item);
-
-  return {
-    ...item,
-    id: budgetId,
-    department_budget_id: budgetId,
-    department_key:
-      item?.department_key || getDepartmentOptionKey(item) || undefined,
-    is_custom: isCustom,
-    is_department_active:
-      item?.is_department_active ??
-      (isCustom ? Boolean(item?.is_active) : true),
-    is_allocation_active:
-      item?.is_allocation_active ??
-      (budgetId !== null ? Boolean(item?.is_active) : false),
-    department_template_id: templateId,
-    custom_department_id: customId,
-    status,
-  };
-}
-
-function sortDepartmentRecords(items) {
-  return [...items].map(normalizeDepartmentRecord).sort((a, b) => {
-    const rankA = STATUS_RANK[getDepartmentStatus(a)] ?? 99;
-    const rankB = STATUS_RANK[getDepartmentStatus(b)] ?? 99;
-    if (rankA !== rankB) {
-      return rankA - rankB;
-    }
-    if ((a.sort_order ?? 0) !== (b.sort_order ?? 0)) {
-      return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-    }
-    return (a.name || "").localeCompare(b.name || "");
-  });
-}
-
-function formatDepartmentOptionLabel(dept) {
-  const status = getDepartmentStatus(dept);
-  if (status === "NOT_ADDED") {
-    return `${dept.name} (No Allocation)`;
-  }
-  if (status === "INACTIVE") {
-    return `${dept.name} (Inactive)`;
-  }
-  return dept.name;
-}
-
-function ManageDepartmentsDialog({
+/**
+ * Nested modal for renaming a Custom department (Department Name only).
+ */
+function EditCustomNameModal({
+  department,
   productionId,
-  productionName = "",
-  isReadOnly = false,
   onClose,
-  onDepartmentMutated,
-  onNotify,
+  onSaved,
 }) {
   const titleId = useId();
-  const selectId = useId();
-  const nameInputId = useId();
-  const descriptionId = useId();
+  const inputId = useId();
+  const [name, setName] = useState(department?.name || "");
+  const [error, setError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
 
-  const [departments, setDepartments] = useState([]);
-  const [selectedKey, setSelectedKey] = useState("");
-  const [departmentName, setDepartmentName] = useState("");
-  const [description, setDescription] = useState("");
-  const [isLoadingList, setIsLoadingList] = useState(true);
+  if (!department) {
+    return null;
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("Department name is required.");
+      return;
+    }
+
+    if (trimmed.length > 150) {
+      setError("Department name cannot exceed 150 characters.");
+      return;
+    }
+
+    try {
+      setIsSaving(true);
+      setError("");
+
+      await updateCustomDepartment(
+        productionId,
+        department.custom_department_id,
+        { name: trimmed }
+      );
+
+      await onSaved?.();
+    } catch (err) {
+      const fieldErrors = extractApiFieldErrors(err);
+      setError(
+        fieldErrors.name ||
+          extractApiErrorMessage(err, "Unable to update custom department.")
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      onClick={() => {
+        if (!isSaving) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <h3
+            id={titleId}
+            className="text-base font-semibold tracking-tight text-foreground"
+          >
+            Edit Custom Department
+          </h3>
+
+          <button
+            type="button"
+            aria-label="Close modal"
+            disabled={isSaving}
+            onClick={onClose}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          >
+            <X size={17} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor={inputId}
+              className="block text-xs font-semibold text-foreground"
+            >
+              Department Name <span className="text-destructive">*</span>
+            </label>
+
+            <input
+              id={inputId}
+              type="text"
+              maxLength={150}
+              disabled={isSaving}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (error) {
+                  setError("");
+                }
+              }}
+              placeholder="e.g. Drone Unit"
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 disabled:opacity-60"
+            />
+
+            {error && (
+              <p className="mt-1.5 text-xs font-medium text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onClose}
+              className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-medium text-white shadow-xs transition-colors hover:bg-violet-700 disabled:opacity-50"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                "Save Changes"
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Two-tab Manage Departments modal:
+ * 1) Built-in Departments (read-only template library + production-specific description editing)
+ * 2) Custom Departments (create/rename/deactivate/restore production custom departments)
+ */
+function ManageDepartmentsDialog({
+  productionId,
+  productionName,
+  isReadOnly = false,
+  readOnlyReason = "",
+  refreshKey = 0,
+  onOpenCreateCustom,
+  onClose,
+  onChanged,
+  onSuccess,
+}) {
+  const titleId = useId();
+  const [activeTab, setActiveTab] = useState("BUILTIN");
+  const [builtinSearch, setBuiltinSearch] = useState("");
+  const [customSearch, setCustomSearch] = useState("");
+
+  const [libraryDepartments, setLibraryDepartments] = useState([]);
+  const [customDepartments, setCustomDepartments] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [reloadNonce, setReloadNonce] = useState(0);
-
-  const [activeAction, setActiveAction] = useState("");
   const [actionError, setActionError] = useState("");
-  const [actionSuccess, setActionSuccess] = useState("");
-  const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState(false);
-  const [isDeleteBlockedOpen, setIsDeleteBlockedOpen] = useState(false);
-  const [deleteBlockedMessage, setDeleteBlockedMessage] = useState("");
+  const [isMutating, setIsMutating] = useState(false);
 
-  const closeTimerRef = useRef(null);
-  const successTimerRef = useRef(null);
+  const [editingBuiltin, setEditingBuiltin] = useState(null);
+  const [editingCustom, setEditingCustom] = useState(null);
+  const [confirmDeactivateDept, setConfirmDeactivateDept] = useState(null);
+  const [blockedDeleteInfo, setBlockedDeleteInfo] = useState(null);
 
-  const isBusy = Boolean(activeAction);
+  const fetchAllDepartments = useCallback(
+    async (signal) => {
+      if (!productionId) {
+        return;
+      }
 
-  const clearTimers = useCallback(() => {
-    if (closeTimerRef.current !== null) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (successTimerRef.current !== null) {
-      clearTimeout(successTimerRef.current);
-      successTimerRef.current = null;
-    }
-  }, []);
+      try {
+        setIsLoading(true);
+        setLoadError("");
 
-  useEffect(() => {
-    return () => {
-      clearTimers();
-    };
-  }, [clearTimers]);
+        const [libraryData, customData] = await Promise.all([
+          listProductionDepartments(productionId, { signal }),
+          listCustomDepartments(productionId, {
+            includeInactive: true,
+            signal,
+          }),
+        ]);
+
+        const libraryList = Array.isArray(libraryData?.departments)
+          ? libraryData.departments
+          : [];
+        const customList = Array.isArray(customData?.custom_departments)
+          ? customData.custom_departments
+          : [];
+
+        setLibraryDepartments(libraryList);
+        setCustomDepartments(customList);
+      } catch (error) {
+        if (error?.name === "CanceledError" || error?.name === "AbortError") {
+          return;
+        }
+        setLoadError(
+          extractApiErrorMessage(error, "Unable to load departments.")
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [productionId]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
 
-    listProductionDepartments(productionId, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        const sorted = sortDepartmentRecords(Array.isArray(data) ? data : []);
-        setDepartments(sorted);
-        setLoadError("");
-        setIsLoadingList(false);
-        setSelectedKey("");
-        setDepartmentName("");
-        setDescription("");
-      })
-      .catch((err) => {
-        if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
-          return;
-        }
-        setLoadError(
-          extractApiErrorMessage(err, "Unable to load production departments.")
-        );
-        setIsLoadingList(false);
-      });
-
-    return () => {
-      controller.abort();
-    };
-  }, [productionId, reloadNonce]);
-
-  useEffect(() => {
-    function handleKeyDown(event) {
-      if (
-        event.key === "Escape" &&
-        !isBusy &&
-        !isConfirmDeleteOpen &&
-        !isDeleteBlockedOpen
-      ) {
-        onClose();
-      }
+    async function loadInitial() {
+      await fetchAllDepartments(controller.signal);
     }
 
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isBusy, isConfirmDeleteOpen, isDeleteBlockedOpen, onClose]);
+    loadInitial();
+    return () => controller.abort();
+  }, [fetchAllDepartments, refreshKey]);
 
-  const selectedDept = useMemo(
-    () =>
-      departments.find(
-        (item) => getDepartmentOptionKey(item) === selectedKey
-      ) || null,
-    [departments, selectedKey]
-  );
-
-  const selectedStatus = selectedDept ? getDepartmentStatus(selectedDept) : "";
-  const isCustomSelected = isCustomDepartmentRecord(selectedDept);
-  const selectedBudgetId = getDepartmentBudgetId(selectedDept);
-  const isCustomIdentityActive = isCustomSelected
-    ? Boolean(selectedDept?.is_department_active)
-    : false;
-  const isAllocationActive = Boolean(
-    selectedBudgetId !== null && selectedDept?.is_allocation_active
-  );
-  const canEditDescription = Boolean(selectedDept && !isReadOnly);
-  const canDeactivateSelected = Boolean(
-    selectedDept &&
-      !isReadOnly &&
-      (isCustomSelected
-        ? isCustomIdentityActive
-        : selectedStatus === "ACTIVE" && selectedBudgetId !== null)
-  );
-  const canRestoreSelected = Boolean(
-    selectedDept &&
-      !isReadOnly &&
-      selectedStatus === "INACTIVE" &&
-      ((isCustomSelected && !isCustomIdentityActive) ||
-        (selectedBudgetId !== null &&
-          !isAllocationActive &&
-          (!isCustomSelected ? selectedDept?.is_department_active !== false : isCustomIdentityActive)))
-  );
-
-  const savedPaise = useMemo(() => {
-    if (!selectedDept || selectedBudgetId === null) {
-      return null;
-    }
-    return parseAmountToPaise(selectedDept.allocated_amount);
-  }, [selectedDept, selectedBudgetId]);
-
-  const trimmedName = departmentName.trim();
-  const originalName = (selectedDept?.name || "").trim();
-  const trimmedDescription = description.trim();
-  const originalDescription = (selectedDept?.description || "").trim();
-  const isDescriptionDirty = Boolean(
-    selectedDept &&
-      canEditDescription &&
-      (trimmedDescription !== originalDescription ||
-        (isCustomSelected && trimmedName !== originalName))
-  );
-
-  const upsertDepartmentInList = useCallback((record) => {
-    const normalized = normalizeDepartmentRecord(record);
-    const normalizedKey = getDepartmentOptionKey(normalized);
-    const normalizedBudgetId = getDepartmentBudgetId(normalized);
-
-    setDepartments((prev) => {
-      let replaced = false;
-      const next = prev.map((item) => {
-        const itemKey = getDepartmentOptionKey(item);
-        const itemBudgetId = getDepartmentBudgetId(item);
-        const matchesIdentityKey =
-          Boolean(normalizedKey) && itemKey === normalizedKey;
-        const matchesPersisted =
-          normalizedBudgetId !== null && itemBudgetId === normalizedBudgetId;
-
-        if (matchesIdentityKey || matchesPersisted) {
-          replaced = true;
-          return normalized;
+  const builtinDepartments = useMemo(() => {
+    return libraryDepartments
+      .filter((dept) => !dept.is_custom)
+      .sort((a, b) => {
+        const rankA = STATUS_RANK[getDepartmentStatus(a)] ?? 99;
+        const rankB = STATUS_RANK[getDepartmentStatus(b)] ?? 99;
+        if (rankA !== rankB) {
+          return rankA - rankB;
         }
-        return item;
+        const sortDiff = (a.sort_order ?? 999) - (b.sort_order ?? 999);
+        if (sortDiff !== 0) {
+          return sortDiff;
+        }
+        return (a.name || "").localeCompare(b.name || "");
       });
+  }, [libraryDepartments]);
 
-      if (!replaced) {
-        next.push(normalized);
+  const filteredBuiltin = useMemo(() => {
+    const q = builtinSearch.trim().toLowerCase();
+    if (!q) {
+      return builtinDepartments;
+    }
+    return builtinDepartments.filter(
+      (dept) =>
+        (dept.name || "").toLowerCase().includes(q) ||
+        (dept.code || "").toLowerCase().includes(q) ||
+        (dept.description || "").toLowerCase().includes(q)
+    );
+  }, [builtinDepartments, builtinSearch]);
+
+  const filteredCustom = useMemo(() => {
+    const q = customSearch.trim().toLowerCase();
+    const sorted = [...customDepartments].sort((a, b) => {
+      if (a.is_active !== b.is_active) {
+        return a.is_active ? -1 : 1;
       }
-
-      return sortDepartmentRecords(next);
+      return (a.name || "").localeCompare(b.name || "");
     });
-    return normalized;
-  }, []);
 
-  const handleSelectDepartment = (event) => {
-    clearTimers();
-    const nextKey = event.target.value;
-    if (!nextKey) {
-      setSelectedKey("");
-      setDepartmentName("");
-      setDescription("");
+    if (!q) {
+      return sorted;
+    }
+    return sorted.filter((dept) =>
+      (dept.name || "").toLowerCase().includes(q)
+    );
+  }, [customDepartments, customSearch]);
+
+  const isBusy = isLoading || isMutating;
+
+  const handleDeactivateConfirmed = async () => {
+    if (!confirmDeactivateDept || isReadOnly || isMutating) {
+      return;
+    }
+
+    const target = confirmDeactivateDept;
+
+    try {
+      setIsMutating(true);
       setActionError("");
-      setActionSuccess("");
-      setIsConfirmDeleteOpen(false);
-      setIsDeleteBlockedOpen(false);
-      setDeleteBlockedMessage("");
-      return;
-    }
 
-    const nextDept =
-      departments.find((item) => getDepartmentOptionKey(item) === nextKey) ||
-      null;
-    setSelectedKey(nextKey);
-    setDepartmentName(nextDept?.name || "");
-    setDescription(nextDept?.description || "");
-    setActionError("");
-    setActionSuccess("");
-    setIsConfirmDeleteOpen(false);
-    setIsDeleteBlockedOpen(false);
-    setDeleteBlockedMessage("");
-  };
+      await deactivateCustomDepartment(
+        productionId,
+        target.custom_department_id
+      );
 
-  const handleRetryLoad = () => {
-    clearTimers();
-    setIsLoadingList(true);
-    setLoadError("");
-    setReloadNonce((prev) => prev + 1);
-  };
+      setConfirmDeactivateDept(null);
+      await fetchAllDepartments();
+      await onChanged?.();
+      onSuccess?.(`"${target.name}" has been deactivated.`);
+    } catch (error) {
+      const code = error?.response?.data?.code;
+      setConfirmDeactivateDept(null);
 
-  const handleSaveDescription = async (event) => {
-    event.preventDefault();
-    if (!selectedDept || !canEditDescription || isReadOnly || isBusy) {
-      return;
-    }
-
-    if (isCustomSelected) {
-      if (!trimmedName) {
-        setActionError("Department name is required.");
-        return;
-      }
-      if (trimmedName.length > MAX_NAME_LENGTH) {
+      if (code === "CANNOT_DELETE_ALLOCATED_DEPARTMENT") {
+        setBlockedDeleteInfo({
+          name: target.name,
+          allocatedAmount: error?.response?.data?.allocated_amount,
+          detail: extractApiErrorMessage(
+            error,
+            "Departments with non-zero allocated budgets cannot be deactivated."
+          ),
+        });
+      } else {
         setActionError(
-          `Department name cannot exceed ${MAX_NAME_LENGTH} characters.`
+          extractApiErrorMessage(error, "Unable to deactivate department.")
         );
-        return;
       }
-    }
-
-    if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
-      setActionError(
-        `Department description cannot exceed ${MAX_DESCRIPTION_LENGTH} characters.`
-      );
-      return;
-    }
-
-    clearTimers();
-
-    try {
-      setActiveAction("save");
-      setActionError("");
-      setActionSuccess("");
-
-      const updated = isCustomSelected
-        ? await updateCustomDepartment(
-            productionId,
-            selectedDept.custom_department_id,
-            {
-              name: trimmedName,
-              description: trimmedDescription,
-            }
-          )
-        : await updateBuiltinDepartmentDescription(
-            productionId,
-            selectedDept.department_template_id,
-            trimmedDescription
-          );
-
-      const normalizedUpdated = upsertDepartmentInList(updated);
-      setSelectedKey(getDepartmentOptionKey(normalizedUpdated));
-      setDepartmentName(normalizedUpdated.name || "");
-      setDescription(normalizedUpdated.description || "");
-      setActionSuccess(
-        isCustomSelected
-          ? `Saved changes for "${normalizedUpdated.name}".`
-          : `Saved description for "${normalizedUpdated.name}".`
-      );
-      onDepartmentMutated?.({
-        action: "save",
-        department: normalizedUpdated,
-      });
-      onNotify?.({
-        type: "success",
-        title: isCustomSelected ? "Department updated" : "Description updated",
-        message: isCustomSelected
-          ? `Updated ${normalizedUpdated.name}.`
-          : `Updated description for ${normalizedUpdated.name}.`,
-      });
-
-      closeTimerRef.current = setTimeout(() => {
-        closeTimerRef.current = null;
-        onClose();
-      }, SAVE_AUTO_CLOSE_MS);
-    } catch (err) {
-      const fieldErrors = extractApiFieldErrors(err);
-      setActionError(
-        fieldErrors.name ||
-          fieldErrors.description ||
-          extractApiErrorMessage(err, "Unable to update department details.")
-      );
     } finally {
-      setActiveAction("");
+      setIsMutating(false);
     }
   };
 
-  const handleRequestDelete = () => {
-    if (!canDeactivateSelected || isReadOnly || isBusy) {
+  const handleRestoreCustom = async (dept) => {
+    if (!dept || isReadOnly || isMutating) {
       return;
     }
-
-    clearTimers();
-    setActionError("");
-    setActionSuccess("");
-
-    if (selectedBudgetId !== null) {
-      if (savedPaise === null) {
-        setDeleteBlockedMessage(
-          "Unable to verify the saved allocation. Please reload the department and try again."
-        );
-        setIsDeleteBlockedOpen(true);
-        return;
-      }
-
-      if (savedPaise > 0n) {
-        setDeleteBlockedMessage(
-          `This department currently has an allocation of ${formatInrFromPaise(
-            savedPaise
-          )}. Please change its allocated amount to ₹0 and save the Budget before deleting this department.`
-        );
-        setIsDeleteBlockedOpen(true);
-        return;
-      }
-    }
-
-    setIsConfirmDeleteOpen(true);
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!canDeactivateSelected || isReadOnly || isBusy) {
-      return;
-    }
-    if (!isCustomSelected && selectedBudgetId === null) {
-      return;
-    }
-
-    clearTimers();
 
     try {
-      setActiveAction("delete");
+      setIsMutating(true);
       setActionError("");
-      setActionSuccess("");
 
-      const deactivated = isCustomSelected
-        ? await deactivateCustomDepartment(
-            productionId,
-            selectedDept.custom_department_id
-          )
-        : await deleteProductionDepartment(productionId, selectedBudgetId);
-
-      setIsConfirmDeleteOpen(false);
-      const normalized = upsertDepartmentInList(deactivated);
-      setSelectedKey(getDepartmentOptionKey(normalized));
-      setActionSuccess(
-        isCustomSelected
-          ? `"${normalized.name}" deactivated for this production. Historical budget records remain preserved, and you can restore it anytime below.`
-          : `"${normalized.name}" removed from this production. You can restore it anytime below.`
-      );
-      onDepartmentMutated?.({
-        action: "delete",
-        department: normalized,
-      });
-      onNotify?.({
-        type: "info",
-        title: isCustomSelected ? "Department deactivated" : "Department deleted",
-        message: `${normalized.name} removed from active selection in this production.`,
-      });
-
-      successTimerRef.current = setTimeout(() => {
-        successTimerRef.current = null;
-        setActionSuccess("");
-      }, ACTION_SUCCESS_DISMISS_MS);
-    } catch (err) {
-      setIsConfirmDeleteOpen(false);
-      const fieldErrors = extractApiFieldErrors(err);
+      await restoreCustomDepartment(productionId, dept.custom_department_id);
+      await fetchAllDepartments();
+      await onChanged?.();
+      onSuccess?.(`"${dept.name}" has been restored.`);
+    } catch (error) {
       setActionError(
-        fieldErrors.allocated_amount ||
-          extractApiErrorMessage(err, "Unable to delete department.")
+        extractApiErrorMessage(error, "Unable to restore custom department.")
       );
     } finally {
-      setActiveAction("");
-    }
-  };
-
-  const handleRestore = async () => {
-    if (!canRestoreSelected || isReadOnly || isBusy) {
-      return;
-    }
-
-    const shouldRestoreCustomIdentity =
-      isCustomSelected && !isCustomIdentityActive;
-    const shouldRestoreAllocation =
-      !shouldRestoreCustomIdentity &&
-      selectedBudgetId !== null &&
-      !isAllocationActive;
-
-    if (!shouldRestoreCustomIdentity && !shouldRestoreAllocation) {
-      return;
-    }
-
-    clearTimers();
-
-    try {
-      setActiveAction("restore");
-      setActionError("");
-      setActionSuccess("");
-
-      const restored = shouldRestoreCustomIdentity
-        ? await restoreCustomDepartment(
-            productionId,
-            selectedDept.custom_department_id
-          )
-        : await restoreProductionDepartment(productionId, selectedBudgetId);
-
-      const normalized = upsertDepartmentInList(restored);
-      setSelectedKey(getDepartmentOptionKey(normalized));
-      const keptInactiveAllocation =
-        shouldRestoreCustomIdentity &&
-        getDepartmentBudgetId(normalized) !== null &&
-        !normalized.is_allocation_active;
-
-      setActionSuccess(
-        keptInactiveAllocation
-          ? `"${normalized.name}" identity restored. Its historical budget allocation remains inactive until explicitly restored.`
-          : `"${normalized.name}" restored to this production.`
-      );
-      onDepartmentMutated?.({
-        action: "restore",
-        department: normalized,
-      });
-      onNotify?.({
-        type: "success",
-        title: shouldRestoreCustomIdentity
-          ? "Department identity restored"
-          : "Department restored",
-        message: keptInactiveAllocation
-          ? `${normalized.name} is active again as an unallocated department.`
-          : `${normalized.name} is active again in this production.`,
-      });
-
-      successTimerRef.current = setTimeout(() => {
-        successTimerRef.current = null;
-        setActionSuccess("");
-      }, ACTION_SUCCESS_DISMISS_MS);
-    } catch (err) {
-      const fieldErrors = extractApiFieldErrors(err);
-      setActionError(
-        fieldErrors.allocated_amount ||
-          fieldErrors.name ||
-          extractApiErrorMessage(err, "Unable to restore department.")
-      );
-    } finally {
-      setActiveAction("");
+      setIsMutating(false);
     }
   };
 
@@ -620,8 +591,8 @@ function ManageDepartmentsDialog({
     <>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isBusy) {
+        onClick={() => {
+          if (!isMutating && !editingBuiltin && !editingCustom && !confirmDeactivateDept) {
             onClose();
           }
         }}
@@ -630,10 +601,11 @@ function ManageDepartmentsDialog({
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
-          className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xl sm:p-6"
+          onClick={(event) => event.stopPropagation()}
+          className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-xl"
         >
-          {/* Header */}
-          <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
+          {/* Modal Header */}
+          <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
             <div>
               <h2
                 id={titleId}
@@ -641,298 +613,445 @@ function ManageDepartmentsDialog({
               >
                 Manage Departments
               </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {productionName
-                  ? `Manage departments belonging to ${productionName}.`
-                  : "Manage departments belonging to this production."}
+                  ? `Manage built-in descriptions and custom departments for ${productionName}.`
+                  : "Manage built-in descriptions and custom departments."}
               </p>
             </div>
 
             <button
               type="button"
               aria-label="Close modal"
-              disabled={isBusy}
+              disabled={isMutating}
               onClick={onClose}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
             >
               <X size={18} />
             </button>
           </div>
 
-          {/* Body */}
-          {isLoadingList ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-              <Loader2 size={16} className="animate-spin" />
-              <span>Loading production departments...</span>
-            </div>
-          ) : loadError ? (
-            <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/10 p-4">
-              <div className="flex items-start gap-2.5 text-destructive">
-                <AlertCircle size={16} className="mt-0.5 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-medium">{loadError}</p>
-                  <button
-                    type="button"
-                    onClick={handleRetryLoad}
-                    className="mt-2.5 inline-flex h-8 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent"
-                  >
-                    Try Again
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : departments.length === 0 ? (
-            <div className="py-8 text-center">
-              <p className="text-sm font-medium text-foreground">
-                No departments available to manage.
-              </p>
-              <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                Create a Custom Department first or try reloading this production.
-              </p>
-              <div className="mt-5 flex justify-end">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium hover:bg-accent"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleSaveDescription} className="mt-4 space-y-4">
-              {isReadOnly && (
-                <div
-                  role="status"
-                  className="flex items-start gap-2 rounded-xl border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground"
-                >
-                  <AlertCircle size={15} className="mt-0.5 shrink-0" />
-                  <span>
-                    This budget is read-only. You can view department details,
-                    but changes require Owner or Manager access on an editable
-                    production.
-                  </span>
-                </div>
+          {/* Tabs */}
+          <div className="flex items-center gap-6 border-b border-border px-6">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("BUILTIN");
+                setActionError("");
+              }}
+              className={`relative py-3 text-sm font-semibold transition-colors ${
+                activeTab === "BUILTIN"
+                  ? "text-violet-700 dark:text-violet-300"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Built-in Departments
+              <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                {builtinDepartments.length}
+              </span>
+              {activeTab === "BUILTIN" && (
+                <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
               )}
+            </button>
 
-              {/* Select Department */}
-              <div>
-                <label
-                  htmlFor={selectId}
-                  className="block text-sm font-medium text-foreground"
-                >
-                  Select Department
-                </label>
-                <select
-                  id={selectId}
-                  value={selectedKey}
-                  disabled={isBusy}
-                  onChange={handleSelectDepartment}
-                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
-                >
-                  <option value="">Select a department</option>
-                  {departments.map((dept) => {
-                    const optionKey = getDepartmentOptionKey(dept);
-                    return (
-                      <option key={optionKey} value={optionKey}>
-                        {formatDepartmentOptionLabel(dept)}
-                      </option>
-                    );
-                  })}
-                </select>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("CUSTOM");
+                setActionError("");
+              }}
+              className={`relative py-3 text-sm font-semibold transition-colors ${
+                activeTab === "CUSTOM"
+                  ? "text-violet-700 dark:text-violet-300"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Custom Departments
+              <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                {customDepartments.length}
+              </span>
+              {activeTab === "CUSTOM" && (
+                <span className="absolute right-0 -bottom-px left-0 h-0.5 rounded-full bg-violet-600" />
+              )}
+            </button>
+          </div>
+
+          {/* Body */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+            {isReadOnly && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+                <Lock size={14} className="shrink-0" />
+                <span>
+                  {readOnlyReason ||
+                    "Departments are read-only in your current role or production status."}
+                </span>
               </div>
+            )}
 
-              {/* Custom Department Name (shown when editing a custom department identity) */}
-              {selectedDept && isCustomSelected && (
-                <div>
-                  <label
-                    htmlFor={nameInputId}
-                    className="block text-sm font-medium text-foreground"
-                  >
-                    Department Name
-                  </label>
+            {actionError && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{actionError}</span>
+              </div>
+            )}
+
+            {isLoading ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-sm text-muted-foreground">
+                <Loader2 size={18} className="animate-spin text-violet-600" />
+                <span>Loading departments...</span>
+              </div>
+            ) : loadError ? (
+              <div className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{loadError}</span>
+              </div>
+            ) : activeTab === "BUILTIN" ? (
+              <div className="space-y-3">
+                {/* Search */}
+                <div className="relative">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                  />
                   <input
-                    id={nameInputId}
                     type="text"
-                    maxLength={MAX_NAME_LENGTH}
-                    disabled={isBusy || isReadOnly}
-                    placeholder="Enter custom department name..."
-                    value={departmentName}
-                    onChange={(event) => {
-                      setDepartmentName(event.target.value);
-                      if (actionError) {
-                        setActionError("");
-                      }
-                      if (actionSuccess) {
-                        setActionSuccess("");
-                      }
-                    }}
-                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
+                    value={builtinSearch}
+                    onChange={(event) => setBuiltinSearch(event.target.value)}
+                    placeholder="Search built-in departments..."
+                    className="h-9 w-full rounded-xl border border-input bg-background pr-3 pl-8.5 text-xs outline-none transition-colors focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
                   />
                 </div>
-              )}
 
-              {/* Department Description (shown once a department is selected) */}
-              {selectedDept && (
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor={descriptionId}
-                      className="block text-sm font-medium text-foreground"
-                    >
-                      Department Description
-                    </label>
-                    <span className="text-[11px] tabular-nums text-muted-foreground">
-                      {trimmedDescription.length}/{MAX_DESCRIPTION_LENGTH}
-                    </span>
+                {/* Built-in table (NO delete button for global templates) */}
+                <div className="overflow-x-auto rounded-xl border border-border/80">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-border/70 bg-muted/35 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        <th className="w-10 py-2.5 pr-2 pl-4">#</th>
+                        <th className="py-2.5 pr-3">Department</th>
+                        <th className="py-2.5 pr-3">Description</th>
+                        <th className="w-24 py-2.5 pr-3">Status</th>
+                        <th className="w-36 py-2.5 pr-3">In Budget</th>
+                        <th className="w-20 py-2.5 pr-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+
+                    <tbody className="divide-y divide-border/60 text-xs">
+                      {filteredBuiltin.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="py-8 text-center text-muted-foreground"
+                          >
+                            No built-in departments match your search.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredBuiltin.map((dept, index) => {
+                          const status = getDepartmentStatus(dept);
+                          const hasBudget = getDepartmentBudgetId(dept) !== null;
+                          const allocatedPaise =
+                            parseAmountToPaise(dept.allocated_amount) ?? 0n;
+
+                          return (
+                            <tr
+                              key={`builtin-${dept.department_template_id}`}
+                              className="hover:bg-muted/25"
+                            >
+                              <td className="py-3 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
+                                {index + 1}
+                              </td>
+
+                              <td className="py-3 pr-3">
+                                <div className="font-semibold text-foreground">
+                                  {dept.name}
+                                </div>
+                                {dept.code && (
+                                  <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                                    {dept.code}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="max-w-xs py-3 pr-3 text-muted-foreground">
+                                <p className="line-clamp-2">
+                                  {dept.description || "—"}
+                                </p>
+                              </td>
+
+                              <td className="py-3 pr-3">
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    dept.is_department_active !== false
+                                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-muted text-muted-foreground"
+                                  }`}
+                                >
+                                  {dept.is_department_active !== false
+                                    ? "Active"
+                                    : "Inactive"}
+                                </span>
+                              </td>
+
+                              <td className="py-3 pr-3">
+                                {hasBudget ? (
+                                  <span className="inline-flex items-center rounded-full bg-violet-500/12 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+                                    {formatInrWithCompactFromPaise(
+                                      allocatedPaise,
+                                      "₹0"
+                                    )}
+                                  </span>
+                                ) : status === "NOT_ADDED" || !hasBudget ? (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    Not Allocated
+                                  </span>
+                                ) : null}
+                              </td>
+
+                              <td className="py-3 pr-4 text-right">
+                                <button
+                                  type="button"
+                                  disabled={isBusy || isReadOnly}
+                                  onClick={() => setEditingBuiltin(dept)}
+                                  title="Edit description"
+                                  aria-label={`Edit ${dept.name} description`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {/* Search + Create Custom Department */}
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="relative flex-1">
+                    <Search
+                      size={14}
+                      className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <input
+                      type="text"
+                      value={customSearch}
+                      onChange={(event) => setCustomSearch(event.target.value)}
+                      placeholder="Search custom departments..."
+                      className="h-9 w-full rounded-xl border border-input bg-background pr-3 pl-8.5 text-xs outline-none transition-colors focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
+                    />
                   </div>
 
-                  <textarea
-                    id={descriptionId}
-                    rows={3}
-                    maxLength={MAX_DESCRIPTION_LENGTH}
-                    disabled={isBusy || isReadOnly}
-                    placeholder="Enter or update department description..."
-                    value={description}
-                    onChange={(event) => {
-                      setDescription(event.target.value);
-                      if (actionError) {
-                        setActionError("");
-                      }
-                      if (actionSuccess) {
-                        setActionSuccess("");
-                      }
-                    }}
-                    className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
-                  />
-                </div>
-              )}
-
-              {actionError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive"
-                >
-                  <AlertCircle size={15} className="mt-0.5 shrink-0" />
-                  <span>{actionError}</span>
-                </div>
-              )}
-
-              {actionSuccess && (
-                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
-                  <span>{actionSuccess}</span>
-                </div>
-              )}
-
-              {/* Footer: Status Action Left (when selected) + Cancel & Save Changes Right */}
-              <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap items-center gap-2">
-                  {canDeactivateSelected && (
+                  {onOpenCreateCustom && (
                     <button
                       type="button"
-                      disabled={isBusy}
-                      onClick={handleRequestDelete}
-                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-destructive/30 bg-background px-3.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50 sm:w-auto"
+                      disabled={isBusy || isReadOnly}
+                      onClick={() => {
+                        onOpenCreateCustom();
+                      }}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {activeAction === "delete" ? (
-                        <Loader2 size={14} className="animate-spin" />
-                      ) : (
-                        <Trash2 size={14} />
-                      )}
-                      Delete Department
-                    </button>
-                  )}
-
-                  {canRestoreSelected && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={handleRestore}
-                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 disabled:opacity-50 dark:text-blue-300 sm:w-auto"
-                    >
-                      {activeAction === "restore" ? (
-                        <Loader2 size={14} className="animate-spin" />
-                      ) : (
-                        <RotateCcw size={14} />
-                      )}
-                      {isCustomSelected && isCustomIdentityActive
-                        ? "Restore Allocation"
-                        : "Restore Department"}
+                      <Plus size={14} />
+                      Custom Department
                     </button>
                   )}
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={onClose}
-                    className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
+                {/* Custom Departments table (strictly NO code/description columns) */}
+                <div className="overflow-x-auto rounded-xl border border-border/80">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-border/70 bg-muted/35 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        <th className="w-10 py-2.5 pr-2 pl-4">#</th>
+                        <th className="py-2.5 pr-3">Department Name</th>
+                        <th className="w-28 py-2.5 pr-3">Status</th>
+                        <th className="w-32 py-2.5 pr-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
 
-                  <button
-                    type="submit"
-                    disabled={
-                      isBusy || isReadOnly || !selectedDept || !isDescriptionDirty
-                    }
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {activeAction === "save" && (
-                      <Loader2 size={14} className="animate-spin" />
-                    )}
-                    {activeAction === "save" ? "Saving..." : "Save Changes"}
-                  </button>
+                    <tbody className="divide-y divide-border/60 text-xs">
+                      {filteredCustom.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={4}
+                            className="py-8 text-center text-muted-foreground"
+                          >
+                            {customDepartments.length === 0
+                              ? "No custom departments created for this production yet."
+                              : "No custom departments match your search."}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredCustom.map((dept, index) => (
+                          <tr
+                            key={`custom-${dept.custom_department_id}`}
+                            className="hover:bg-muted/25"
+                          >
+                            <td className="py-3 pr-2 pl-4 font-medium tabular-nums text-muted-foreground">
+                              {index + 1}
+                            </td>
+
+                            <td className="py-3 pr-3 font-semibold text-foreground">
+                              {dept.name}
+                            </td>
+
+                            <td className="py-3 pr-3">
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  dept.is_active
+                                    ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-muted text-muted-foreground"
+                                }`}
+                              >
+                                {dept.is_active ? "Active" : "Inactive"}
+                              </span>
+                            </td>
+
+                            <td className="py-3 pr-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                {dept.is_active ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || isReadOnly}
+                                      onClick={() => setEditingCustom(dept)}
+                                      title="Edit department name"
+                                      aria-label={`Edit ${dept.name}`}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <Pencil size={14} />
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || isReadOnly}
+                                      onClick={() =>
+                                        setConfirmDeactivateDept(dept)
+                                      }
+                                      title="Deactivate department"
+                                      aria-label={`Deactivate ${dept.name}`}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || isReadOnly}
+                                    onClick={() => handleRestoreCustom(dept)}
+                                    title="Restore department"
+                                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    <RotateCcw size={12} />
+                                    Restore
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            </form>
-          )}
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="flex items-center justify-between border-t border-border bg-muted/20 px-6 py-3.5 text-xs text-muted-foreground">
+            <span>
+              {activeTab === "BUILTIN"
+                ? "Global built-in library templates cannot be deleted."
+                : "Custom departments are shared across Budget and Schedule for this production."}
+            </span>
+
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isMutating}
+              className="inline-flex h-9 items-center justify-center rounded-xl border border-border bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+            >
+              Close
+            </button>
+          </div>
         </div>
       </div>
 
-      <ConfirmDialog
-        isOpen={isDeleteBlockedOpen}
-        title="Cannot delete department"
-        description={deleteBlockedMessage}
-        confirmLabel="Understood"
-        cancelLabel="Close"
-        variant="warning"
-        onConfirm={() => {
-          setIsDeleteBlockedOpen(false);
-          setDeleteBlockedMessage("");
-        }}
-        onCancel={() => {
-          setIsDeleteBlockedOpen(false);
-          setDeleteBlockedMessage("");
-        }}
-      />
+      {/* Nested Edit Built-in Description Modal */}
+      {editingBuiltin && (
+        <EditBuiltinDescriptionModal
+          department={editingBuiltin}
+          productionId={productionId}
+          onClose={() => setEditingBuiltin(null)}
+          onSaved={async () => {
+            const deptName = editingBuiltin.name;
+            setEditingBuiltin(null);
+            await fetchAllDepartments();
+            await onChanged?.();
+            onSuccess?.(`Description updated for "${deptName}".`);
+          }}
+        />
+      )}
 
+      {/* Nested Edit Custom Department Name Modal */}
+      {editingCustom && (
+        <EditCustomNameModal
+          department={editingCustom}
+          productionId={productionId}
+          onClose={() => setEditingCustom(null)}
+          onSaved={async () => {
+            setEditingCustom(null);
+            await fetchAllDepartments();
+            await onChanged?.();
+            onSuccess?.("Custom department name updated.");
+          }}
+        />
+      )}
+
+      {/* Deactivate Confirmation */}
       <ConfirmDialog
-        isOpen={isConfirmDeleteOpen}
-        title={`Delete "${selectedDept?.name || "department"}"?`}
-        description={
-          isCustomSelected
-            ? `This will deactivate custom department "${selectedDept?.name || "this department"}" in ${
-                productionName || "this production"
-              } while keeping any historical budget records intact. You can restore it later from Manage Departments.`
-            : `This will remove "${selectedDept?.name || "this department"}" from ${
-                productionName || "this production"
-              } while keeping its history and global template intact. You can restore it later from Manage Departments.`
-        }
-        confirmLabel={
-          activeAction === "delete" ? "Deleting..." : "Delete Department"
-        }
-        cancelLabel="Cancel"
+        isOpen={Boolean(confirmDeactivateDept)}
         variant="danger"
-        isProcessing={activeAction === "delete"}
-        onConfirm={handleConfirmDelete}
+        title="Deactivate Department"
+        message={
+          confirmDeactivateDept
+            ? `Are you sure you want to deactivate this department? (${confirmDeactivateDept.name})`
+            : "Are you sure you want to deactivate this department?"
+        }
+        confirmLabel="Deactivate"
+        isConfirming={isMutating}
         onCancel={() => {
-          if (!isBusy) {
-            setIsConfirmDeleteOpen(false);
+          if (!isMutating) {
+            setConfirmDeactivateDept(null);
           }
         }}
+        onConfirm={handleDeactivateConfirmed}
+      />
+
+      {/* Non-zero Allocation Deactivation Safeguard Dialog */}
+      <ConfirmDialog
+        isOpen={Boolean(blockedDeleteInfo)}
+        variant="warning"
+        title="Cannot delete department"
+        message={
+          blockedDeleteInfo
+            ? `${blockedDeleteInfo.name} currently has an active allocation${
+                blockedDeleteInfo.allocatedAmount
+                  ? ` of ₹${blockedDeleteInfo.allocatedAmount}`
+                  : ""
+              }. Set its budget allocation to ₹0.00 and save before deactivating.`
+            : ""
+        }
+        confirmLabel="Understood"
+        hideCancel
+        onConfirm={() => setBlockedDeleteInfo(null)}
+        onCancel={() => setBlockedDeleteInfo(null)}
       />
     </>
   );

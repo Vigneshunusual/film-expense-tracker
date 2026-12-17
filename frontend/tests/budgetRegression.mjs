@@ -118,6 +118,9 @@ await import(
     path.join(FRONTEND_ROOT, "src/hooks/budgets/useBudgetOverview.js")
   ).href
 );
+const budgetUtils = await import(
+  pathToFileURL(path.join(FRONTEND_ROOT, "src/utils/budgetUtils.js")).href
+);
 
 // 1. Service endpoint and payload contract checks
 mockApi.recordedCalls.length = 0;
@@ -345,19 +348,17 @@ assert.doesNotMatch(
 assert.match(manageSource, /updateBuiltinDepartmentDescription/);
 assert.match(manageSource, /isReadOnly = false/);
 assert.match(manageSource, /disabled=\{isBusy \|\| isReadOnly\}/);
-assert.match(manageSource, /\(No Allocation\)/);
 assert.match(manageSource, /Cannot delete department/);
 
 const helpersBlockMatch = manageSource.match(
-  /const STATUS_RANK = [\s\S]*?\nfunction formatDepartmentOptionLabel\([\s\S]*?\n\}\n/
+  /const STATUS_RANK = [\s\S]*?\nfunction getDepartmentStatus\([\s\S]*?\n\}\n/
 );
 assert.ok(helpersBlockMatch);
 const {
   getDepartmentBudgetId,
   getDepartmentStatus,
-  formatDepartmentOptionLabel,
 } = new Function(
-  `${helpersBlockMatch[0]}; return { getDepartmentBudgetId, getDepartmentStatus, formatDepartmentOptionLabel };`
+  `${helpersBlockMatch[0]}; return { getDepartmentBudgetId, getDepartmentStatus };`
 )();
 
 assert.equal(
@@ -383,14 +384,64 @@ assert.equal(
   }),
   "NOT_ADDED"
 );
+
+// 5. Smart Indian Currency Formatting & Phase 4 Budget UI/UX contracts
+assert.equal(budgetUtils.formatInrWithCompactFromPaise(1000000n), "₹10,000 (10K)");
+assert.equal(budgetUtils.formatInrWithCompactFromPaise(10000000n), "₹1,00,000 (1L)");
+assert.equal(budgetUtils.formatInrWithCompactFromPaise(100000000n), "₹10,00,000 (10L)");
 assert.equal(
-  formatDepartmentOptionLabel({
-    is_custom: false,
-    department_budget_id: null,
-    name: "DIT",
-    status: "NOT_ADDED",
-  }),
-  "DIT (No Allocation)"
+  budgetUtils.formatInrWithCompactFromPaise(8200000000n),
+  "₹8,20,00,000 (8.2Cr)"
 );
+assert.equal(
+  budgetUtils.formatInrWithCompactFromPaise(10000000000n),
+  "₹10,00,00,000 (10Cr)"
+);
+assert.equal(budgetUtils.formatInrWithCompactFromPaise(1000n), "₹10");
+assert.equal(budgetUtils.formatInrWithCompactFromPaise(0n), "₹0");
+assert.equal(
+  budgetUtils.formatInrWithCompactFromPaise(null, "Not Configured"),
+  "Not Configured"
+);
+assert.equal(
+  budgetUtils.formatPercentageFromPaise(8200000000n, 10000000000n),
+  "82.00%"
+);
+assert.equal(
+  budgetUtils.formatPercentageFromPaise(1800000000n, 10000000000n),
+  "18.00%"
+);
+
+assert.equal(budgetUtils.parseAllocationInput("10").paise, 1000n);
+assert.equal(budgetUtils.parseAllocationInput("10K").paise, 1000000n);
+assert.equal(budgetUtils.parseAllocationInput("10L").paise, 100000000n);
+assert.equal(budgetUtils.parseAllocationInput("8.2Cr").paise, 8200000000n);
+
+assert.match(manageSource, /Built-in Departments/);
+assert.match(manageSource, /Custom Departments/);
+assert.match(
+  manageSource,
+  /Are you sure you want to deactivate this department\?/
+);
+assert.match(manageSource, /Edit Department Description/);
+assert.match(manageSource, /Edit Custom Department/);
+
+const listSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/budgets/BudgetDepartmentList.jsx"),
+  "utf8"
+);
+assert.match(listSource, /Department Allocation/);
+assert.doesNotMatch(listSource, />Status<\/th>|>Actions<\/th>/);
+
+const panelSource = readFileSync(
+  path.join(
+    FRONTEND_ROOT,
+    "src/components/budgets/DepartmentAllocationPanel.jsx"
+  ),
+  "utf8"
+);
+assert.match(panelSource, /!department\.is_custom && department\.description/);
+assert.match(panelSource, /paiseToDecimalString/);
+assert.match(panelSource, /Save Allocation/);
 
 console.log("ALL BUDGET FRONTEND REGRESSION ASSERTIONS PASSED");

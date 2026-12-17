@@ -1,572 +1,502 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
-import { AlertCircle, Clapperboard, RefreshCw, Wallet } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ChevronRight,
+  Clapperboard,
+  Plus,
+  RefreshCw,
+  Settings2,
+} from "lucide-react";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 
 import AddCustomDepartmentModal from "../../components/budgets/AddCustomDepartmentModal";
 import BudgetDepartmentList from "../../components/budgets/BudgetDepartmentList";
-import BudgetDepartmentToolbar from "../../components/budgets/BudgetDepartmentToolbar";
 import BudgetReadOnlyBanner from "../../components/budgets/BudgetReadOnlyBanner";
-import BudgetSaveConfirmModal from "../../components/budgets/BudgetSaveConfirmModal";
 import BudgetSummaryCards from "../../components/budgets/BudgetSummaryCards";
+import BudgetUtilizationCard from "../../components/budgets/BudgetUtilizationCard";
+import DepartmentAllocationPanel from "../../components/budgets/DepartmentAllocationPanel";
 import ManageDepartmentsModal from "../../components/budgets/ManageDepartmentsModal";
+import SelectDepartmentModal from "../../components/budgets/SelectDepartmentModal";
 import ProductionToast from "../../components/productions/shared/ProductionToast";
-
-import { useAuth } from "../../context/AuthContext";
-import useBudgetDraft, {
-  getDepartmentRowKey,
-} from "../../hooks/budgets/useBudgetDraft";
+import { getDepartmentRowKey } from "../../hooks/budgets/useBudgetDraft";
 import useBudgetOverview from "../../hooks/budgets/useBudgetOverview";
-
 import {
   createCustomDepartment,
-  getProductionBudgetOverview,
   saveProductionBudgets,
 } from "../../services/budgetService";
+import { parseAmountToPaise } from "../../utils/budgetUtils";
 
-import { extractApiErrorMessage } from "../../utils/productionUtils";
+function getIdentityKey(dept) {
+  if (!dept) {
+    return null;
+  }
+  if (dept.is_custom && dept.custom_department_id != null) {
+    return `CD:${dept.custom_department_id}`;
+  }
+  if (!dept.is_custom && dept.department_template_id != null) {
+    return `TP:${dept.department_template_id}`;
+  }
+  return getDepartmentRowKey(dept);
+}
 
-function BudgetDashboardContent({ selectedProduction, userRole }) {
-  const productionId = selectedProduction.id;
+/**
+ * Budget Module Dashboard matching Phase 4 UI/UX:
+ * - Header breadcrumb & actions (Manage Departments + Add Department)
+ * - 4 Executive KPI cards + Utilization donut card
+ * - 4-column Department Allocation table + right-side Department Allocation panel
+ */
+export default function BudgetDashboard() {
+  const navigate = useNavigate();
+  const outletContext = useOutletContext() || {};
+  const { selectedProduction, organization } = outletContext;
+
+  const productionId = selectedProduction?.id ?? null;
+  const userRole = organization?.role || "";
   const canEditByRole = userRole === "OWNER" || userRole === "MANAGER";
-
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false);
-  const [isManageModalOpen, setIsManageModalOpen] = useState(false);
-  const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
-  const [toast, setToast] = useState(null);
-
-  const onOverviewLoadedRef = useRef(null);
-  const isMountedRef = useRef(true);
-  const isSavingRef = useRef(false);
-  const manageSyncControllerRef = useRef(null);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-
-    return () => {
-      isMountedRef.current = false;
-      manageSyncControllerRef.current?.abort();
-    };
-  }, []);
-
-  const handleOverviewLoaded = useCallback((data) => {
-    setSaveError("");
-    onOverviewLoadedRef.current?.(data);
-  }, []);
 
   const {
     overview,
-    setOverview,
     isLoading,
-    loadError,
-    refreshOverview,
+    error,
+    refresh,
     appendCustomDepartment,
-  } = useBudgetOverview(productionId, {
-    onOverviewLoaded: handleOverviewLoaded,
+  } = useBudgetOverview(productionId);
+
+  const [searchState, setSearchState] = useState({ productionId, value: "" });
+  const [filterState, setFilterState] = useState({
+    productionId,
+    value: "ALL",
   });
+  const [selectedDeptState, setSelectedDeptState] = useState(null);
 
-  const {
-    applyOverviewState,
-    registerCustomDepartmentDraft,
-    syncDepartmentDraft,
-    resetDraft,
-    searchQuery,
-    setSearchQuery,
-    filterMode,
-    setFilterMode,
-    totalDeptCount,
-    allocatedCountAll,
-    unallocatedCountAll,
-    allocatedRows,
-    unallocatedRows,
-    inactivePreservedRows,
-    isBudgetConfigured,
-    totalBudgetPaise,
-    liveTotalAllocatedPaise,
-    liveUnallocatedPaise,
-    isOverBudget,
-    excessPaise,
-    dirtyItems,
-    isDirty,
-    hasInputErrors,
-    registerInputRef,
-    handleAmountChange,
-    handleAmountBlur,
-  } = useBudgetDraft(overview);
+  const searchQuery =
+    searchState.productionId === productionId ? searchState.value : "";
+  const setSearchQuery = useCallback(
+    (value) => setSearchState({ productionId, value }),
+    [productionId]
+  );
 
-  useEffect(() => {
-    onOverviewLoadedRef.current = applyOverviewState;
-  }, [applyOverviewState]);
+  const allocationFilter =
+    filterState.productionId === productionId ? filterState.value : "ALL";
+  const setAllocationFilter = useCallback(
+    (value) => setFilterState({ productionId, value }),
+    [productionId]
+  );
+
+  const selectedDepartment =
+    selectedDeptState?.productionId === productionId
+      ? selectedDeptState.department
+      : null;
+  const setSelectedDepartment = useCallback(
+    (department) =>
+      setSelectedDeptState(
+        department ? { productionId, department } : null
+      ),
+    [productionId]
+  );
+
+  const [isSelectModalOpen, setIsSelectModalOpen] = useState(false);
+  const [isManageModalOpen, setIsManageModalOpen] = useState(false);
+  const [isAddCustomModalOpen, setIsAddCustomModalOpen] = useState(false);
+  const [selectCreatedAfterCustom, setSelectCreatedAfterCustom] = useState(false);
+  const [manageRefreshKey, setManageRefreshKey] = useState(0);
+  const [toast, setToast] = useState(null);
 
   const summary = overview?.summary || null;
-
-  const departments = Array.isArray(overview?.departments)
-    ? overview.departments
-    : [];
-
-  const effectiveStatus =
-    summary?.production_status || selectedProduction?.status || "";
-
-  const isStatusReadOnly =
-    Boolean(summary?.is_read_only) ||
-    effectiveStatus === "COMPLETED" ||
-    effectiveStatus === "ARCHIVED";
-
-  const isReadOnly = !canEditByRole || isStatusReadOnly;
-  const isAllocationEditable = !isReadOnly && isBudgetConfigured;
-
-  const existingDepartmentNames = departments.map((dept) => dept.name);
-
-  const handleRowAmountChange = useCallback(
-    (rowKey, currentEffectivePaise, event) => {
-      if (saveError) {
-        setSaveError("");
-      }
-
-      handleAmountChange(rowKey, currentEffectivePaise, event);
-    },
-    [saveError, handleAmountChange]
+  const departments = useMemo(
+    () => (Array.isArray(overview?.departments) ? overview.departments : []),
+    [overview]
   );
 
-  // Sync only the mutated department when deleted/restored and refresh overview
-  // metadata without invoking applyOverviewState(), keeping unrelated drafts intact.
-  const handleDepartmentsMutated = useCallback(
-    async ({ action, department } = {}) => {
-      manageSyncControllerRef.current?.abort();
-      const controller = new AbortController();
-      manageSyncControllerRef.current = controller;
+  const productionName =
+    summary?.production_name || selectedProduction?.name || "Selected Production";
+  const productionStatus =
+    summary?.production_status || selectedProduction?.status || "PLANNED";
 
-      try {
-        const latestOverview = await getProductionBudgetOverview(productionId, {
-          signal: controller.signal,
-        });
-
-        if (!isMountedRef.current || controller.signal.aborted) {
-          return;
-        }
-
-        if (
-          latestOverview?.summary?.production_id !== undefined &&
-          Number(latestOverview.summary.production_id) !== Number(productionId)
-        ) {
-          return;
-        }
-
-        if ((action === "delete" || action === "restore") && department) {
-          const targetKey = getDepartmentRowKey(department);
-          const latestRows = Array.isArray(latestOverview?.departments)
-            ? latestOverview.departments
-            : [];
-          const matchedRow = targetKey
-            ? latestRows.find(
-                (item) => getDepartmentRowKey(item) === targetKey
-              )
-            : null;
-          syncDepartmentDraft(
-            matchedRow ?? { ...department, allocated_amount: null }
-          );
-        }
-
-        setOverview(latestOverview);
-      } catch (err) {
-        if (
-          err?.name === "CanceledError" ||
-          err?.code === "ERR_CANCELED" ||
-          controller.signal.aborted
-        ) {
-          return;
-        }
-        // Keep current overview and unsaved drafts intact if background sync fails.
-      }
-    },
-    [productionId, setOverview, syncDepartmentDraft]
+  const isProductionReadOnly = Boolean(
+    summary?.is_read_only ||
+      selectedProduction?.is_read_only ||
+      productionStatus === "COMPLETED" ||
+      productionStatus === "ARCHIVED"
   );
 
-  const handleManageNotify = useCallback((notification) => {
-    setToast({
-      id: Date.now(),
-      type: notification?.type || "info",
-      title: notification?.title || "Updated",
-      message: notification?.message || "",
+  const isReadOnly = !canEditByRole || isProductionReadOnly;
+
+  const readOnlyReason = isProductionReadOnly
+    ? `Production is ${productionStatus.toLowerCase()}. Budget edits are locked.`
+    : !canEditByRole
+      ? `Signed in as ${userRole || "Member"}. Only Owners and Managers can modify budget allocations.`
+      : "";
+
+  const isBudgetConfigured = Boolean(summary?.is_budget_configured);
+
+  const totalBudgetPaise = useMemo(
+    () =>
+      summary?.total_budget != null
+        ? parseAmountToPaise(summary.total_budget)
+        : null,
+    [summary]
+  );
+
+  const totalAllocatedPaise = useMemo(
+    () => parseAmountToPaise(summary?.total_allocated) ?? 0n,
+    [summary]
+  );
+
+  const unallocatedPaise = useMemo(() => {
+    if (typeof totalBudgetPaise !== "bigint") {
+      return null;
+    }
+    return totalBudgetPaise - totalAllocatedPaise;
+  }, [totalBudgetPaise, totalAllocatedPaise]);
+
+  const sortedDepartments = useMemo(() => {
+    return [...departments].sort((a, b) => {
+      const aInactive =
+        a.is_department_active === false || a.is_active === false;
+      const bInactive =
+        b.is_department_active === false || b.is_active === false;
+      if (aInactive !== bInactive) {
+        return aInactive ? 1 : -1;
+      }
+      const sortDiff = (a.sort_order ?? 999) - (b.sort_order ?? 999);
+      if (sortDiff !== 0) {
+        return sortDiff;
+      }
+      return (a.name || "").localeCompare(b.name || "");
     });
-  }, []);
+  }, [departments]);
 
-  // Discard all unsaved changes and restore the last saved values.
-  const handleCancelChanges = () => {
-    if (isSavingRef.current) {
-      return;
-    }
+  const filteredDepartments = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
 
-    setIsSaveConfirmOpen(false);
-    resetDraft();
-    setSaveError("");
+    return sortedDepartments.filter((dept) => {
+      const amountPaise = parseAmountToPaise(dept.allocated_amount) ?? 0n;
+      const hasBudget =
+        dept.department_budget_id !== null &&
+        dept.department_budget_id !== undefined &&
+        amountPaise > 0n;
 
-    setToast({
-      id: Date.now(),
-      type: "info",
-      title: "Changes discarded",
-      message: "Restored department allocations to the last saved values.",
+      if (allocationFilter === "ALLOCATED" && !hasBudget) {
+        return false;
+      }
+      if (allocationFilter === "UNALLOCATED" && hasBudget) {
+        return false;
+      }
+      if (query && !(dept.name || "").toLowerCase().includes(query)) {
+        return false;
+      }
+      return true;
     });
-  };
+  }, [sortedDepartments, allocationFilter, searchQuery]);
 
-  // Open confirmation dialog without calling the API.
-  const handleRequestSaveChanges = () => {
-    if (
-      dirtyItems.length === 0 ||
-      hasInputErrors ||
-      isOverBudget ||
-      !isBudgetConfigured ||
-      isSaving ||
-      isSavingRef.current
-    ) {
-      return;
+  // Keep selectedDepartment synchronized when overview reloads
+  const activeSelectedDepartment = useMemo(() => {
+    if (!selectedDepartment) {
+      return null;
     }
 
-    setIsSaveConfirmOpen(true);
-  };
-
-  // Confirm and submit the bulk budget update.
-  const handleConfirmSaveChanges = async () => {
-    if (
-      isSavingRef.current ||
-      dirtyItems.length === 0 ||
-      hasInputErrors ||
-      isOverBudget ||
-      !isBudgetConfigured ||
-      isSaving
-    ) {
-      return;
-    }
-
-    // Synchronous lock prevents rapid duplicate submissions.
-    isSavingRef.current = true;
-
-    try {
-      setIsSaving(true);
-      setSaveError("");
-
-      const updatedOverview = await saveProductionBudgets(
-        productionId,
-        dirtyItems
-      );
-
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      setOverview(updatedOverview);
-      applyOverviewState(updatedOverview);
-
-      // Clear search and reset filters to show all departments after saving.
-      setSearchQuery("");
-      setFilterMode("all");
-      setIsSaveConfirmOpen(false);
-
-      setToast({
-        id: Date.now(),
-        type: "success",
-        title: "Budget saved",
-        message: "Department allocations updated successfully.",
-      });
-    } catch (err) {
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      const message = extractApiErrorMessage(
-        err,
-        "Unable to save budget allocations."
-      );
-
-      setSaveError(message);
-
-      // Keep the confirmation dialog open.
-      // Preserve draft values so the user can retry.
-
-      setToast({
-        id: Date.now(),
-        type: "error",
-        title: "Save failed",
-        message,
-      });
-    } finally {
-      isSavingRef.current = false;
-
-      if (isMountedRef.current) {
-        setIsSaving(false);
-      }
-    }
-  };
-
-  const handleCreateCustomDepartment = async (departmentName) => {
-    const created = await createCustomDepartment(
-      productionId,
-      departmentName
+    const selectedIdentity = getIdentityKey(selectedDepartment);
+    const updatedMatch = departments.find(
+      (dept) => getIdentityKey(dept) === selectedIdentity
     );
 
-    if (!isMountedRef.current) {
-      return;
+    return updatedMatch || selectedDepartment;
+  }, [selectedDepartment, departments]);
+
+  const selectedRowKey = useMemo(
+    () =>
+      activeSelectedDepartment
+        ? getDepartmentRowKey(activeSelectedDepartment)
+        : null,
+    [activeSelectedDepartment]
+  );
+
+  const showToast = useCallback((type, title, message) => {
+    setToast({ type, title, message });
+  }, []);
+
+  const handleSaveSingleAllocation = async (payloadItem, dept) => {
+    const updatedOverview = await saveProductionBudgets(productionId, [
+      payloadItem,
+    ]);
+
+    const nextOverview = updatedOverview || (await refresh({ silent: true }));
+    const nextDepartments = Array.isArray(nextOverview?.departments)
+      ? nextOverview.departments
+      : [];
+
+    if (updatedOverview) {
+      await refresh({ silent: true });
     }
 
-    const newRow = appendCustomDepartment(created);
-    registerCustomDepartmentDraft(newRow);
+    const targetIdentity = getIdentityKey(dept);
+    const refreshedMatch = nextDepartments.find(
+      (item) => getIdentityKey(item) === targetIdentity
+    );
 
-    setToast({
-      id: Date.now(),
-      type: "success",
-      title: "Custom department added",
-      message: `${created.name} added to ${
-        selectedProduction?.name || "this production"
-      }.`,
-    });
+    if (refreshedMatch) {
+      setSelectedDepartment(refreshedMatch);
+    }
+
+    showToast(
+      "success",
+      "Allocation saved",
+      `Budget updated for ${dept.name}.`
+    );
   };
 
-  return (
-    <div className="mx-auto w-full max-w-[1440px] space-y-6 pb-8">
-      {/* Production Header */}
-      <div className="flex items-center justify-between gap-3 border-b border-border pb-4 sm:pb-5">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary sm:h-12 sm:w-12"
-            aria-hidden="true"
-          >
-            <Wallet size={22} strokeWidth={1.8} />
-          </div>
+  const handleCreateCustomDepartment = async (trimmedName) => {
+    const created = await createCustomDepartment(productionId, trimmedName);
+    appendCustomDepartment(created);
+    setManageRefreshKey((prev) => prev + 1);
 
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground sm:text-[11px]">
-              Production Budget
-            </p>
+    if (selectCreatedAfterCustom) {
+      setSelectedDepartment(created);
+      setSelectCreatedAfterCustom(false);
+    }
 
-            <h1 className="mt-0.5 truncate text-lg font-bold leading-tight tracking-tight text-foreground sm:text-2xl">
-              {summary?.production_name || selectedProduction.name}
-            </h1>
+    showToast(
+      "success",
+      "Custom department created",
+      `${created?.name || trimmedName} is now available in Budget and Schedule.`
+    );
 
-            <p className="mt-1 font-mono text-[11px] tracking-wide text-muted-foreground">
-              {summary?.production_code || selectedProduction.code}
-            </p>
-          </div>
+    await refresh({ silent: true });
+  };
+
+  // No production selected via global Project Switcher
+  if (!productionId) {
+    return (
+      <div className="mx-auto max-w-4xl py-12 text-center">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+          <Clapperboard size={24} />
         </div>
-
+        <h1 className="mt-4 text-lg font-semibold text-foreground">
+          Select a production to view its budget
+        </h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Use the global Project Switcher in the top bar or choose a production
+          from Productions.
+        </p>
         <button
           type="button"
-          disabled={isLoading || isSaving || isDirty}
-          onClick={refreshOverview}
-          title={
-            isDirty
-              ? "Save or cancel unsaved changes before refreshing"
-              : "Refresh budget overview"
-          }
-          aria-label="Refresh budget overview"
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5"
+          onClick={() => navigate("/productions")}
+          className="mt-5 inline-flex h-9 items-center justify-center rounded-xl bg-violet-600 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-700"
         >
-          <RefreshCw
-            size={15}
-            className={isLoading ? "animate-spin" : ""}
-          />
-
-          <span className="hidden text-sm font-medium sm:inline">
-            Refresh
-          </span>
+          Go to Productions
         </button>
-      </div>
-
-      {/* Loading State */}
-      {isLoading && !overview && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            {[1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="h-24 animate-pulse rounded-2xl border border-border bg-card p-5"
-              />
-            ))}
-          </div>
-
-          <div className="h-64 animate-pulse rounded-2xl border border-border bg-card" />
-        </div>
-      )}
-
-      {/* Load / Refresh Error State */}
-      {!isLoading && loadError && (
-        <div className="rounded-2xl border border-destructive/30 bg-card p-6">
-          <div className="flex items-start gap-3">
-            <AlertCircle
-              size={20}
-              className="mt-0.5 shrink-0 text-destructive"
-            />
-
-            <div>
-              <h2 className="text-sm font-semibold text-destructive">
-                {overview
-                  ? "Unable to refresh budget overview"
-                  : "Failed to load budget overview"}
-              </h2>
-
-              <p className="mt-1 text-sm text-muted-foreground">
-                {loadError}
-              </p>
-
-              <button
-                type="button"
-                onClick={refreshOverview}
-                className="mt-3 inline-flex h-8 items-center rounded-lg border border-border px-3 text-xs font-medium hover:bg-accent"
-              >
-                Try Again
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Main Dashboard */}
-      {overview && (
-        <>
-          {/* Existing three summary cards remain unchanged. */}
-          <BudgetSummaryCards
-            isBudgetConfigured={isBudgetConfigured}
-            totalBudgetPaise={totalBudgetPaise}
-            liveTotalAllocatedPaise={liveTotalAllocatedPaise}
-            liveUnallocatedPaise={liveUnallocatedPaise}
-            isOverBudget={isOverBudget}
-          />
-
-          <BudgetReadOnlyBanner
-            productionId={productionId}
-            effectiveStatus={effectiveStatus}
-            userRole={userRole}
-            canEditByRole={canEditByRole}
-            isStatusReadOnly={isStatusReadOnly}
-            isReadOnly={isReadOnly}
-            isBudgetConfigured={isBudgetConfigured}
-            isOverBudget={isOverBudget}
-            excessPaise={excessPaise}
-            saveError={saveError}
-          />
-
-          <section className="space-y-4">
-            <BudgetDepartmentToolbar
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              filterMode={filterMode}
-              onFilterChange={setFilterMode}
-              totalDeptCount={totalDeptCount}
-              allocatedCount={allocatedCountAll}
-              unallocatedCount={unallocatedCountAll}
-              isReadOnly={isReadOnly}
-              isDirty={isDirty}
-              dirtyCount={dirtyItems.length}
-              hasInputErrors={hasInputErrors}
-              isOverBudget={isOverBudget}
-              excessPaise={excessPaise}
-              isBudgetConfigured={isBudgetConfigured}
-              isSaving={isSaving}
-              onOpenManageModal={() => setIsManageModalOpen(true)}
-              onOpenCustomModal={() => setIsCustomModalOpen(true)}
-              onCancel={handleCancelChanges}
-              onSave={handleRequestSaveChanges}
-            />
-
-            <BudgetDepartmentList
-              allocatedRows={allocatedRows}
-              unallocatedRows={unallocatedRows}
-              inactivePreservedRows={inactivePreservedRows}
-              searchQuery={searchQuery}
-              filterMode={filterMode}
-              isAllocationEditable={isAllocationEditable}
-              isSaving={isSaving}
-              registerInputRef={registerInputRef}
-              onAmountChange={handleRowAmountChange}
-              onAmountBlur={handleAmountBlur}
-            />
-          </section>
-        </>
-      )}
-
-      {/* Save Confirmation Modal */}
-      <BudgetSaveConfirmModal
-        isOpen={isSaveConfirmOpen}
-        productionName={summary?.production_name || selectedProduction.name}
-        modifiedCount={dirtyItems.length}
-        projectedTotalPaise={liveTotalAllocatedPaise}
-        isSaving={isSaving}
-        onConfirm={handleConfirmSaveChanges}
-        onCancel={() => {
-          if (!isSavingRef.current) {
-            setIsSaveConfirmOpen(false);
-          }
-        }}
-      />
-
-      {/* Manage Departments Modal */}
-      <ManageDepartmentsModal
-        isOpen={isManageModalOpen}
-        productionId={productionId}
-        productionName={summary?.production_name || selectedProduction.name}
-        isReadOnly={isReadOnly}
-        onClose={() => setIsManageModalOpen(false)}
-        onDepartmentMutated={handleDepartmentsMutated}
-        onNotify={handleManageNotify}
-      />
-
-      {/* Custom Department Modal */}
-      <AddCustomDepartmentModal
-        isOpen={isCustomModalOpen}
-        productionId={productionId}
-        productionName={summary?.production_name || selectedProduction.name}
-        existingDepartmentNames={existingDepartmentNames}
-        onClose={() => setIsCustomModalOpen(false)}
-        onCreate={handleCreateCustomDepartment}
-      />
-
-      <ProductionToast
-        toast={toast}
-        onDismiss={() => setToast(null)}
-      />
-    </div>
-  );
-}
-
-export default function BudgetDashboard() {
-  const { selectedProduction } = useOutletContext() || {};
-  const { organization } = useAuth();
-
-  const userRole = organization?.role || "";
-
-  if (!selectedProduction) {
-    return (
-      <div className="mx-auto max-w-4xl py-10">
-        <div className="rounded-2xl border border-border bg-card p-8 text-center shadow-xs">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-            <Clapperboard size={22} />
-          </div>
-
-          <h1 className="mt-4 text-lg font-semibold">
-            No Production Selected
-          </h1>
-
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            Select or create a production in Productions first to manage
-            department budgets.
-          </p>
-
-          <Link
-            to="/productions"
-            className="mt-5 inline-flex h-9 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-          >
-            Go to Productions
-          </Link>
-        </div>
       </div>
     );
   }
 
   return (
-    <BudgetDashboardContent
-      key={selectedProduction.id}
-      selectedProduction={selectedProduction}
-      userRole={userRole}
-    />
+    <div className="space-y-5 pb-10">
+      <ProductionToast
+        toast={toast}
+        onDismiss={() => setToast(null)}
+        duration={2600}
+      />
+
+      {/* Header & Breadcrumb */}
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <nav
+            aria-label="Breadcrumb"
+            className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-muted-foreground"
+          >
+            <Link
+              to="/productions"
+              className="transition-colors hover:text-foreground"
+            >
+              Productions
+            </Link>
+            <ChevronRight size={13} className="shrink-0" />
+            <Link
+              to={`/productions/${productionId}`}
+              className="max-w-[200px] truncate transition-colors hover:text-foreground"
+            >
+              {productionName}
+            </Link>
+            <ChevronRight size={13} className="shrink-0" />
+            <span className="text-foreground">Budget</span>
+          </nav>
+
+          <h1 className="mt-1 truncate text-2xl font-bold tracking-tight text-foreground">
+            Budget – {productionName}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsManageModalOpen(true)}
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 text-xs font-semibold text-foreground shadow-xs transition-colors hover:bg-accent"
+          >
+            <Settings2 size={15} className="text-muted-foreground" />
+            Manage Departments
+          </button>
+
+          <button
+            type="button"
+            disabled={isReadOnly || !isBudgetConfigured || isLoading}
+            onClick={() => setIsSelectModalOpen(true)}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Plus size={15} />
+            Add Department
+          </button>
+        </div>
+      </header>
+
+      {/* Read-only notice */}
+      {isReadOnly && (
+        <BudgetReadOnlyBanner
+          reason={readOnlyReason}
+          isProductionReadOnly={isProductionReadOnly}
+          productionStatus={productionStatus}
+        />
+      )}
+
+      {/* Error State */}
+      {error && !isLoading && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-5 py-4 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle size={17} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => refresh()}
+            className="inline-flex h-8 items-center justify-center gap-1.5 self-start rounded-xl border border-destructive/30 bg-background px-3 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 sm:self-auto"
+          >
+            <RefreshCw size={13} />
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Unconfigured Total Budget Banner */}
+      {!isLoading && summary && !isBudgetConfigured && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-violet-500/25 bg-violet-500/[0.06] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">
+              Total Production Budget not configured
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Configure the total production budget in Production details before
+              allocating funds across departments.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate(`/productions/${productionId}`)}
+            className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-violet-700"
+          >
+            Configure Production Budget
+          </button>
+        </div>
+      )}
+
+      {/* Main Split Workspace (Dashboard left + sticky Allocation Panel right) */}
+      <div className="flex flex-col gap-5 xl:flex-row xl:items-start">
+        <div className="min-w-0 flex-1 space-y-5">
+          {/* 4 Summary Cards */}
+          <BudgetSummaryCards
+            totalBudgetPaise={totalBudgetPaise}
+            totalAllocatedPaise={totalAllocatedPaise}
+            unallocatedPaise={unallocatedPaise}
+            departmentCount={summary?.department_count ?? 0}
+          />
+
+          {/* Budget Utilization Donut + Summary */}
+          <BudgetUtilizationCard
+            totalBudgetPaise={totalBudgetPaise}
+            totalAllocatedPaise={totalAllocatedPaise}
+            unallocatedPaise={unallocatedPaise}
+            departmentCount={summary?.department_count ?? 0}
+          />
+
+          {/* 4-Column Department Allocation Table */}
+          <BudgetDepartmentList
+            rows={filteredDepartments}
+            totalDepartmentCount={sortedDepartments.length}
+            isLoading={isLoading}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            allocationFilter={allocationFilter}
+            onFilterChange={setAllocationFilter}
+            selectedRowKey={selectedRowKey}
+            onSelectRow={(dept) => setSelectedDepartment(dept)}
+            onOpenAddDepartment={() => setIsSelectModalOpen(true)}
+            canEdit={!isReadOnly && isBudgetConfigured}
+          />
+        </div>
+
+        {/* Right-Side Department Allocation Panel */}
+        <DepartmentAllocationPanel
+          department={activeSelectedDepartment}
+          summaryTotalBudgetPaise={totalBudgetPaise}
+          summaryTotalAllocatedPaise={totalAllocatedPaise}
+          canEdit={canEditByRole && isBudgetConfigured}
+          isReadOnly={isReadOnly}
+          readOnlyReason={readOnlyReason}
+          onClose={() => setSelectedDepartment(null)}
+          onSave={handleSaveSingleAllocation}
+        />
+      </div>
+
+      {/* Add Department Picker Modal */}
+      <SelectDepartmentModal
+        isOpen={isSelectModalOpen}
+        productionId={productionId}
+        productionName={productionName}
+        overviewDepartments={departments}
+        canCreateCustom={!isReadOnly}
+        onClose={() => setIsSelectModalOpen(false)}
+        onSelectDepartment={(dept) => {
+          setIsSelectModalOpen(false);
+          setSelectedDepartment(dept);
+        }}
+        onOpenCreateCustom={() => {
+          setSelectCreatedAfterCustom(true);
+          setIsAddCustomModalOpen(true);
+        }}
+      />
+
+      {/* Manage Departments Modal (2 Tabs: Built-in + Custom) */}
+      <ManageDepartmentsModal
+        isOpen={isManageModalOpen}
+        productionId={productionId}
+        productionName={productionName}
+        isReadOnly={isReadOnly}
+        readOnlyReason={readOnlyReason}
+        refreshKey={manageRefreshKey}
+        onOpenCreateCustom={() => {
+          setSelectCreatedAfterCustom(false);
+          setIsAddCustomModalOpen(true);
+        }}
+        onClose={() => setIsManageModalOpen(false)}
+        onChanged={async () => {
+          await refresh({ silent: true });
+        }}
+        onSuccess={(message) => showToast("success", "Updated", message)}
+      />
+
+      {/* Add Custom Department Modal (Name only) */}
+      <AddCustomDepartmentModal
+        isOpen={isAddCustomModalOpen}
+        productionId={productionId}
+        productionName={productionName}
+        existingDepartmentNames={departments.map((d) => d.name).filter(Boolean)}
+        onClose={() => {
+          setIsAddCustomModalOpen(false);
+          setSelectCreatedAfterCustom(false);
+        }}
+        onCreate={handleCreateCustomDepartment}
+      />
+    </div>
   );
 }
