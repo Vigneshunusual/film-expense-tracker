@@ -1,4 +1,169 @@
 $kind: http-request
-url: ""
-method: GET
+url: http://localhost:8000/api/productions/11/budgets/
+method: PATCH
+headers:
+  X-CSRFToken: JXsdDy8Ll4ruyDQ9DreIfDzgf1ZwSl1Sh0dfo3XzaT0glIpdEFMiCl2lHPqrOfmO
+body:
+  type: json
+  content: "// {\r
+
+    //   \"departments\": [\r
+
+    //     { \"id\": 1, \"allocated_amount\": \"500.00\" },\r
+
+    //     { \"department_template_id\": 2, \"allocated_amount\": \"300000.00\" },\r
+
+    //     { \"id\": 2, \"allocated_amount\": \"0\" }\r
+
+    //   ]\r
+
+    // }\r
+
+    \r
+
+    \r
+
+    \r
+
+    // {\r
+
+    //   \"departments\": [\r
+
+    //     {\r
+
+    //       \"id\": 1,\r
+
+    //       \"allocated_amount\": \"50000.00\"\r
+
+    //     },\r
+
+    //     {\r
+
+    //       \"id\": 2,\r
+
+    //       \"allocated_amount\": \"50000.23\"\r
+
+    //     }\r
+
+    //   ]\r
+
+    // }\r
+
+    \r
+
+    \r
+
+    // Over-budget rollback\r
+
+    // {\r
+
+    //   \"departments\": [\r
+
+    //     {\r
+
+    //       \"id\": 1,\r
+
+    //       \"allocated_amount\": \"99999999.00\"\r
+
+    //     },\r
+
+    //     {\r
+
+    //       \"id\": 2,\r
+
+    //       \"allocated_amount\": \"50000.00\"\r
+
+    //     }\r
+
+    //   ]\r
+
+    // }\r
+
+    \r
+
+    \r
+
+    \r
+
+    // Duplicate cross-reference\r
+
+    \r
+
+    // {\r
+
+    //   \"departments\": [\r
+
+    //     {\r
+
+    //       \"id\": 1,\r
+
+    //       \"allocated_amount\": \"60000.00\"\r
+
+    //     },\r
+
+    //     {\r
+
+    //       \"department_template_id\": 1,\r
+
+    //       \"allocated_amount\": \"70000.00\"\r
+
+    //     }\r
+
+    //   ]\r
+
+    // }\r
+
+    \r
+
+    \r
+
+    // Zeroing \r
+
+    \r
+
+    // {\r
+
+    //   \"departments\": [\r
+
+    //     {\r
+
+    //       \"id\": 1,\r
+
+    //       \"allocated_amount\": \"0.00\"\r
+
+    //     }\r
+
+    //   ]\r
+
+    // }\r
+
+    \r
+
+    \r
+
+    //vs empty list\r
+
+    // {\r
+
+    //   \"departments\": []\r
+
+    // }\r
+
+    \r
+
+    {\r
+
+    \    \"departments\": [\r
+
+    \        {\r
+
+    \            \"id\": 48,\r
+
+    \            \"allocated_amount\": \"50000.00\"\r
+
+    \        }\r
+
+    \    ]\r
+
+    }\r\n"
 order: 3000

@@ -1,38 +1,51 @@
 import {
-  formatInrWithCompactFromPaise,
+  formatInrFromPaise,
   formatPercentageFromPaise,
   getClampedPercentageNumber,
 } from "../../utils/budgetUtils";
 
 /**
- * Slim executive utilization bar with compact donut ring so the
- * Department Allocation table remains above the fold.
+ * Adaptive light/dark theme Budget Utilization section:
+ * - Left: Allocated vs Available donut chart + legend (amounts and percentages)
+ * - Right: Separate Budget Summary panel (Total Budget, Total Allocated, Total Available, Departments Active/Total)
  */
 export default function BudgetUtilizationCard({
-  totalBudgetPaise,
-  totalAllocatedPaise,
-  unallocatedPaise,
+  isBudgetConfigured = false,
+  totalBudgetPaise = null,
+  liveTotalAllocatedPaise = 0n,
+  liveUnallocatedPaise = null,
+  isOverBudget = false,
+  activeDeptCount = 0,
+  totalDeptCount = 0,
 }) {
-  const isPositiveBudget =
-    typeof totalBudgetPaise === "bigint" && totalBudgetPaise > 0n;
+  const hasPositiveBudget =
+    isBudgetConfigured &&
+    typeof totalBudgetPaise === "bigint" &&
+    totalBudgetPaise > 0n;
 
-  const isOverAllocated =
-    typeof unallocatedPaise === "bigint" && unallocatedPaise < 0n;
-
-  const clampedPercent = isPositiveBudget
-    ? getClampedPercentageNumber(totalAllocatedPaise, totalBudgetPaise)
+  const clampedPercent = hasPositiveBudget
+    ? getClampedPercentageNumber(liveTotalAllocatedPaise, totalBudgetPaise)
     : 0;
 
-  const centerPercentLabel = isPositiveBudget
+  const centerPercentLabel = hasPositiveBudget
     ? `${Math.round(clampedPercent)}%`
     : "0%";
 
-  const exactAllocatedPercent = isPositiveBudget
-    ? formatPercentageFromPaise(totalAllocatedPaise, totalBudgetPaise, "0.00%")
-    : "0.00%";
+  const allocatedPercent = hasPositiveBudget
+    ? formatPercentageFromPaise(liveTotalAllocatedPaise, totalBudgetPaise, "0.00%")
+    : isBudgetConfigured
+      ? "0.00%"
+      : "—";
 
-  const size = 56;
-  const strokeWidth = 7;
+  const availablePercent =
+    hasPositiveBudget && typeof liveUnallocatedPaise === "bigint"
+      ? formatPercentageFromPaise(liveUnallocatedPaise, totalBudgetPaise, "0.00%")
+      : isBudgetConfigured
+        ? "0.00%"
+        : "—";
+
+  const size = 148;
+  const strokeWidth = 18;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const arcOffset =
@@ -40,104 +53,149 @@ export default function BudgetUtilizationCard({
 
   return (
     <section
-      aria-label="Budget utilization summary"
-      className="rounded-2xl border border-border/80 bg-card px-4 py-3 shadow-xs"
+      aria-label="Budget utilization and summary"
+      className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        {/* Mini donut + progress bar */}
-        <div className="flex min-w-0 flex-1 items-center gap-3.5">
-          <div className="relative h-14 w-14 shrink-0">
-            <svg
-              width={size}
-              height={size}
-              viewBox={`0 0 ${size} ${size}`}
-              className="-rotate-90"
-              role="img"
-              aria-label={`Budget allocated ${exactAllocatedPercent}`}
-            >
+      {/* Left Card: Donut Chart + Legend */}
+      <div className="flex flex-col items-center gap-6 rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xs sm:flex-row sm:justify-around lg:col-span-6">
+        <div className="relative h-[148px] w-[148px] shrink-0">
+          <svg
+            width={size}
+            height={size}
+            viewBox={`0 0 ${size} ${size}`}
+            className="-rotate-90"
+            role="img"
+            aria-label={`Budget allocated ${allocatedPercent}`}
+          >
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
+              strokeWidth={strokeWidth}
+              className="stroke-muted"
+            />
+            {clampedPercent > 0 && (
               <circle
                 cx={size / 2}
                 cy={size / 2}
                 r={radius}
                 fill="none"
                 strokeWidth={strokeWidth}
-                className="stroke-violet-500/12"
+                strokeDasharray={circumference}
+                strokeDashoffset={arcOffset}
+                strokeLinecap={clampedPercent >= 100 ? "butt" : "round"}
+                className={
+                  isOverBudget
+                    ? "stroke-destructive transition-all duration-300"
+                    : "stroke-emerald-500 transition-all duration-300"
+                }
               />
-              {clampedPercent > 0 && (
-                <circle
-                  cx={size / 2}
-                  cy={size / 2}
-                  r={radius}
-                  fill="none"
-                  strokeWidth={strokeWidth}
-                  strokeDasharray={circumference}
-                  strokeDashoffset={arcOffset}
-                  strokeLinecap={clampedPercent >= 100 ? "butt" : "round"}
-                  className={
-                    isOverAllocated
-                      ? "stroke-destructive transition-all duration-300"
-                      : "stroke-emerald-500 transition-all duration-300"
-                  }
-                />
-              )}
-            </svg>
+            )}
+          </svg>
 
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <span
-                className={`text-xs font-bold tabular-nums ${
-                  isOverAllocated ? "text-destructive" : "text-foreground"
-                }`}
-              >
-                {centerPercentLabel}
-              </span>
-            </div>
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-foreground">
-                Budget Utilization{" "}
-                <span className="font-normal text-muted-foreground">
-                  ({exactAllocatedPercent} allocated)
-                </span>
-              </span>
-              <span className="font-medium tabular-nums text-muted-foreground">
-                {formatInrWithCompactFromPaise(totalAllocatedPaise, "₹0")} /{" "}
-                {formatInrWithCompactFromPaise(
-                  totalBudgetPaise,
-                  "Not Configured"
-                )}
-              </span>
-            </div>
-
-            <div className="h-2 w-full overflow-hidden rounded-full bg-violet-500/12">
-              <div
-                style={{ width: `${Math.min(100, Math.max(0, clampedPercent))}%` }}
-                className={`h-full rounded-full transition-all duration-300 ${
-                  isOverAllocated ? "bg-destructive" : "bg-emerald-500"
-                }`}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Remaining pill */}
-        <div className="flex shrink-0 items-center gap-3 border-t border-border/70 pt-2 text-xs sm:border-t-0 sm:border-l sm:pt-0 sm:pl-4">
-          <div>
-            <p className="text-[11px] text-muted-foreground">Remaining Balance</p>
-            <p
-              className={`font-bold tabular-nums ${
-                isOverAllocated
-                  ? "text-destructive"
-                  : "text-emerald-600 dark:text-emerald-400"
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+            <span
+              className={`text-2xl font-bold tracking-tight tabular-nums ${
+                isOverBudget ? "text-destructive" : "text-foreground"
               }`}
             >
-              {typeof unallocatedPaise === "bigint"
-                ? formatInrWithCompactFromPaise(unallocatedPaise, "₹0")
-                : "Not Configured"}
-            </p>
+              {centerPercentLabel}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {isOverBudget ? "Over budget" : "Allocated"}
+            </span>
           </div>
         </div>
+
+        <div className="w-full max-w-xs space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`h-3 w-3 shrink-0 rounded-xs ${
+                  isOverBudget ? "bg-destructive" : "bg-emerald-500"
+                }`}
+              />
+              <span className="text-sm font-medium text-foreground">
+                Allocated
+              </span>
+            </div>
+            <span className="text-right text-sm font-semibold tabular-nums text-foreground">
+              {formatInrFromPaise(liveTotalAllocatedPaise, "₹0")}{" "}
+              <span className="font-normal text-muted-foreground">
+                ({allocatedPercent})
+              </span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="h-3 w-3 shrink-0 rounded-xs bg-muted" />
+              <span className="text-sm font-medium text-foreground">
+                Available
+              </span>
+            </div>
+            <span
+              className={`text-right text-sm font-semibold tabular-nums ${
+                isOverBudget ? "text-destructive" : "text-foreground"
+              }`}
+            >
+              {isBudgetConfigured && typeof liveUnallocatedPaise === "bigint"
+                ? formatInrFromPaise(liveUnallocatedPaise, "₹0")
+                : "Not Configured"}{" "}
+              <span className="font-normal text-muted-foreground">
+                ({availablePercent})
+              </span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Right Card: Separate Budget Summary Panel */}
+      <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xs lg:col-span-6">
+        <h2 className="text-base font-semibold tracking-tight text-foreground">
+          Budget Summary
+        </h2>
+
+        <dl className="mt-3 divide-y divide-border/70 text-sm">
+          <div className="flex items-center justify-between gap-4 py-2.5">
+            <dt className="text-muted-foreground">Total Budget</dt>
+            <dd className="font-semibold tabular-nums text-foreground">
+              {isBudgetConfigured
+                ? formatInrFromPaise(totalBudgetPaise, "Not Configured")
+                : "Not Configured"}
+            </dd>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-2.5">
+            <dt className="text-muted-foreground">Total Allocated</dt>
+            <dd className="font-semibold tabular-nums text-foreground">
+              {formatInrFromPaise(liveTotalAllocatedPaise, "₹0")}
+            </dd>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-2.5">
+            <dt className="font-semibold text-foreground">Total Available</dt>
+            <dd
+              className={`font-bold tabular-nums ${
+                isOverBudget ? "text-destructive" : "text-foreground"
+              }`}
+            >
+              {isBudgetConfigured && typeof liveUnallocatedPaise === "bigint"
+                ? formatInrFromPaise(liveUnallocatedPaise, "₹0")
+                : "Not Configured"}
+            </dd>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 pt-2.5">
+            <dt className="text-muted-foreground">
+              Departments (Active / Total)
+            </dt>
+            <dd className="font-semibold tabular-nums text-foreground">
+              {activeDeptCount} / {totalDeptCount}
+            </dd>
+          </div>
+        </dl>
       </div>
     </section>
   );

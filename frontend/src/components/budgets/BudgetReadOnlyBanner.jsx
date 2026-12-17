@@ -16,6 +16,9 @@ function getReadOnlyMessage(effectiveStatus, userRole) {
   if (userRole === "ACCOUNTANT") {
     return "Accountant access is read-only. Only Organization Owners and Managers can edit department allocations.";
   }
+  if (userRole === "MEMBER") {
+    return "Member access does not permit modifying production budgets. Only Owners and Managers can edit allocations.";
+  }
   return "This budget is currently read-only.";
 }
 

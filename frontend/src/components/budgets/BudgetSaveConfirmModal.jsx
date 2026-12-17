@@ -8,7 +8,6 @@ import {
 
 export default function BudgetSaveConfirmModal({
   isOpen,
-  productionName = "",
   modifiedCount = 0,
   projectedTotalPaise = 0n,
   isSaving = false,
@@ -39,7 +38,6 @@ export default function BudgetSaveConfirmModal({
     return null;
   }
 
-  const displayName = productionName.trim() || "this production";
   const showAbbreviation = projectedTotalPaise >= 100000n;
 
   return (

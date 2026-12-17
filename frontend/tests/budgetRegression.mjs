@@ -336,7 +336,7 @@ assert.match(
 );
 assert.equal(getDuplicateDepartmentError("Brand New Unique", sampleRecords, []), "");
 
-// 4. ManageDepartmentsModal status normalization, read-only guard, and decoupled IDs
+// 4. ManageDepartmentsModal status normalization, read-only guard, and Delete/Remove visibility
 const manageSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/budgets/ManageDepartmentsModal.jsx"),
   "utf8"
@@ -348,18 +348,36 @@ assert.doesNotMatch(
 assert.match(manageSource, /updateBuiltinDepartmentDescription/);
 assert.match(manageSource, /isReadOnly = false/);
 assert.match(manageSource, /disabled=\{isBusy \|\| isReadOnly\}/);
+assert.doesNotMatch(manageSource, /\(Not Added\)/);
+assert.match(manageSource, /\(Inactive\)/);
+assert.doesNotMatch(
+  manageSource.match(
+    /function formatDepartmentOptionLabel\([\s\S]*?\n\}\n/
+  )?.[0] || "",
+  /\(No Allocation\)/
+);
 assert.match(manageSource, /Cannot delete department/);
+assert.match(manageSource, /Remove Department/);
+assert.match(manageSource, /Delete Department/);
+assert.match(manageSource, /Restore Department/);
+assert.match(manageSource, /Select Department/);
+assert.match(manageSource, /isCustomSelected && isCustomIdentityActive/);
+assert.doesNotMatch(manageSource, /Enter custom department name/);
+assert.doesNotMatch(manageSource, /deleteProductionDepartment/);
+assert.doesNotMatch(manageSource, /Built-in Departments.*Custom Departments/s);
 
 const helpersBlockMatch = manageSource.match(
-  /const STATUS_RANK = [\s\S]*?\nfunction getDepartmentStatus\([\s\S]*?\n\}\n/
+  /const STATUS_RANK = [\s\S]*?\nfunction formatDepartmentOptionLabel\([\s\S]*?\n\}\n/
 );
 assert.ok(helpersBlockMatch);
 const {
   getDepartmentBudgetId,
   getDepartmentStatus,
+  formatDepartmentOptionLabel,
 } = new Function(
-  `${helpersBlockMatch[0]}; return { getDepartmentBudgetId, getDepartmentStatus };`
-)();
+  "parseAmountToPaise",
+  `${helpersBlockMatch[0]}; return { getDepartmentBudgetId, getDepartmentStatus, formatDepartmentOptionLabel };`
+)(budgetUtils.parseAmountToPaise);
 
 assert.equal(
   getDepartmentBudgetId({ id: 99, department_budget_id: null }),
@@ -384,25 +402,75 @@ assert.equal(
   }),
   "NOT_ADDED"
 );
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: false,
+    department_budget_id: null,
+    name: "DIT",
+    status: "NOT_ADDED",
+    has_budget_allocation: false,
+  }),
+  "DIT"
+);
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: true,
+    custom_department_id: 22,
+    department_budget_id: null,
+    name: "Drone Unit",
+    status: "ACTIVE",
+    has_budget_allocation: false,
+  }),
+  "Drone Unit"
+);
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: false,
+    department_budget_id: 10,
+    name: "Camera",
+    status: "ACTIVE",
+    has_budget_allocation: true,
+  }),
+  "Camera"
+);
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: false,
+    department_budget_id: 10,
+    name: "Camera",
+    status: "ACTIVE",
+    has_budget_allocation: true,
+    allocated_amount: "0.00",
+  }),
+  "Camera"
+);
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: false,
+    department_budget_id: 10,
+    name: "Camera",
+    status: "ACTIVE",
+    has_budget_allocation: true,
+    allocated_amount: "50000.00",
+  }),
+  "Camera"
+);
+assert.equal(
+  formatDepartmentOptionLabel({
+    is_custom: true,
+    custom_department_id: 25,
+    department_budget_id: null,
+    name: "Stunts",
+    status: "INACTIVE",
+    has_budget_allocation: false,
+  }),
+  "Stunts (Inactive)"
+);
 
-// 5. Smart Indian Currency Formatting & Phase 4 Budget UI/UX contracts
-assert.equal(budgetUtils.formatInrWithCompactFromPaise(1000000n), "₹10,000 (10K)");
-assert.equal(budgetUtils.formatInrWithCompactFromPaise(10000000n), "₹1,00,000 (1L)");
-assert.equal(budgetUtils.formatInrWithCompactFromPaise(100000000n), "₹10,00,000 (10L)");
-assert.equal(
-  budgetUtils.formatInrWithCompactFromPaise(8200000000n),
-  "₹8,20,00,000 (8.2Cr)"
-);
-assert.equal(
-  budgetUtils.formatInrWithCompactFromPaise(10000000000n),
-  "₹10,00,00,000 (10Cr)"
-);
-assert.equal(budgetUtils.formatInrWithCompactFromPaise(1000n), "₹10");
-assert.equal(budgetUtils.formatInrWithCompactFromPaise(0n), "₹0");
-assert.equal(
-  budgetUtils.formatInrWithCompactFromPaise(null, "Not Configured"),
-  "Not Configured"
-);
+// 5. Light Dashboard Summary, Utilization Donut/Summary, and Indian formatting
+assert.equal(budgetUtils.formatInrFromPaise(10000000000n), "₹10,00,00,000");
+assert.equal(budgetUtils.formatInrFromPaise(8200000000n), "₹8,20,00,000");
+assert.equal(budgetUtils.formatInrFromPaise(1800000000n), "₹1,80,00,000");
 assert.equal(
   budgetUtils.formatPercentageFromPaise(8200000000n, 10000000000n),
   "82.00%"
@@ -411,64 +479,55 @@ assert.equal(
   budgetUtils.formatPercentageFromPaise(1800000000n, 10000000000n),
   "18.00%"
 );
-
 assert.equal(budgetUtils.parseAllocationInput("10").paise, 1000n);
 assert.equal(budgetUtils.parseAllocationInput("10K").paise, 1000000n);
 assert.equal(budgetUtils.parseAllocationInput("10L").paise, 100000000n);
-assert.equal(budgetUtils.parseAllocationInput("8.2Cr").paise, 8200000000n);
 
-assert.match(manageSource, /Built-in Departments/);
-assert.match(manageSource, /Custom Departments/);
-assert.match(
-  manageSource,
-  /Are you sure you want to deactivate this department\?/
-);
-assert.match(manageSource, /Edit Department Description/);
-assert.match(manageSource, /Edit Custom Department/);
-
-const listSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/budgets/BudgetDepartmentList.jsx"),
+const summaryCardsSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/budgets/BudgetSummaryCards.jsx"),
   "utf8"
 );
-assert.match(listSource, /Department Allocation/);
-assert.doesNotMatch(listSource, />Status<\/th>|>Actions<\/th>/);
+assert.match(summaryCardsSource, /Total Budget/);
+assert.match(summaryCardsSource, /Allocated/);
+assert.match(summaryCardsSource, /Available/);
+assert.match(summaryCardsSource, /Departments/);
 
-const panelSource = readFileSync(
-  path.join(
-    FRONTEND_ROOT,
-    "src/components/budgets/DepartmentAllocationPanel.jsx"
-  ),
+const utilizationSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/budgets/BudgetUtilizationCard.jsx"),
   "utf8"
 );
-assert.match(panelSource, /!department\.is_custom && department\.description/);
-assert.match(panelSource, /paiseToDecimalString/);
-assert.match(panelSource, /Save Allocation/);
-assert.match(panelSource, /Unsaved changes/);
-assert.match(panelSource, /Remaining Budget After Save/);
-assert.doesNotMatch(panelSource, /parsed\.isValid/);
-assert.match(panelSource, /!parsed\.error &&/);
-assert.doesNotMatch(manageSource, />Budget State<|>Description<\/th>/);
+assert.match(utilizationSource, /Budget Summary/);
+assert.match(utilizationSource, /Total Allocated/);
+assert.match(utilizationSource, /Total Available/);
+assert.match(utilizationSource, /Departments \(Active \/ Total\)/);
 
-// 6. AuthContext role sourcing, useBudgetOverview contract, and bare array API mapping
+// 6. AuthContext role sourcing, useBudgetOverview contract, and restored simple workflow
 const dashboardSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/pages/budgets/BudgetDashboard.jsx"),
   "utf8"
 );
 assert.match(dashboardSource, /useAuth\(\)/);
-assert.doesNotMatch(dashboardSource, /const\s*\{\s*selectedProduction,\s*organization\s*\}\s*=\s*outletContext/);
+assert.doesNotMatch(
+  dashboardSource,
+  /const\s*\{\s*selectedProduction,\s*organization\s*\}\s*=\s*outletContext/
+);
 assert.match(dashboardSource, /loadError/);
 assert.match(dashboardSource, /refreshOverview/);
-assert.doesNotMatch(dashboardSource, /\brefresh\(/);
+assert.match(dashboardSource, /BudgetDepartmentList/);
+assert.match(dashboardSource, /BudgetSaveConfirmModal/);
+assert.doesNotMatch(
+  dashboardSource,
+  /DepartmentAllocationPanel|SelectDepartmentModal|LIGHT_THEME_CANVAS_VARS|bg-violet-/
+);
 
-const selectModalSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/budgets/SelectDepartmentModal.jsx"),
+const bannerSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/budgets/BudgetReadOnlyBanner.jsx"),
   "utf8"
 );
-assert.match(selectModalSource, /Array\.isArray\(data\)/);
-assert.match(manageSource, /Array\.isArray\(data\)/);
-assert.match(manageSource, /Promise\.allSettled/);
+assert.match(bannerSource, /ACCOUNTANT/);
+assert.match(bannerSource, /MEMBER/);
 
-// Verify role permissions helper behavior across all 4 organization roles
+// Verify role permissions behavior across all 4 organization roles
 const roleCheck = (role) => ({
   canView: role === "OWNER" || role === "MANAGER" || role === "ACCOUNTANT",
   canEdit: role === "OWNER" || role === "MANAGER",

@@ -14,6 +14,8 @@ export default function DepartmentAllocationRow({
   isEditable,
   isSaving,
   effectivePaise,
+  embedded = false,
+  hasBottomBorder = true,
   roundTop,
   roundBottom,
   hasTopBorder,
@@ -108,15 +110,22 @@ export default function DepartmentAllocationRow({
     ? formatAbbreviatedInrFromPaise(effectivePaise)
     : "";
 
-  const borderClasses = [
-    "border-x border-b border-border bg-card px-4 py-3.5 transition-colors sm:px-5",
-    hasTopBorder ? "border-t" : "",
-    roundTop ? "rounded-t-xl" : "",
-    roundBottom ? "rounded-b-xl" : "",
-    sectionMarginBottom ? "mb-4" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const borderClasses = embedded
+    ? [
+        "bg-card px-4 py-3.5 transition-colors sm:px-5",
+        hasBottomBorder ? "border-b border-border" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : [
+        "border-x border-b border-border bg-card px-4 py-3.5 transition-colors sm:px-5",
+        hasTopBorder ? "border-t" : "",
+        roundTop ? "rounded-t-xl" : "",
+        roundBottom ? "rounded-b-xl" : "",
+        sectionMarginBottom ? "mb-4" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
 
   return (
     <div className={borderClasses}>
