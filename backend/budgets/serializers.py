@@ -41,6 +41,8 @@ class ProductionBudgetSummarySerializer(serializers.Serializer):
         allow_null=True,
     )
     department_count = serializers.IntegerField()
+    active_department_count = serializers.IntegerField()
+    total_department_count = serializers.IntegerField()
     allocation_status = serializers.CharField()
     is_budget_configured = serializers.BooleanField()
     is_read_only = serializers.BooleanField()
@@ -224,6 +226,13 @@ class ProductionCustomDepartmentCreateSerializer(serializers.Serializer):
         allow_blank=False,
         max_length=150,
     )
+    code = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        default="",
+        max_length=100,
+    )
     description = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -231,11 +240,27 @@ class ProductionCustomDepartmentCreateSerializer(serializers.Serializer):
         default="",
         max_length=MAX_DESCRIPTION_LENGTH,
     )
+    initial_amount = serializers.DecimalField(
+        required=False,
+        allow_null=True,
+        default=ZERO,
+        max_digits=18,
+        decimal_places=2,
+        min_value=ZERO,
+        max_value=MAX_ALLOCATED_AMOUNT,
+    )
     sort_order = serializers.IntegerField(
         required=False,
         allow_null=True,
         min_value=0,
     )
+
+    def to_internal_value(self, data):
+        if hasattr(data, "get") and data.get("initial_amount") == "":
+            copied = data.copy()
+            copied["initial_amount"] = None
+            data = copied
+        return super().to_internal_value(data)
 
     def validate_name(self, value):
         cleaned = (value or "").strip()
@@ -243,13 +268,14 @@ class ProductionCustomDepartmentCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError("Department name is required.")
         return cleaned
 
+    def validate_code(self, value):
+        return (value or "").strip().upper()
+
     def validate_description(self, value):
-        cleaned = (value or "").strip()
-        if cleaned:
-            raise serializers.ValidationError(
-                "Custom department descriptions can only be added or edited in Manage Departments."
-            )
-        return ""
+        return (value or "").strip()
+
+    def validate_initial_amount(self, value):
+        return ZERO if value is None else value
 
 
 class ProductionCustomDepartmentUpdateSerializer(serializers.Serializer):

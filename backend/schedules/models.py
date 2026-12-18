@@ -440,9 +440,10 @@ class ShootingDayEquipmentRequirement(models.Model):
 
 class ScheduleDayDepartment(models.Model):
     """
-    Department actively selected/estimated on a specific ShootingDay,
-    referencing an existing production-specific budgets.DepartmentBudget record
-    (built-in or custom). Never pre-filled with zero-value rows.
+    Department selected for a specific ShootingDay.
+
+    References ProductionCustomDepartment directly.
+    Schedule usage does not require a DepartmentBudget allocation.
     """
 
     shooting_day = models.ForeignKey(
@@ -450,8 +451,8 @@ class ScheduleDayDepartment(models.Model):
         on_delete=models.CASCADE,
         related_name="day_departments",
     )
-    department_budget = models.ForeignKey(
-        "budgets.DepartmentBudget",
+    production_department = models.ForeignKey(
+        "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_day_departments",
     )
@@ -466,8 +467,8 @@ class ScheduleDayDepartment(models.Model):
         ordering = ["sort_order", "name", "id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["shooting_day", "department_budget"],
-                name="unique_sched_day_dept_budget",
+                fields=["shooting_day", "production_department"],
+                name="unique_sched_day_prod_dept",
             ),
             models.UniqueConstraint(
                 "shooting_day",
@@ -484,19 +485,19 @@ class ScheduleDayDepartment(models.Model):
     def _normalize_fields(self):
         if self.name:
             self.name = self.name.strip()
+
         self.notes = (self.notes or "").strip()
 
         if self.code:
             self.code = self.code.strip().upper()
         elif self.name:
-            if self.shooting_day_id is not None:
-                existing_qs = ScheduleDayDepartment.objects.filter(
-                    shooting_day_id=self.shooting_day_id
-                )
-            else:
-                existing_qs = ScheduleDayDepartment.objects.none()
+            existing_qs = ScheduleDayDepartment.objects.filter(
+                shooting_day_id=self.shooting_day_id
+            ) if self.shooting_day_id else ScheduleDayDepartment.objects.none()
+
             if self.pk:
                 existing_qs = existing_qs.exclude(pk=self.pk)
+
             self.code = build_unique_budget_code(
                 self.name,
                 existing_qs,
@@ -506,30 +507,36 @@ class ScheduleDayDepartment(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
+
         if not self.shooting_day_id:
-            raise ValidationError({"shooting_day": "A shooting day is required."})
-        if not self.department_budget_id:
-            raise ValidationError(
-                {"department_budget": "A production DepartmentBudget is required."}
-            )
+            raise ValidationError({
+                "shooting_day": "A shooting day is required."
+            })
+
+        if not self.production_department_id:
+            raise ValidationError({
+                "production_department": "A production department is required."
+            })
+
         if not self.shooting_day.schedule_id:
-            raise ValidationError(
-                {"shooting_day": "Shooting day must belong to a schedule."}
-            )
+            raise ValidationError({
+                "shooting_day": "Shooting day must belong to a schedule."
+            })
+
         if (
-            self.department_budget.production_id
+            self.production_department.production_id
             != self.shooting_day.schedule.production_id
         ):
-            raise ValidationError(
-                {
-                    "department_budget": (
-                        "Selected Budget department does not belong to this "
-                        "schedule's production."
-                    )
-                }
-            )
+            raise ValidationError({
+                "production_department": (
+                    "Selected department does not belong to this schedule's production."
+                )
+            })
+
         if not self.name:
-            raise ValidationError({"name": "Department name is required."})
+            raise ValidationError({
+                "name": "Department name is required."
+            })
 
     def save(self, *args, **kwargs):
         had_code = bool(self.code and self.code.strip())
@@ -544,13 +551,13 @@ class ScheduleDayDepartment(models.Model):
     def __str__(self):
         return f"Day {self.shooting_day_id} - {self.name}"
 
-
 class ScheduleCustomSubcategory(models.Model):
     """
-    Production-scoped reusable custom subcategory library belonging to one
-    Production and one budgets.DepartmentBudget (built-in or custom).
-    Available across all schedules and shooting days of that production,
-    without being auto-added to any day until explicitly selected.
+    Production-scoped reusable custom subcategory belonging to a
+    ProductionCustomDepartment identity.
+
+    Shared across Budget and Schedule department identities.
+    Does not require a Budget allocation.
     """
 
     production = models.ForeignKey(
@@ -558,8 +565,8 @@ class ScheduleCustomSubcategory(models.Model):
         on_delete=models.PROTECT,
         related_name="schedule_custom_subcategories",
     )
-    department_budget = models.ForeignKey(
-        "budgets.DepartmentBudget",
+    production_department = models.ForeignKey(
+        "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_custom_subcategories",
     )
@@ -582,20 +589,24 @@ class ScheduleCustomSubcategory(models.Model):
         constraints = [
             models.UniqueConstraint(
                 "production",
-                "department_budget",
+                "production_department",
                 Lower(Trim("name")),
                 name="unique_sched_custom_subcat_name_ci",
             ),
             models.UniqueConstraint(
                 "production",
-                "department_budget",
+                "production_department",
                 Lower("code"),
                 name="unique_sched_custom_subcat_code_ci",
             ),
         ]
         indexes = [
             models.Index(
-                fields=["production", "department_budget", "is_active"],
+                fields=[
+                    "production",
+                    "production_department",
+                    "is_active",
+                ],
                 name="sched_csub_prod_dept_act_idx",
             ),
         ]
@@ -607,15 +618,17 @@ class ScheduleCustomSubcategory(models.Model):
         if self.code:
             self.code = self.code.strip().upper()
         elif self.name:
-            if self.production_id is not None and self.department_budget_id is not None:
+            if self.production_id and self.production_department_id:
                 existing_qs = ScheduleCustomSubcategory.objects.filter(
                     production_id=self.production_id,
-                    department_budget_id=self.department_budget_id,
+                    production_department_id=self.production_department_id,
                 )
             else:
                 existing_qs = ScheduleCustomSubcategory.objects.none()
+
             if self.pk:
                 existing_qs = existing_qs.exclude(pk=self.pk)
+
             self.code = build_unique_budget_code(
                 self.name,
                 existing_qs,
@@ -625,20 +638,19 @@ class ScheduleCustomSubcategory(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
+
         if not self.name:
-            raise ValidationError({"name": "Custom subcategory name is required."})
-        if (
-            self.production_id is not None
-            and self.department_budget_id is not None
-            and self.department_budget.production_id != self.production_id
-        ):
-            raise ValidationError(
-                {
-                    "department_budget": (
+            raise ValidationError({
+                "name": "Custom subcategory name is required."
+            })
+
+        if self.production_id and self.production_department_id:
+            if self.production_department.production_id != self.production_id:
+                raise ValidationError({
+                    "production_department": (
                         "Selected department does not belong to this production."
                     )
-                }
-            )
+                })
 
     def save(self, *args, **kwargs):
         had_code = bool(self.code and self.code.strip())
@@ -651,14 +663,17 @@ class ScheduleCustomSubcategory(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.production_id} - {self.department_budget_id} - {self.name}"
-
+        return (
+            f"{self.production_id} - "
+            f"{self.production_department_id} - {self.name}"
+        )
 
 class ScheduleSubcategory(models.Model):
     """
-    Subcategory explicitly selected for a specific ScheduleDayDepartment,
-    referencing either a global ScheduleSubcategoryTemplate or a production-level
-    ScheduleCustomSubcategory.
+    Subcategory explicitly selected for a specific ScheduleDayDepartment.
+
+    References either a global built-in subcategory template or a
+    production-level custom subcategory.
     """
 
     day_department = models.ForeignKey(
@@ -691,8 +706,14 @@ class ScheduleSubcategory(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(subcategory_template__isnull=False, custom_subcategory__isnull=True)
-                    | Q(subcategory_template__isnull=True, custom_subcategory__isnull=False)
+                    Q(
+                        subcategory_template__isnull=False,
+                        custom_subcategory__isnull=True,
+                    )
+                    | Q(
+                        subcategory_template__isnull=True,
+                        custom_subcategory__isnull=False,
+                    )
                 ),
                 name="sched_subcat_single_source",
             ),
@@ -725,14 +746,16 @@ class ScheduleSubcategory(models.Model):
         if self.code:
             self.code = self.code.strip().upper()
         elif self.name:
-            if self.day_department_id is not None:
+            if self.day_department_id:
                 existing_qs = ScheduleSubcategory.objects.filter(
                     day_department_id=self.day_department_id
                 )
             else:
                 existing_qs = ScheduleSubcategory.objects.none()
+
             if self.pk:
                 existing_qs = existing_qs.exclude(pk=self.pk)
+
             self.code = build_unique_budget_code(
                 self.name,
                 existing_qs,
@@ -742,72 +765,80 @@ class ScheduleSubcategory(models.Model):
     def clean(self):
         super().clean()
         self._normalize_fields()
+
         has_tmpl = self.subcategory_template_id is not None
         has_custom = self.custom_subcategory_id is not None
+
         if has_tmpl == has_custom:
             raise ValidationError(
                 "Provide either subcategory_template or custom_subcategory, not both."
             )
-        if not self.day_department_id:
-            raise ValidationError(
-                {"day_department": "A schedule day department is required."}
-            )
 
-        dept_budget = self.day_department.department_budget
-        schedule_prod_id = self.day_department.shooting_day.schedule.production_id
-        if dept_budget.production_id != schedule_prod_id:
-            raise ValidationError(
-                {
-                    "day_department": (
-                        "Selected day department belongs to a different production."
-                    )
-                }
-            )
+        if not self.day_department_id:
+            raise ValidationError({
+                "day_department": "A schedule day department is required."
+            })
+
+        production_department = (
+            self.day_department.production_department
+        )
+
+        schedule_prod_id = (
+            self.day_department.shooting_day.schedule.production_id
+        )
+
+        if production_department.production_id != schedule_prod_id:
+            raise ValidationError({
+                "day_department": (
+                    "Selected day department belongs to a different production."
+                )
+            })
 
         if has_tmpl:
-            if dept_budget.department_template_id is None:
-                raise ValidationError(
-                    {
-                        "subcategory_template": (
-                            "Built-in subcategory templates cannot be used on a custom "
-                            "Budget department."
-                        )
-                    }
-                )
+            if production_department.department_template_id is None:
+                raise ValidationError({
+                    "subcategory_template": (
+                        "Built-in subcategory templates cannot be used "
+                        "on a custom department."
+                    )
+                })
+
             if (
                 self.subcategory_template.department_template_id
-                != dept_budget.department_template_id
+                != production_department.department_template_id
             ):
-                raise ValidationError(
-                    {
-                        "subcategory_template": (
-                            "Selected subcategory template does not belong to the "
-                            "selected department's template."
-                        )
-                    }
-                )
+                raise ValidationError({
+                    "subcategory_template": (
+                        "Selected subcategory template does not belong "
+                        "to the selected department."
+                    )
+                })
+
         else:
-            if self.custom_subcategory.production_id != schedule_prod_id:
-                raise ValidationError(
-                    {
-                        "custom_subcategory": (
-                            "Selected custom subcategory belongs to a different "
-                            "production."
-                        )
-                    }
-                )
-            if self.custom_subcategory.department_budget_id != dept_budget.id:
-                raise ValidationError(
-                    {
-                        "custom_subcategory": (
-                            "Selected custom subcategory does not belong to this "
-                            "Budget department."
-                        )
-                    }
-                )
+            custom_subcategory = self.custom_subcategory
+
+            if custom_subcategory.production_id != schedule_prod_id:
+                raise ValidationError({
+                    "custom_subcategory": (
+                        "Selected custom subcategory belongs to a different production."
+                    )
+                })
+
+            if (
+                custom_subcategory.production_department_id
+                != production_department.id
+            ):
+                raise ValidationError({
+                    "custom_subcategory": (
+                        "Selected custom subcategory does not belong "
+                        "to this department."
+                    )
+                })
 
         if not self.name:
-            raise ValidationError({"name": "Subcategory name is required."})
+            raise ValidationError({
+                "name": "Subcategory name is required."
+            })
 
     def save(self, *args, **kwargs):
         had_code = bool(self.code and self.code.strip())
@@ -821,12 +852,13 @@ class ScheduleSubcategory(models.Model):
 
     def __str__(self):
         return f"{self.day_department_id} - {self.name}"
-
+    
 
 class ScheduleSharedCost(models.Model):
     """
-    Represents a multi-day cost within a Schedule (e.g., 3-day camera rental)
-    explicitly allocated across ShootingDays to prevent double-counting.
+    Represents a multi-day cost within a Schedule.
+
+    Department identity is independent of Budget allocation.
     """
 
     class AllocationMethod(models.TextChoices):
@@ -838,8 +870,8 @@ class ScheduleSharedCost(models.Model):
         on_delete=models.CASCADE,
         related_name="shared_costs",
     )
-    department_budget = models.ForeignKey(
-        "budgets.DepartmentBudget",
+    production_department = models.ForeignKey(
+        "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_shared_costs",
     )
@@ -880,8 +912,14 @@ class ScheduleSharedCost(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(subcategory_template__isnull=False, custom_subcategory__isnull=True)
-                    | Q(subcategory_template__isnull=True, custom_subcategory__isnull=False)
+                    Q(
+                        subcategory_template__isnull=False,
+                        custom_subcategory__isnull=True,
+                    )
+                    | Q(
+                        subcategory_template__isnull=True,
+                        custom_subcategory__isnull=False,
+                    )
                 ),
                 name="sched_shared_cost_single_subcat",
             ),
@@ -891,16 +929,83 @@ class ScheduleSharedCost(models.Model):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+
+        if not self.schedule_id:
+            raise ValidationError({
+                "schedule": "A schedule is required."
+            })
+
+        if not self.production_department_id:
+            raise ValidationError({
+                "production_department": "A production department is required."
+            })
+
+        if (
+            self.production_department.production_id
+            != self.schedule.production_id
+        ):
+            raise ValidationError({
+                "production_department": (
+                    "Selected department does not belong to this schedule's production."
+                )
+            })
+
+        has_template = self.subcategory_template_id is not None
+        has_custom = self.custom_subcategory_id is not None
+
+        if has_template == has_custom:
+            raise ValidationError(
+                "Provide either subcategory_template or custom_subcategory, not both."
+            )
+
+        if has_template:
+            if (
+                self.production_department.department_template_id is None
+                or self.subcategory_template.department_template_id
+                != self.production_department.department_template_id
+            ):
+                raise ValidationError({
+                    "subcategory_template": (
+                        "Selected subcategory template does not belong "
+                        "to this department."
+                    )
+                })
+        else:
+            if (
+                self.custom_subcategory.production_department_id
+                != self.production_department_id
+                or self.custom_subcategory.production_id
+                != self.schedule.production_id
+            ):
+                raise ValidationError({
+                    "custom_subcategory": (
+                        "Selected custom subcategory does not belong "
+                        "to this department and production."
+                    )
+                })
+
+        if self.total_amount is not None and self.total_amount < 0:
+            raise ValidationError({
+                "total_amount": "Shared cost cannot be negative."
+            })
+
     def save(self, *args, **kwargs):
         if self.title:
             self.title = self.title.strip()
+
         self.notes = (self.notes or "").strip()
+
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"Schedule {self.schedule_id} - {self.title} ({self.total_amount})"
+        return (
+            f"Schedule {self.schedule_id} - "
+            f"{self.title} ({self.total_amount})"
+        )
 
-
+    
 class ScheduleSharedCostAllocation(models.Model):
     """Per-day monetary slice of a ScheduleSharedCost."""
 

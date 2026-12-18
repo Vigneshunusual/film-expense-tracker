@@ -47,6 +47,8 @@ function BudgetDashboardContent({ selectedProduction, userRole, authLoading }) {
   const [isManageModalOpen, setIsManageModalOpen] = useState(false);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
   const [toast, setToast] = useState(null);
+  const [viewMode, setViewMode] = useState("table");
+  const [sortMode, setSortMode] = useState("highest");
 
   const onOverviewLoadedRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -134,9 +136,15 @@ function BudgetDashboardContent({ selectedProduction, userRole, authLoading }) {
     isBudgetConfigured && totalBudgetPaise !== null;
   const isAllocationEditable = !isReadOnly && effectiveIsBudgetConfigured;
 
-  // Active vs Total departments across overview (including any inactive preserved entries)
-  const overviewTotalDeptCount = departments.length;
-  const overviewActiveDeptCount = totalDeptCount;
+  // Active vs Total departments across overview (includes inactive custom/built-in depts from summary)
+  const overviewTotalDeptCount =
+    typeof summary?.total_department_count === "number"
+      ? summary.total_department_count
+      : departments.length;
+  const overviewActiveDeptCount =
+    typeof summary?.active_department_count === "number"
+      ? summary.active_department_count
+      : totalDeptCount;
 
   const existingDepartmentNames = departments.map((dept) => dept.name);
 
@@ -318,11 +326,8 @@ function BudgetDashboardContent({ selectedProduction, userRole, authLoading }) {
     }
   };
 
-  const handleCreateCustomDepartment = async (departmentName) => {
-    const created = await createCustomDepartment(
-      productionId,
-      departmentName
-    );
+  const handleCreateCustomDepartment = async (payload) => {
+    const created = await createCustomDepartment(productionId, payload);
 
     if (!isMountedRef.current) {
       return;
@@ -470,119 +475,130 @@ function BudgetDashboardContent({ selectedProduction, userRole, authLoading }) {
         </div>
       )}
 
-        {/* Main Dashboard */}
-        {overview && (
-          <>
-            {/* 4 Light Summary Cards */}
-            <BudgetSummaryCards
+      {/* Main Dashboard */}
+      {overview && (
+        <>
+          {/* 4 Summary Cards */}
+          <BudgetSummaryCards
+            isBudgetConfigured={effectiveIsBudgetConfigured}
+            totalBudgetPaise={totalBudgetPaise}
+            liveTotalAllocatedPaise={liveTotalAllocatedPaise}
+            liveUnallocatedPaise={liveUnallocatedPaise}
+            isOverBudget={isOverBudget}
+            totalDeptCount={overviewTotalDeptCount}
+            activeDeptCount={overviewActiveDeptCount}
+            allocatedDeptCount={allocatedCountAll}
+            unallocatedDeptCount={unallocatedCountAll}
+          />
+
+          {/* Budget Utilization Section (Donut + Budget Summary) */}
+          <BudgetUtilizationCard
+            isBudgetConfigured={effectiveIsBudgetConfigured}
+            totalBudgetPaise={totalBudgetPaise}
+            liveTotalAllocatedPaise={liveTotalAllocatedPaise}
+            liveUnallocatedPaise={liveUnallocatedPaise}
+            isOverBudget={isOverBudget}
+            activeDeptCount={overviewActiveDeptCount}
+            totalDeptCount={overviewTotalDeptCount}
+          />
+
+          {!authLoading && (
+            <BudgetReadOnlyBanner
+              productionId={productionId}
+              effectiveStatus={effectiveStatus}
+              userRole={userRole}
+              canEditByRole={canEditByRole}
+              isStatusReadOnly={isStatusReadOnly}
+              isReadOnly={isReadOnly}
               isBudgetConfigured={effectiveIsBudgetConfigured}
-              totalBudgetPaise={totalBudgetPaise}
-              liveTotalAllocatedPaise={liveTotalAllocatedPaise}
-              liveUnallocatedPaise={liveUnallocatedPaise}
               isOverBudget={isOverBudget}
-              totalDeptCount={overviewTotalDeptCount}
-              activeDeptCount={overviewActiveDeptCount}
+              excessPaise={excessPaise}
+              saveError={saveError}
+            />
+          )}
+
+          <section className="rounded-2xl border border-border bg-card shadow-xs">
+            <BudgetDepartmentToolbar
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              filterMode={filterMode}
+              onFilterChange={setFilterMode}
+              sortMode={sortMode}
+              onSortChange={setSortMode}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              totalDeptCount={totalDeptCount}
+              allocatedCount={allocatedCountAll}
+              unallocatedCount={unallocatedCountAll}
+              isReadOnly={isReadOnly}
+              isDirty={isDirty}
+              dirtyCount={dirtyItems.length}
+              hasInputErrors={hasInputErrors}
+              isOverBudget={isOverBudget}
+              excessPaise={excessPaise}
+              isBudgetConfigured={effectiveIsBudgetConfigured}
+              isSaving={isSaving}
+              onCancel={handleCancelChanges}
+              onSave={handleRequestSaveChanges}
             />
 
-            {/* Budget Utilization Section (Donut + Budget Summary) */}
-            <BudgetUtilizationCard
-              isBudgetConfigured={effectiveIsBudgetConfigured}
-              totalBudgetPaise={totalBudgetPaise}
+            <BudgetDepartmentList
+              allocatedRows={allocatedRows}
+              unallocatedRows={unallocatedRows}
+              inactivePreservedRows={inactivePreservedRows}
               liveTotalAllocatedPaise={liveTotalAllocatedPaise}
-              liveUnallocatedPaise={liveUnallocatedPaise}
-              isOverBudget={isOverBudget}
-              activeDeptCount={overviewActiveDeptCount}
-              totalDeptCount={overviewTotalDeptCount}
+              sortMode={sortMode}
+              viewMode={viewMode}
+              searchQuery={searchQuery}
+              filterMode={filterMode}
+              isAllocationEditable={isAllocationEditable}
+              isSaving={isSaving}
+              registerInputRef={registerInputRef}
+              onAmountChange={handleRowAmountChange}
+              onAmountBlur={handleAmountBlur}
             />
+          </section>
+        </>
+      )}
 
-            {!authLoading && (
-              <BudgetReadOnlyBanner
-                productionId={productionId}
-                effectiveStatus={effectiveStatus}
-                userRole={userRole}
-                canEditByRole={canEditByRole}
-                isStatusReadOnly={isStatusReadOnly}
-                isReadOnly={isReadOnly}
-                isBudgetConfigured={effectiveIsBudgetConfigured}
-                isOverBudget={isOverBudget}
-                excessPaise={excessPaise}
-                saveError={saveError}
-              />
-            )}
+      {/* Save Confirmation Modal */}
+      <BudgetSaveConfirmModal
+        isOpen={isSaveConfirmOpen}
+        modifiedCount={dirtyItems.length}
+        projectedTotalPaise={liveTotalAllocatedPaise}
+        isSaving={isSaving}
+        onConfirm={handleConfirmSaveChanges}
+        onCancel={() => {
+          if (!isSavingRef.current) {
+            setIsSaveConfirmOpen(false);
+          }
+        }}
+      />
 
-            <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-              <BudgetDepartmentToolbar
-                searchQuery={searchQuery}
-                onSearchChange={setSearchQuery}
-                filterMode={filterMode}
-                onFilterChange={setFilterMode}
-                totalDeptCount={totalDeptCount}
-                allocatedCount={allocatedCountAll}
-                unallocatedCount={unallocatedCountAll}
-                isReadOnly={isReadOnly}
-                isDirty={isDirty}
-                dirtyCount={dirtyItems.length}
-                hasInputErrors={hasInputErrors}
-                isOverBudget={isOverBudget}
-                excessPaise={excessPaise}
-                isBudgetConfigured={effectiveIsBudgetConfigured}
-                isSaving={isSaving}
-                onCancel={handleCancelChanges}
-                onSave={handleRequestSaveChanges}
-              />
+      {/* Manage Departments Modal (Preserved Simple Dropdown Workflow) */}
+      <ManageDepartmentsModal
+        isOpen={isManageModalOpen}
+        productionId={productionId}
+        productionName={productionName}
+        isReadOnly={isReadOnly}
+        onClose={() => setIsManageModalOpen(false)}
+        onDepartmentMutated={handleDepartmentsMutated}
+        onNotify={handleManageNotify}
+      />
 
-              <BudgetDepartmentList
-                allocatedRows={allocatedRows}
-                unallocatedRows={unallocatedRows}
-                inactivePreservedRows={inactivePreservedRows}
-                searchQuery={searchQuery}
-                filterMode={filterMode}
-                isAllocationEditable={isAllocationEditable}
-                isSaving={isSaving}
-                registerInputRef={registerInputRef}
-                onAmountChange={handleRowAmountChange}
-                onAmountBlur={handleAmountBlur}
-              />
-            </section>
-          </>
-        )}
+      {/* Custom Department Modal */}
+      <AddCustomDepartmentModal
+        isOpen={isCustomModalOpen}
+        productionId={productionId}
+        productionName={productionName}
+        existingDepartmentNames={existingDepartmentNames}
+        isBudgetConfigured={effectiveIsBudgetConfigured}
+        availableBudgetPaise={liveUnallocatedPaise}
+        onClose={() => setIsCustomModalOpen(false)}
+        onCreate={handleCreateCustomDepartment}
+      />
 
-        {/* Save Confirmation Modal */}
-        <BudgetSaveConfirmModal
-          isOpen={isSaveConfirmOpen}
-          modifiedCount={dirtyItems.length}
-          projectedTotalPaise={liveTotalAllocatedPaise}
-          isSaving={isSaving}
-          onConfirm={handleConfirmSaveChanges}
-          onCancel={() => {
-            if (!isSavingRef.current) {
-              setIsSaveConfirmOpen(false);
-            }
-          }}
-        />
-
-        {/* Manage Departments Modal (Preserved Simple Dropdown Workflow) */}
-        <ManageDepartmentsModal
-          isOpen={isManageModalOpen}
-          productionId={productionId}
-          productionName={productionName}
-          isReadOnly={isReadOnly}
-          onClose={() => setIsManageModalOpen(false)}
-          onDepartmentMutated={handleDepartmentsMutated}
-          onNotify={handleManageNotify}
-        />
-
-        {/* Custom Department Modal (Simple Name-Only Dialog) */}
-        <AddCustomDepartmentModal
-          isOpen={isCustomModalOpen}
-          productionId={productionId}
-          productionName={productionName}
-          existingDepartmentNames={existingDepartmentNames}
-          onClose={() => setIsCustomModalOpen(false)}
-          onCreate={handleCreateCustomDepartment}
-        />
-
-        <ProductionToast toast={toast} onDismiss={() => setToast(null)} />
+      <ProductionToast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

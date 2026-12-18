@@ -161,8 +161,24 @@ export default function useBudgetOverview(
               item.custom_department_id === customDepartmentId)
         );
 
+      const nextSummary =
+        !alreadyExists && prev.summary
+          ? {
+              ...prev.summary,
+              active_department_count:
+                typeof prev.summary.active_department_count === "number"
+                  ? prev.summary.active_department_count + 1
+                  : prev.summary.active_department_count,
+              total_department_count:
+                typeof prev.summary.total_department_count === "number"
+                  ? prev.summary.total_department_count + 1
+                  : prev.summary.total_department_count,
+            }
+          : prev.summary;
+
       return {
         ...prev,
+        summary: nextSummary,
         departments: alreadyExists
           ? existing.map((item) =>
               item.department_key === departmentKey ||

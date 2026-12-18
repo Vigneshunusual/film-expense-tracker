@@ -1,4 +1,3 @@
-
 import api from "./api";
 
 // =========================================
@@ -71,10 +70,22 @@ export const listCustomDepartments = async (
   return response.data;
 };
 
-export const createCustomDepartment = async (productionId, name) => {
-  const payload = {
-    name: name.trim(),
-  };
+export const createCustomDepartment = async (productionId, input) => {
+  const payload =
+    typeof input === "string"
+      ? { name: input.trim() }
+      : {
+          name: (input?.name || "").trim(),
+          ...(input?.code ? { code: input.code.trim().toUpperCase() } : {}),
+          ...(input?.description !== undefined
+            ? { description: String(input.description || "").trim() }
+            : {}),
+          ...(input?.initial_amount !== undefined &&
+          input?.initial_amount !== null &&
+          String(input.initial_amount).trim() !== ""
+            ? { initial_amount: String(input.initial_amount).trim() }
+            : {}),
+        };
 
   const response = await api.post(
     `/productions/${productionId}/budgets/custom-departments/`,

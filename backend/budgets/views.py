@@ -20,6 +20,7 @@ from .serializers import (
     ProductionCustomDepartmentUpdateSerializer,
 )
 from .services import (
+    ZERO,
     add_or_create_department_budget,
     bulk_update_production_budgets,
     create_production_custom_department,
@@ -134,7 +135,8 @@ class ProductionCustomDepartmentListCreateView(APIView):
     """
     GET: List production-scoped custom departments (active only by default;
          pass ?include_inactive=true to include deactivated custom departments).
-    POST: Create a new ProductionCustomDepartment without creating DepartmentBudget.
+    POST: Create a new ProductionCustomDepartment and, if initial_amount > 0,
+          atomically create its DepartmentBudget allocation.
     """
 
     permission_classes = [IsAuthenticated, CanManageProductionBudget]
@@ -167,7 +169,9 @@ class ProductionCustomDepartmentListCreateView(APIView):
             production_id,
             organization,
             name=serializer.validated_data["name"],
-            description="",
+            code=serializer.validated_data.get("code", ""),
+            description=serializer.validated_data.get("description", ""),
+            initial_amount=serializer.validated_data.get("initial_amount", ZERO),
             sort_order=serializer.validated_data.get("sort_order"),
         )
         output_serializer = ProductionCustomDepartmentOutputSerializer(

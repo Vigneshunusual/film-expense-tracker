@@ -1,3 +1,4 @@
+
 from rest_framework import serializers
 
 from .models import (
@@ -13,7 +14,7 @@ from .models import (
 
 
 # ============================================================
-# LIBRARY, BUDGET DEPARTMENTS & CUSTOM SUBCATEGORY SERIALIZERS
+# LIBRARY, PRODUCTION DEPARTMENTS & CUSTOM SUBCATEGORY SERIALIZERS
 # ============================================================
 
 class ScheduleSubcategoryTemplateOutputSerializer(serializers.Serializer):
@@ -37,7 +38,7 @@ class ScheduleLibraryDepartmentSerializer(serializers.Serializer):
 
 class AvailableScheduleDepartmentSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     production_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom = serializers.BooleanField()
@@ -50,7 +51,7 @@ class AvailableScheduleDepartmentSerializer(serializers.Serializer):
 class ScheduleCustomSubcategoryOutputSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     production_id = serializers.IntegerField(required=False)
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     department_name = serializers.CharField(required=False)
     department_template_id = serializers.IntegerField(allow_null=True, required=False)
     name = serializers.CharField()
@@ -62,7 +63,7 @@ class ScheduleCustomSubcategoryOutputSerializer(serializers.Serializer):
 
 
 class ScheduleCustomSubcategoryCreateSerializer(serializers.Serializer):
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     name = serializers.CharField(max_length=150, trim_whitespace=True)
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
 
@@ -158,7 +159,7 @@ class ScheduleDetailDaySummarySerializer(serializers.Serializer):
 
 class ScheduleDepartmentBreakdownSerializer(serializers.Serializer):
     department_key = serializers.CharField()
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom = serializers.BooleanField()
     name = serializers.CharField()
@@ -309,7 +310,7 @@ class ShootingDayDetailOutputSerializer(serializers.Serializer):
 # ============================================================
 
 class AddDayDepartmentSerializer(serializers.Serializer):
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 
@@ -483,7 +484,7 @@ class DayDepartmentEstimateOutputSerializer(serializers.Serializer):
     production_id = serializers.IntegerField()
     production_name = serializers.CharField()
     is_read_only = serializers.BooleanField()
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom = serializers.BooleanField()
     name = serializers.CharField()
@@ -499,7 +500,7 @@ class DayDepartmentEstimateOutputSerializer(serializers.Serializer):
 
 class DayDepartmentSubcategoryListOutputSerializer(serializers.Serializer):
     day_department_id = serializers.IntegerField()
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom = serializers.BooleanField()
     available_subcategory_templates = ScheduleSubcategoryTemplateOutputSerializer(many=True)
@@ -523,7 +524,7 @@ class SharedCostAllocationInputSerializer(serializers.Serializer):
 
 class SharedCostCreateSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=200, trim_whitespace=True)
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     subcategory_template_id = serializers.IntegerField(required=False, allow_null=True)
     custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
     custom_subcategory_name = serializers.CharField(
@@ -548,7 +549,7 @@ class SharedCostCreateSerializer(serializers.Serializer):
 
 class SharedCostUpdateSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=200, trim_whitespace=True, required=False)
-    department_budget_id = serializers.IntegerField(required=False)
+    production_department_id = serializers.IntegerField(required=False)
     subcategory_template_id = serializers.IntegerField(required=False, allow_null=True)
     custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
     custom_subcategory_name = serializers.CharField(
@@ -583,7 +584,7 @@ class SharedCostOutputSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     schedule_id = serializers.IntegerField()
     title = serializers.CharField()
-    department_budget_id = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom_department = serializers.BooleanField()
     department_name = serializers.CharField()

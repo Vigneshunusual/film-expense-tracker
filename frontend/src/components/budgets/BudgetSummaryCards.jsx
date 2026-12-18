@@ -10,7 +10,7 @@ import {
  * 1. Total Budget (indigo)
  * 2. Allocated (emerald)
  * 3. Available (blue / destructive when over budget)
- * 4. Departments (violet)
+ * 4. Departments (violet + live allocated dot progress)
  */
 export default function BudgetSummaryCards({
   isBudgetConfigured = false,
@@ -20,6 +20,8 @@ export default function BudgetSummaryCards({
   isOverBudget = false,
   totalDeptCount = 0,
   activeDeptCount = 0,
+  allocatedDeptCount = 0,
+  unallocatedDeptCount = null,
 }) {
   const hasPositiveBudget =
     isBudgetConfigured &&
@@ -38,6 +40,32 @@ export default function BudgetSummaryCards({
       : isBudgetConfigured
         ? "0.00%"
         : "—";
+
+  const effectiveActiveCount =
+    activeDeptCount > 0 ? activeDeptCount : totalDeptCount;
+  const effectiveAllocatedDeptCount = Math.max(
+    0,
+    Math.min(allocatedDeptCount, effectiveActiveCount)
+  );
+  const effectiveUnallocatedDeptCount =
+    typeof unallocatedDeptCount === "number"
+      ? Math.max(0, unallocatedDeptCount)
+      : Math.max(0, effectiveActiveCount - effectiveAllocatedDeptCount);
+
+  const deptSharePercent =
+    effectiveActiveCount > 0
+      ? `${((effectiveAllocatedDeptCount / effectiveActiveCount) * 100).toFixed(1)}%`
+      : "0.0%";
+
+  const dotSlots = Math.min(effectiveActiveCount, 22);
+  const rawFilledDots =
+    effectiveActiveCount > 0
+      ? Math.round((effectiveAllocatedDeptCount / effectiveActiveCount) * dotSlots)
+      : 0;
+  const filledDots =
+    effectiveAllocatedDeptCount > 0 && rawFilledDots === 0
+      ? 1
+      : Math.min(dotSlots, rawFilledDots);
 
   return (
     <section
@@ -148,14 +176,43 @@ export default function BudgetSummaryCards({
         </div>
 
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-muted-foreground">
-            Departments
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Departments
+            </p>
+            <span className="inline-flex items-center rounded-full border border-violet-500/25 bg-violet-500/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+              {deptSharePercent}
+            </span>
+          </div>
+
+          <p className="mt-1 flex items-baseline gap-1 text-lg font-bold tracking-tight tabular-nums text-violet-700 dark:text-violet-300">
+            <span>{effectiveAllocatedDeptCount}</span>
+            <span className="text-sm font-medium text-muted-foreground">
+              / {effectiveActiveCount}
+            </span>
           </p>
-          <p className="mt-1 text-lg font-bold tracking-tight tabular-nums text-violet-700 dark:text-violet-300">
-            {totalDeptCount}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            ({activeDeptCount} Active)
+
+          {dotSlots > 0 && (
+            <div
+              aria-hidden="true"
+              className="mt-1.5 flex items-center gap-0.5"
+            >
+              {Array.from({ length: dotSlots }, (_, idx) => (
+                <span
+                  key={idx}
+                  className={`h-1.5 flex-1 max-w-[10px] rounded-full ${
+                    idx < filledDots
+                      ? "bg-emerald-500"
+                      : "bg-muted-foreground/25 dark:bg-white/15"
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+
+          <p className="mt-1 text-[11px] font-medium tabular-nums text-muted-foreground">
+            {effectiveUnallocatedDeptCount} unallocated · {effectiveActiveCount}{" "}
+            active
           </p>
         </div>
       </div>

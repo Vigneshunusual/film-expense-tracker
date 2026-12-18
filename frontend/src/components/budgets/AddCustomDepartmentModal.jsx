@@ -1,10 +1,28 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Loader2, Plus, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { listProductionDepartments } from "../../services/budgetService";
+import {
+  formatAbbreviatedInrFromPaise,
+  formatInrFromPaise,
+  paiseToDecimalString,
+  parseAllocationInput,
+} from "../../utils/budgetUtils";
 import {
   extractApiErrorMessage,
   extractApiFieldErrors,
 } from "../../utils/productionUtils";
+
+const MAX_DESCRIPTION_LENGTH = 1000;
+
+function generatePreviewCode(rawName) {
+  const cleaned = String(rawName || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+
+  return cleaned.slice(0, 90).replace(/_+$/, "");
+}
 
 function getDuplicateDepartmentError(
   rawName,
@@ -82,16 +100,27 @@ function AddCustomDepartmentDialog({
   productionId = null,
   productionName = "",
   existingDepartmentNames = [],
+  isBudgetConfigured = false,
+  availableBudgetPaise = null,
   onClose,
   onCreate,
 }) {
   const titleId = useId();
-  const inputId = useId();
+  const nameInputId = useId();
+  const codeInputId = useId();
+  const descriptionInputId = useId();
+  const amountInputId = useId();
   const inputRef = useRef(null);
 
   const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [description, setDescription] = useState("");
+  const [initialAmountInput, setInitialAmountInput] = useState("0");
   const [allDepartmentRecords, setAllDepartmentRecords] = useState([]);
   const [error, setError] = useState("");
+  const [codeError, setCodeError] = useState("");
+  const [descriptionError, setDescriptionError] = useState("");
+  const [amountError, setAmountError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Focus department name when modal opens.
@@ -104,8 +133,7 @@ function AddCustomDepartmentDialog({
   }, []);
 
   // Lazily fetch all production departments (active, not-added, and inactive)
-  // only when the modal opens so client-side duplicate validation catches
-  // deleted/inactive names as well.
+  // so client-side duplicate checks cover deleted/inactive names & codes too.
   useEffect(() => {
     if (!productionId) {
       return undefined;
@@ -154,25 +182,85 @@ function AddCustomDepartmentDialog({
     [name, allDepartmentRecords, existingDepartmentNames]
   );
 
+  const liveDuplicateCodeError = useMemo(() => {
+    const trimmedCode = code.trim().toLowerCase();
+    if (!trimmedCode) {
+      return "";
+    }
+    const matched = allDepartmentRecords.find(
+      (item) =>
+        Boolean(item?.is_custom) &&
+        (item?.code || "").trim().toLowerCase() === trimmedCode
+    );
+    return matched
+      ? `A custom department with code "${matched.code}" already exists in this production.`
+      : "";
+  }, [code, allDepartmentRecords]);
+
+  const parsedAmount = useMemo(
+    () => parseAllocationInput(initialAmountInput),
+    [initialAmountInput]
+  );
+
+  const liveAmountValidationError = useMemo(() => {
+    if (parsedAmount.error) {
+      return parsedAmount.error;
+    }
+
+    if (typeof parsedAmount.paise === "bigint" && parsedAmount.paise > 0n) {
+      if (!isBudgetConfigured) {
+        return "Configure total production budget before setting an initial allocation.";
+      }
+
+      if (
+        typeof availableBudgetPaise === "bigint" &&
+        parsedAmount.paise > availableBudgetPaise
+      ) {
+        return availableBudgetPaise <= 0n
+          ? "No available production budget remaining for a positive initial allocation."
+          : `Initial amount exceeds remaining available budget (${formatInrFromPaise(
+              availableBudgetPaise
+            )}).`;
+      }
+    }
+
+    return "";
+  }, [parsedAmount, isBudgetConfigured, availableBudgetPaise]);
+
+  const generatedCodePreview = useMemo(
+    () => generatePreviewCode(name) || "DRONE_AERIAL_UNIT",
+    [name]
+  );
+
   const displayedNameError = error || liveDuplicateError;
+  const displayedCodeError = codeError || liveDuplicateCodeError;
+  const displayedAmountError = amountError || liveAmountValidationError;
+  const amountAbbreviation =
+    !parsedAmount.error &&
+    typeof parsedAmount.paise === "bigint" &&
+    parsedAmount.paise >= 100000n
+      ? formatAbbreviatedInrFromPaise(parsedAmount.paise)
+      : "";
 
   const handleSubmit = async (event) => {
     event.preventDefault();
 
-    const trimmed = name.trim();
+    const trimmedName = name.trim();
+    const trimmedCode = code.trim().toUpperCase();
+    const trimmedDescription = description.trim();
 
-    if (!trimmed) {
+    if (!trimmedName) {
       setError("Department name is required.");
       return;
     }
 
-    if (trimmed.length > 150) {
+    if (trimmedName.length > 150) {
       setError("Department name cannot exceed 150 characters.");
       return;
     }
 
     const duplicateError = getDuplicateDepartmentError(
-      trimmed,
+      trimmedName,
       allDepartmentRecords,
       existingDepartmentNames
     );
@@ -182,19 +270,72 @@ function AddCustomDepartmentDialog({
       return;
     }
 
+    if (trimmedCode.length > 100) {
+      setCodeError("Department code cannot exceed 100 characters.");
+      return;
+    }
+
+    if (liveDuplicateCodeError) {
+      setCodeError(liveDuplicateCodeError);
+      return;
+    }
+
+    if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
+      setDescriptionError(
+        `Description cannot exceed ${MAX_DESCRIPTION_LENGTH} characters.`
+      );
+      return;
+    }
+
+    if (liveAmountValidationError || parsedAmount.paise === null) {
+      setAmountError(
+        liveAmountValidationError || "Enter a valid non-negative amount."
+      );
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       setError("");
+      setCodeError("");
+      setDescriptionError("");
+      setAmountError("");
 
-      await onCreate(trimmed);
+      await onCreate({
+        name: trimmedName,
+        code: trimmedCode,
+        description: trimmedDescription,
+        initial_amount: paiseToDecimalString(parsedAmount.paise),
+      });
 
       onClose();
     } catch (err) {
       const fieldErrors = extractApiFieldErrors(err);
-      setError(
-        fieldErrors.name ||
+      if (fieldErrors.name) {
+        setError(fieldErrors.name);
+      }
+      if (fieldErrors.code) {
+        setCodeError(fieldErrors.code);
+      }
+      if (fieldErrors.description) {
+        setDescriptionError(fieldErrors.description);
+      }
+      if (fieldErrors.initial_amount || fieldErrors.allocated_amount) {
+        setAmountError(
+          fieldErrors.initial_amount || fieldErrors.allocated_amount
+        );
+      }
+      if (
+        !fieldErrors.name &&
+        !fieldErrors.code &&
+        !fieldErrors.description &&
+        !fieldErrors.initial_amount &&
+        !fieldErrors.allocated_amount
+      ) {
+        setError(
           extractApiErrorMessage(err, "Unable to create custom department.")
-      );
+        );
+      }
 
       setIsSubmitting(false);
     }
@@ -202,7 +343,7 @@ function AddCustomDepartmentDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onClick={() => {
         if (!isSubmitting) {
           onClose();
@@ -217,19 +358,19 @@ function AddCustomDepartmentDialog({
         className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
       >
         {/* Modal header */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-4 border-b border-border/80 pb-4">
           <div>
             <h2
               id={titleId}
               className="text-base font-semibold tracking-tight"
             >
-              Create Custom Department
+              Add Custom Department
             </h2>
 
             <p className="mt-1 text-xs text-muted-foreground">
               {productionName
-                ? `Scoped only to ${productionName}. Starts with ₹0 allocation.`
-                : "Scoped only to this production. Starts with ₹0 allocation."}
+                ? `Add a custom department to ${productionName}.`
+                : "Add a bespoke line item to your production budget."}
             </p>
           </div>
 
@@ -245,33 +386,31 @@ function AddCustomDepartmentDialog({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          {/* Department name */}
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {/* 1. Department Name */}
           <div>
             <label
-              htmlFor={inputId}
-              className="block text-sm font-medium text-foreground"
+              htmlFor={nameInputId}
+              className="block text-xs font-semibold text-foreground"
             >
-              Department Name{" "}
-              <span className="text-destructive">*</span>
+              Department Name <span className="text-emerald-500">*</span>
             </label>
 
             <input
               ref={inputRef}
-              id={inputId}
+              id={nameInputId}
               type="text"
               maxLength={150}
               disabled={isSubmitting}
-              placeholder="e.g. Drone Unit"
+              placeholder="e.g., Drone & Aerial Unit"
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
-
                 if (error) {
                   setError("");
                 }
               }}
-              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60"
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60 dark:border-white/10 dark:bg-white/[0.03]"
             />
 
             {displayedNameError && (
@@ -281,8 +420,134 @@ function AddCustomDepartmentDialog({
             )}
           </div>
 
+          {/* 2. Code (optional, auto-generated) */}
+          <div>
+            <label
+              htmlFor={codeInputId}
+              className="block text-xs font-semibold text-foreground"
+            >
+              Code{" "}
+              <span className="font-normal text-muted-foreground">
+                (optional, auto-generated)
+              </span>
+            </label>
+
+            <input
+              id={codeInputId}
+              type="text"
+              maxLength={100}
+              disabled={isSubmitting}
+              placeholder={generatedCodePreview}
+              value={code}
+              onChange={(event) => {
+                setCode(event.target.value.toUpperCase());
+                if (codeError) {
+                  setCodeError("");
+                }
+              }}
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 font-mono text-xs uppercase tracking-wider outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60 dark:border-white/10 dark:bg-white/[0.03]"
+            />
+
+            {displayedCodeError && (
+              <p className="mt-1.5 text-xs font-medium text-destructive">
+                {displayedCodeError}
+              </p>
+            )}
+          </div>
+
+          {/* 3. Description */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={descriptionInputId}
+                className="block text-xs font-semibold text-foreground"
+              >
+                Description
+              </label>
+              <span className="text-[11px] tabular-nums text-muted-foreground">
+                {description.length}/{MAX_DESCRIPTION_LENGTH}
+              </span>
+            </div>
+
+            <textarea
+              id={descriptionInputId}
+              rows={3}
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              disabled={isSubmitting}
+              placeholder="e.g., FPV drone operator, aviation permits, and batteries."
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                if (descriptionError) {
+                  setDescriptionError("");
+                }
+              }}
+              className="mt-1.5 w-full resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-sm outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20 disabled:opacity-60 dark:border-white/10 dark:bg-white/[0.03]"
+            />
+
+            {descriptionError && (
+              <p className="mt-1.5 text-xs font-medium text-destructive">
+                {descriptionError}
+              </p>
+            )}
+          </div>
+
+          {/* 4. Initial Amount */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={amountInputId}
+                className="block text-xs font-semibold text-foreground"
+              >
+                Initial Amount (₹)
+              </label>
+              {isBudgetConfigured && typeof availableBudgetPaise === "bigint" && (
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  Available: {formatInrFromPaise(availableBudgetPaise, "₹0")}
+                </span>
+              )}
+            </div>
+
+            <div className="mt-1.5 flex h-10 w-full items-center gap-2 rounded-xl border border-input bg-background px-3 text-sm transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 dark:border-white/10 dark:bg-white/[0.03]">
+              <span className="select-none text-sm text-muted-foreground">
+                ₹
+              </span>
+              <input
+                id={amountInputId}
+                type="text"
+                inputMode="decimal"
+                disabled={isSubmitting}
+                placeholder="0"
+                value={initialAmountInput}
+                onChange={(event) => {
+                  setInitialAmountInput(event.target.value);
+                  if (amountError) {
+                    setAmountError("");
+                  }
+                }}
+                onBlur={() => {
+                  if (!initialAmountInput.trim()) {
+                    setInitialAmountInput("0");
+                  }
+                }}
+                className="min-w-0 flex-1 bg-transparent text-sm font-medium tabular-nums outline-none placeholder:text-muted-foreground/60 disabled:opacity-60"
+              />
+              {amountAbbreviation && (
+                <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
+                  ({amountAbbreviation})
+                </span>
+              )}
+            </div>
+
+            {displayedAmountError && (
+              <p className="mt-1.5 text-xs font-medium text-destructive">
+                {displayedAmountError}
+              </p>
+            )}
+          </div>
+
           {/* Buttons */}
-          <div className="flex items-center justify-end gap-2.5 pt-2">
+          <div className="flex items-center justify-end gap-2.5 border-t border-border/80 pt-4">
             <button
               type="button"
               disabled={isSubmitting}
@@ -294,19 +559,21 @@ function AddCustomDepartmentDialog({
 
             <button
               type="submit"
-              disabled={isSubmitting || Boolean(liveDuplicateError)}
-              className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              disabled={
+                isSubmitting ||
+                Boolean(liveDuplicateError) ||
+                Boolean(liveDuplicateCodeError) ||
+                Boolean(liveAmountValidationError)
+              }
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
             >
               {isSubmitting ? (
                 <>
                   <Loader2 size={15} className="animate-spin" />
-                  Creating...
+                  Adding...
                 </>
               ) : (
-                <>
-                  <Plus size={15} />
-                  Create Department
-                </>
+                "Add Department"
               )}
             </button>
           </div>

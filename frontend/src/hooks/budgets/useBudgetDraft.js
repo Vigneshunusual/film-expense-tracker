@@ -127,7 +127,7 @@ export default function useBudgetDraft(overview) {
     setRowErrors({});
   }, []);
 
-    const syncDepartmentDraft = useCallback((departmentOrRow) => {
+  const syncDepartmentDraft = useCallback((departmentOrRow) => {
     const rowKey = getDepartmentRowKey(departmentOrRow);
     if (!rowKey) {
       return;
@@ -194,9 +194,15 @@ export default function useBudgetDraft(overview) {
 
   const registerCustomDepartmentDraft = useCallback(
     (newRow) => {
-      resetDepartmentDraft(newRow);
+      if (!newRow) {
+        return;
+      }
+      syncDepartmentDraft({
+        ...newRow,
+        allocated_amount: newRow.allocated_amount ?? null,
+      });
     },
-    [resetDepartmentDraft]
+    [syncDepartmentDraft]
   );
 
   const {
@@ -415,7 +421,7 @@ export default function useBudgetDraft(overview) {
       return;
     }
 
-        try {
+    try {
       if (document.activeElement !== targetInput) {
         targetInput.dataset.restoringFocus = "1";
         targetInput.focus();

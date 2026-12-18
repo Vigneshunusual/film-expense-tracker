@@ -546,6 +546,8 @@ def _build_budget_summary(
     *,
     total_allocated=None,
     department_count=None,
+    active_department_count=None,
+    total_department_count=None,
 ):
     if total_allocated is None:
         total_allocated = get_production_allocated_total(production.pk)
@@ -564,6 +566,12 @@ def _build_budget_summary(
             .count()
         )
 
+    if active_department_count is None:
+        active_department_count = department_count
+
+    if total_department_count is None:
+        total_department_count = active_department_count
+
     unallocated = (
         production.total_budget - total_allocated
         if production.total_budget is not None
@@ -579,6 +587,8 @@ def _build_budget_summary(
         "total_allocated": total_allocated,
         "unallocated": unallocated,
         "department_count": department_count,
+        "active_department_count": active_department_count,
+        "total_department_count": total_department_count,
         "allocation_status": _compute_allocation_status(
             production,
             total_allocated,
@@ -606,10 +616,6 @@ def _next_department_sort_order(production):
     return baseline + 10
 
 
-# ============================================================
-# READ / OVERVIEW QUERIES
-# ============================================================
-
 def get_production_budget_overview(
     production_id,
     organization,
@@ -619,7 +625,8 @@ def get_production_budget_overview(
 ):
     """
     Return Budget dashboard payload for one production:
-    - Financial summary (Total Budget, Total Allocated, Unallocated, department_count, status)
+    - Financial summary (Total Budget, Total Allocated, Unallocated, department_count,
+      active_department_count, total_department_count, status)
     - Combined department list (active DepartmentBudget allocations + unallocated active
       ProductionCustomDepartments + untouched active DepartmentTemplates)
     """
@@ -678,11 +685,12 @@ def get_production_budget_overview(
         if is_department_identity_active(row.custom_department)
     )
 
-    summary = _build_budget_summary(
-        production,
-        total_allocated=total_allocated,
-        department_count=active_identity_count,
+    all_active_templates = list(
+        DepartmentTemplate.objects.filter(is_active=True).order_by(
+            "sort_order", "name"
+        )
     )
+    active_template_id_set = {tmpl.id for tmpl in all_active_templates}
 
     entries = []
 
@@ -748,11 +756,11 @@ def get_production_budget_overview(
             }
         )
 
-    untouched_templates = (
-        DepartmentTemplate.objects.filter(is_active=True)
-        .exclude(id__in=(touched_template_ids | deactivated_template_ids))
-        .order_by("sort_order", "name")
-    )
+    untouched_templates = [
+        tmpl
+        for tmpl in all_active_templates
+        if tmpl.id not in (touched_template_ids | deactivated_template_ids)
+    ]
 
     for tmpl in untouched_templates:
         entries.append(
@@ -779,6 +787,41 @@ def get_production_budget_overview(
         )
 
     entries.sort(key=lambda item: (item["sort_order"], item["name"].lower()))
+
+    active_department_count = sum(
+        1 for item in entries if item["is_department_active"]
+    )
+    inactive_custom_count = sum(
+        1
+        for ident in all_prod_identities
+        if ident.department_template_id is None and not ident.is_active
+    )
+    deactivated_active_template_count = len(
+        deactivated_template_ids & active_template_id_set
+    )
+    inactive_global_template_ids = (
+        {
+            row.department_template_id
+            for row in all_dept_rows
+            if row.department_template_id is not None
+        }
+        | set(builtin_desc_map.keys())
+        | deactivated_template_ids
+    ) - active_template_id_set
+    total_department_count = (
+        active_department_count
+        + inactive_custom_count
+        + deactivated_active_template_count
+        + len(inactive_global_template_ids)
+    )
+
+    summary = _build_budget_summary(
+        production,
+        total_allocated=total_allocated,
+        department_count=active_identity_count,
+        active_department_count=active_department_count,
+        total_department_count=total_department_count,
+    )
 
     normalized_search = (search or "").strip().lower()
 
@@ -1128,24 +1171,31 @@ def list_production_custom_departments(
         for cd in custom_depts
     ]
 
-
 @transaction.atomic
 def create_production_custom_department(
     production_id,
     organization,
     *,
     name,
+    code="",
     description="",
+    initial_amount=ZERO,
     sort_order=None,
 ):
     """
     Shared creation service used by both Budget and Schedule modules.
-    Creates ONLY a ProductionCustomDepartment identity; never creates a
-    DepartmentBudget record.
+    Creates a ProductionCustomDepartment identity and, ONLY when initial_amount > 0,
+    atomically creates its DepartmentBudget allocation under the Production row lock
+    after validating against remaining production budget.
     """
     production = _lock_writable_production(production_id, organization)
     cleaned_name = (name or "").strip()
+    cleaned_code = (code or "").strip().upper()
     cleaned_description = (description or "").strip()
+    parsed_initial_amount = _to_non_negative_decimal(
+        initial_amount,
+        field_name="initial_amount",
+    )
 
     if len(cleaned_description) > MAX_DESCRIPTION_LENGTH:
         raise _validation_error(
@@ -1154,7 +1204,47 @@ def create_production_custom_department(
             field="description",
         )
 
+    if len(cleaned_code) > 100:
+        raise _validation_error(
+            "Department code cannot exceed 100 characters.",
+            code="CODE_TOO_LONG",
+            field="code",
+        )
+
     _validate_custom_department_name(production, cleaned_name)
+
+    if cleaned_code:
+        duplicate_code_exists = (
+            ProductionCustomDepartment.objects.filter(
+                production=production,
+                department_template__isnull=True,
+            )
+            .annotate(normalized_code=Lower("code"))
+            .filter(normalized_code=cleaned_code.lower())
+            .exists()
+        )
+        if duplicate_code_exists:
+            raise _validation_error(
+                f'A custom department with code "{cleaned_code}" already exists in this production.',
+                code="DUPLICATE_DEPARTMENT_CODE",
+                field="code",
+            )
+
+    if parsed_initial_amount > ZERO:
+        projected_total = (
+            get_production_allocated_total(production.pk)
+            + parsed_initial_amount
+        )
+        try:
+            _ensure_within_production_budget(production, projected_total)
+        except ValidationError as exc:
+            detail = exc.detail
+            if isinstance(detail, dict) and "allocated_amount" in detail:
+                detail = {"initial_amount": detail["allocated_amount"]}
+            raise ValidationError(
+                detail,
+                code=getattr(exc, "default_code", None),
+            )
 
     resolved_sort = (
         sort_order
@@ -1166,7 +1256,7 @@ def create_production_custom_department(
         obj = ProductionCustomDepartment(
             production=production,
             name=cleaned_name,
-            code="",
+            code=cleaned_code,
             description=cleaned_description,
             is_active=True,
             sort_order=resolved_sort,
@@ -1182,7 +1272,18 @@ def create_production_custom_department(
             f"this production."
         ),
     )
-    return serialize_custom_department_identity(custom_dept, None)
+
+    budget_row = None
+    if parsed_initial_amount > ZERO:
+        budget_row = DepartmentBudget.objects.create(
+            production=production,
+            custom_department=custom_dept,
+            allocated_amount=parsed_initial_amount,
+            is_active=True,
+            sort_order=custom_dept.sort_order,
+        )
+
+    return serialize_custom_department_identity(custom_dept, budget_row)
 
 
 @transaction.atomic
