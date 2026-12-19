@@ -9,6 +9,12 @@ from django.db.models.functions import Lower, Trim
 from budgets.models import build_unique_budget_code
 
 
+def _require_text(value, field_name, label):
+    """Reject required text that is empty after whitespace normalization."""
+    if not (value or "").strip():
+        raise ValidationError({field_name: f"{label} is required."})
+
+
 # ============================================================
 # GLOBAL SCHEDULE SUBCATEGORY LIBRARY (READ-ONLY)
 # ============================================================
@@ -171,6 +177,7 @@ class Schedule(models.Model):
     def save(self, *args, **kwargs):
         if self.name:
             self.name = self.name.strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -275,10 +282,16 @@ class ShootingDayLocation(models.Model):
             ),
         ]
 
-    def save(self, *args, **kwargs):
-        if self.location_name:
-            self.location_name = self.location_name.strip()
+    def clean(self):
+        super().clean()
+        self.location_name = (self.location_name or "").strip()
         self.address_or_notes = (self.address_or_notes or "").strip()
+        _require_text(self.location_name, "location_name", "Location name")
+
+    def save(self, *args, **kwargs):
+        self.location_name = (self.location_name or "").strip()
+        self.address_or_notes = (self.address_or_notes or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -338,13 +351,24 @@ class ShootingDayScene(models.Model):
             ),
         ]
 
-    def save(self, *args, **kwargs):
+    def clean(self):
+        super().clean()
+        self.scene_number = (self.scene_number or "").strip()
         if self.scene_number:
-            self.scene_number = self.scene_number.strip()
+            _require_text(self.scene_number, "scene_number", "Scene number")
+        if self.location_id and self.shooting_day_id:
+            if self.location.shooting_day_id != self.shooting_day_id:
+                raise ValidationError({
+                    "location": "Selected location must belong to the same shooting day as the scene."
+                })
+
+    def save(self, *args, **kwargs):
+        self.scene_number = (self.scene_number or "").strip()
         self.setup_label = (self.setup_label or "").strip()
         self.scene_description = (self.scene_description or "").strip()
         self.shoot_timing = (self.shoot_timing or "").strip()
         self.characters_text = (self.characters_text or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -383,12 +407,17 @@ class ShootingDayArtist(models.Model):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+        self.artist_name = (self.artist_name or "").strip()
+        _require_text(self.artist_name, "artist_name", "Artist name")
+
     def save(self, *args, **kwargs):
-        if self.artist_name:
-            self.artist_name = self.artist_name.strip()
+        self.artist_name = (self.artist_name or "").strip()
         self.character_name = (self.character_name or "").strip()
         self.makeup_time = (self.makeup_time or "").strip()
         self.on_set_time = (self.on_set_time or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -424,10 +453,15 @@ class ShootingDayEquipmentRequirement(models.Model):
     class Meta:
         ordering = ["sort_order", "id"]
 
+    def clean(self):
+        super().clean()
+        self.equipment_name = (self.equipment_name or "").strip()
+        _require_text(self.equipment_name, "equipment_name", "Equipment name")
+
     def save(self, *args, **kwargs):
-        if self.equipment_name:
-            self.equipment_name = self.equipment_name.strip()
+        self.equipment_name = (self.equipment_name or "").strip()
         self.notes = (self.notes or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -455,6 +489,8 @@ class ScheduleDayDepartment(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_day_departments",
+        null=True,
+        blank=True,
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
@@ -546,6 +582,7 @@ class ScheduleDayDepartment(models.Model):
         if update_fields is not None and not had_code and self.code:
             kwargs["update_fields"] = list(set(update_fields) | {"code"})
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -569,6 +606,8 @@ class ScheduleCustomSubcategory(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_custom_subcategories",
+        null=True,
+        blank=True,
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
@@ -660,6 +699,7 @@ class ScheduleCustomSubcategory(models.Model):
         if update_fields is not None and not had_code and self.code:
             kwargs["update_fields"] = list(set(update_fields) | {"code"})
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -848,6 +888,7 @@ class ScheduleSubcategory(models.Model):
         if update_fields is not None and not had_code and self.code:
             kwargs["update_fields"] = list(set(update_fields) | {"code"})
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -874,6 +915,8 @@ class ScheduleSharedCost(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_shared_costs",
+        null=True,
+        blank=True,
     )
     subcategory_template = models.ForeignKey(
         ScheduleSubcategoryTemplate,
@@ -931,6 +974,9 @@ class ScheduleSharedCost(models.Model):
 
     def clean(self):
         super().clean()
+
+        self.title = (self.title or "").strip()
+        _require_text(self.title, "title", "Shared cost title")
 
         if not self.schedule_id:
             raise ValidationError({
@@ -996,7 +1042,7 @@ class ScheduleSharedCost(models.Model):
             self.title = self.title.strip()
 
         self.notes = (self.notes or "").strip()
-
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -1033,6 +1079,41 @@ class ScheduleSharedCostAllocation(models.Model):
                 name="sched_shared_alloc_non_negative",
             ),
         ]
+
+    def clean(self):
+        super().clean()
+        if not self.shared_cost_id or not self.shooting_day_id:
+            return
+
+        if self.shooting_day.schedule_id != self.shared_cost.schedule_id:
+            raise ValidationError({
+                "shooting_day": "Allocation day must belong to the shared cost's schedule."
+            })
+
+        if self.allocated_amount is None or self.allocated_amount < 0:
+            raise ValidationError({
+                "allocated_amount": "Allocated amount cannot be negative."
+            })
+
+        # This check is safe against ordinary sequential writes. The service layer
+        # must lock the ScheduleSharedCost row in a transaction for concurrency safety.
+        existing = self.shared_cost.allocations.all()
+        if self.pk:
+            existing = existing.exclude(pk=self.pk)
+        allocated_so_far = sum(
+            (row.allocated_amount for row in existing), Decimal("0.00")
+        )
+        proposed_total = allocated_so_far + self.allocated_amount
+        if proposed_total > self.shared_cost.total_amount:
+            raise ValidationError({
+                "allocated_amount": (
+                    "Total shared-cost allocations cannot exceed the shared cost amount."
+                )
+            })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return (
@@ -1179,12 +1260,36 @@ class ScheduleEstimateItem(models.Model):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+        self.item_name = (self.item_name or "").strip()
+        _require_text(self.item_name, "item_name", "Estimate item name")
+
+        if self.shared_cost_allocation_id and self.subcategory_id:
+            day_department = self.subcategory.day_department
+            allocation = self.shared_cost_allocation
+            if allocation.shooting_day_id != day_department.shooting_day_id:
+                raise ValidationError({
+                    "shared_cost_allocation": (
+                        "Shared-cost allocation must belong to the estimate item's shooting day."
+                    )
+                })
+            if (
+                allocation.shared_cost.production_department_id
+                != day_department.production_department_id
+            ):
+                raise ValidationError({
+                    "shared_cost_allocation": (
+                        "Shared-cost allocation must belong to the estimate item's department."
+                    )
+                })
+
     def save(self, *args, **kwargs):
-        if self.item_name:
-            self.item_name = self.item_name.strip()
+        self.item_name = (self.item_name or "").strip()
         self.group_label = (self.group_label or "").strip()
         self.unit = (self.unit or "").strip()
         self.notes = (self.notes or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -1232,9 +1337,14 @@ class ScheduleEstimateItemComponent(models.Model):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+        self.label = (self.label or "").strip()
+        _require_text(self.label, "label", "Component label")
+
     def save(self, *args, **kwargs):
-        if self.label:
-            self.label = self.label.strip()
+        self.label = (self.label or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -1260,12 +1370,12 @@ class ScheduleEstimateRevision(models.Model):
 
     production = models.ForeignKey(
         "productions.Production",
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="schedule_estimate_revisions",
     )
     schedule = models.ForeignKey(
         Schedule,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="estimate_revisions",
     )
     shooting_day = models.ForeignKey(
@@ -1335,6 +1445,60 @@ class ScheduleEstimateRevision(models.Model):
                 name="sched_rev_item_num_idx",
             ),
         ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["estimate_item", "revision_number"],
+                condition=Q(estimate_item__isnull=False),
+                name="unique_sched_item_revision_num",
+            ),
+            models.UniqueConstraint(
+                fields=["schedule", "revision_number"],
+                condition=Q(estimate_item__isnull=True),
+                name="unique_sched_schedule_revision_num",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not self.production_id or not self.schedule_id:
+            raise ValidationError("A revision must reference a production and schedule.")
+        if self.schedule.production_id != self.production_id:
+            raise ValidationError({
+                "schedule": "Revision schedule must belong to the selected production."
+            })
+        if self.shooting_day_id and self.shooting_day.schedule_id != self.schedule_id:
+            raise ValidationError({
+                "shooting_day": "Revision shooting day must belong to the selected schedule."
+            })
+        if self.day_department_id:
+            if not self.shooting_day_id:
+                raise ValidationError({
+                    "day_department": "A revision department requires a shooting day."
+                })
+            if self.day_department.shooting_day_id != self.shooting_day_id:
+                raise ValidationError({
+                    "day_department": "Revision department must belong to the selected shooting day."
+                })
+        if self.estimate_item_id:
+            item_day_department = (
+                self.estimate_item.subcategory.day_department
+            )
+            item_day = item_day_department.shooting_day
+            if item_day.schedule_id != self.schedule_id:
+                raise ValidationError({
+                    "estimate_item": "Revision estimate item must belong to the selected schedule."
+                })
+            if self.shooting_day_id and item_day.id != self.shooting_day_id:
+                raise ValidationError({
+                    "estimate_item": "Revision estimate item must belong to the selected shooting day."
+                })
+            if (
+                self.day_department_id
+                and item_day_department.id != self.day_department_id
+            ):
+                raise ValidationError({
+                    "estimate_item": "Revision estimate item must belong to the selected department."
+                })
 
     def save(self, *args, **kwargs):
         if self.pk is not None:
@@ -1345,6 +1509,7 @@ class ScheduleEstimateRevision(models.Model):
         self.subcategory_name_snapshot = (self.subcategory_name_snapshot or "").strip()
         self.item_name_snapshot = (self.item_name_snapshot or "").strip()
         self.reason = (self.reason or "").strip()
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

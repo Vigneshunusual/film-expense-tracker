@@ -854,7 +854,17 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
         )
 
     def test_custom_department_description_persistence_and_permissions(self):
-        # Legacy custom department with empty description keeps returning "".
+        custom_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/"
+        )
+        overview_url = f"/api/productions/{self.movie_a.id}/budgets/"
+        departments_url = (
+            f"/api/productions/{self.movie_a.id}/budgets/departments/"
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        # 1. Legacy custom department with an empty description.
         legacy_cd = ProductionCustomDepartment.objects.create(
             production=self.movie_a,
             name="Legacy Custom",
@@ -863,98 +873,265 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             production=self.movie_a,
             custom_department=legacy_cd,
         )
+        self.assertEqual(legacy_cd.description, "")
 
-        self.client.force_authenticate(user=self.owner)
-
-        # Creating custom department with non-empty description is rejected (Manage Departments owns descriptions).
-        desc_on_create = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
-            {
-                "name": "Misc",
-                "description": (
-                    "  General production expenses not covered by "
-                    "predefined departments.  "
-                ),
-            },
-            format="json",
-        )
-        self.assertEqual(desc_on_create.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Creating via legacy /departments/ with non-empty description is also rejected.
-        legacy_desc_on_create = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
-            {
-                "name": "Misc",
-                "description": "Should not be accepted on create",
-            },
-            format="json",
-        )
-        self.assertEqual(
-            legacy_desc_on_create.status_code, status.HTTP_400_BAD_REQUEST
-        )
-
-        # Name-only creation creates identity with empty description, then Manage Departments edits description.
-        misc_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
-            {"name": "Misc"},
-            format="json",
-        )
-        self.assertEqual(misc_resp.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(misc_resp.data["description"], "")
-        self.assertIsNone(misc_resp.data["department_budget_id"])
-
-        misc_cd_id = misc_resp.data["custom_department_id"]
-        misc_edit = self.client.patch(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{misc_cd_id}/",
-            {
-                "description": (
-                    "  General production expenses not covered by "
-                    "predefined departments.  "
-                ),
-            },
-            format="json",
-        )
-        self.assertEqual(misc_edit.status_code, status.HTTP_200_OK)
-
+        # 2. Description is accepted when creating a custom department.
         expected_desc = (
-            "General production expenses not covered by predefined departments."
+            "General production expenses not covered by "
+            "predefined departments."
         )
-        self.assertEqual(misc_edit.data["description"], expected_desc)
+        desc_on_create = self.client.post(
+            custom_url,
+            {
+                "name": "Misc",
+                "description": (
+                    "  General production expenses not covered by "
+                    "predefined departments.  "
+                ),
+            },
+            format="json",
+        )
         self.assertEqual(
-            ProductionCustomDepartment.objects.get(pk=misc_cd_id).description,
-            expected_desc,
+            desc_on_create.status_code,
+            status.HTTP_201_CREATED,
+            desc_on_create.data,
+        )
+        self.assertEqual(desc_on_create.data["description"], expected_desc)
+        self.assertIsNone(desc_on_create.data["department_budget_id"])
+        self.assertFalse(desc_on_create.data["has_budget_allocation"])
+
+        misc_cd_id = desc_on_create.data["custom_department_id"]
+        misc_identity = ProductionCustomDepartment.objects.get(pk=misc_cd_id)
+        self.assertEqual(misc_identity.description, expected_desc)
+        self.assertFalse(
+            DepartmentBudget.objects.filter(
+                production=self.movie_a,
+                custom_department=misc_identity,
+            ).exists()
         )
 
-        # Custom department without description defaults cleanly to "".
+        # 3. A zero initial amount creates identity only, not an allocation.
+        zero_amount_resp = self.client.post(
+            custom_url,
+            {
+                "name": "Zero Allocation Unit",
+                "description": "Created without an initial allocation.",
+                "initial_amount": "0.00",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            zero_amount_resp.status_code,
+            status.HTTP_201_CREATED,
+            zero_amount_resp.data,
+        )
+        self.assertEqual(
+            zero_amount_resp.data["description"],
+            "Created without an initial allocation.",
+        )
+        self.assertIsNone(zero_amount_resp.data["department_budget_id"])
+        self.assertFalse(zero_amount_resp.data["has_budget_allocation"])
+
+        zero_identity = ProductionCustomDepartment.objects.get(
+            pk=zero_amount_resp.data["custom_department_id"]
+        )
+        self.assertFalse(
+            DepartmentBudget.objects.filter(
+                production=self.movie_a,
+                custom_department=zero_identity,
+            ).exists()
+        )
+
+        # 4. A positive initial amount creates both identity and allocation.
+        positive_amount_resp = self.client.post(
+            custom_url,
+            {
+                "name": "Drone Unit",
+                "description": "Drone camera and aerial operations.",
+                "initial_amount": "150000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            positive_amount_resp.status_code,
+            status.HTTP_201_CREATED,
+            positive_amount_resp.data,
+        )
+        self.assertEqual(
+            positive_amount_resp.data["description"],
+            "Drone camera and aerial operations.",
+        )
+        self.assertTrue(positive_amount_resp.data["has_budget_allocation"])
+        self.assertIsNotNone(
+            positive_amount_resp.data["department_budget_id"]
+        )
+
+        drone_cd_id = positive_amount_resp.data["custom_department_id"]
+        drone_budget_id = positive_amount_resp.data["department_budget_id"]
+        drone_identity = ProductionCustomDepartment.objects.get(
+            pk=drone_cd_id
+        )
+        drone_budget = DepartmentBudget.objects.get(pk=drone_budget_id)
+
+        self.assertEqual(drone_budget.production, self.movie_a)
+        self.assertEqual(drone_budget.custom_department, drone_identity)
+        self.assertEqual(
+            drone_budget.allocated_amount,
+            Decimal("150000.00"),
+        )
+
+        # 5. Fill the remaining budget, then verify another initial allocation
+        # is rejected and the failed request leaves no records behind.
+        fill_budget_resp = self.client.patch(
+            overview_url,
+            {
+                "departments": [
+                    {
+                        "custom_department_id": drone_cd_id,
+                        "allocated_amount": "150000.00",
+                    },
+                    {
+                        "department_template_id": self.camera_tmpl.id,
+                        "allocated_amount": "4850000.00",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(
+            fill_budget_resp.status_code,
+            status.HTTP_200_OK,
+            fill_budget_resp.data,
+        )
+        self.assertEqual(
+            fill_budget_resp.data["summary"]["total_allocated"],
+            "5000000.00",
+        )
+
+        before_custom_count = ProductionCustomDepartment.objects.filter(
+            production=self.movie_a,
+            department_template__isnull=True,
+        ).count()
+        before_budget_count = DepartmentBudget.objects.filter(
+            production=self.movie_a,
+        ).count()
+
+        over_budget_resp = self.client.post(
+            custom_url,
+            {
+                "name": "Over Budget Unit",
+                "description": "This should not be saved.",
+                "initial_amount": "1.00",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            over_budget_resp.status_code,
+            status.HTTP_400_BAD_REQUEST,
+            over_budget_resp.data,
+        )
+        self.assertFalse(
+            ProductionCustomDepartment.objects.filter(
+                production=self.movie_a,
+                name="Over Budget Unit",
+            ).exists()
+        )
+        self.assertEqual(
+            ProductionCustomDepartment.objects.filter(
+                production=self.movie_a,
+                department_template__isnull=True,
+            ).count(),
+            before_custom_count,
+        )
+        self.assertEqual(
+            DepartmentBudget.objects.filter(
+                production=self.movie_a,
+            ).count(),
+            before_budget_count,
+        )
+
+        # 6. The legacy /departments/ endpoint must not accept custom
+        # department creation with a description.
+        legacy_desc_on_create = self.client.post(
+            departments_url,
+            {
+                "name": "Legacy Misc",
+                "description": "Should not be accepted here.",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            legacy_desc_on_create.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # 7. Name-only creation remains supported for Schedule callers.
         no_desc_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            custom_url,
             {"name": "Helicopter Unit"},
             format="json",
         )
-        self.assertEqual(no_desc_resp.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(no_desc_resp.data["description"], "")
-
-        # Verify custom, legacy empty, and unchanged built-in descriptions.
-        overview_resp = self.client.get(
-            f"/api/productions/{self.movie_a.id}/budgets/"
+        self.assertEqual(
+            no_desc_resp.status_code,
+            status.HTTP_201_CREATED,
+            no_desc_resp.data,
         )
-        self.assertEqual(overview_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(no_desc_resp.data["description"], "")
+        self.assertIsNone(no_desc_resp.data["department_budget_id"])
 
+        # 8. Manage Departments can still update a custom description.
+        misc_edit = self.client.patch(
+            f"{custom_url}{misc_cd_id}/",
+            {
+                "description": "  Updated general production expenses.  ",
+            },
+            format="json",
+        )
+        self.assertEqual(
+            misc_edit.status_code,
+            status.HTTP_200_OK,
+            misc_edit.data,
+        )
+        updated_desc = "Updated general production expenses."
+        self.assertEqual(misc_edit.data["description"], updated_desc)
+
+        misc_identity.refresh_from_db()
+        self.assertEqual(misc_identity.description, updated_desc)
+
+        # 9. Verify descriptions and allocation state in the overview.
+        overview_resp = self.client.get(overview_url)
+        self.assertEqual(
+            overview_resp.status_code,
+            status.HTTP_200_OK,
+        )
         by_name = {
             item["name"]: item
             for item in overview_resp.data["departments"]
         }
-        self.assertEqual(by_name["Misc"]["description"], expected_desc)
+
+        self.assertEqual(by_name["Misc"]["description"], updated_desc)
+        self.assertEqual(
+            by_name["Zero Allocation Unit"]["description"],
+            "Created without an initial allocation.",
+        )
+        self.assertEqual(
+            by_name["Drone Unit"]["description"],
+            "Drone camera and aerial operations.",
+        )
         self.assertEqual(by_name["Helicopter Unit"]["description"], "")
         self.assertEqual(by_name[legacy_custom.name]["description"], "")
         self.assertEqual(
             by_name["Camera"]["description"],
             self.camera_tmpl.description,
         )
+        self.assertTrue(by_name["Drone Unit"]["has_budget_allocation"])
+        self.assertFalse(
+            by_name["Zero Allocation Unit"]["has_budget_allocation"]
+        )
 
-        # Reject > 1000-character custom description on Manage Departments update.
+        # 10. Reject descriptions longer than 1,000 characters.
         too_long = self.client.patch(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/{misc_cd_id}/",
+            f"{custom_url}{misc_cd_id}/",
             {"description": "x" * 1001},
             format="json",
         )
@@ -963,11 +1140,10 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             status.HTTP_400_BAD_REQUEST,
         )
 
-        # Reject non-empty description when selecting a built-in template.
+        # 11. Built-in selection must reject a description override here.
         original_camera_description = self.camera_tmpl.description
-
         builtin_desc = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/departments/",
+            departments_url,
             {
                 "department_template_id": self.camera_tmpl.id,
                 "description": "Custom override attempt",
@@ -978,18 +1154,16 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             builtin_desc.status_code,
             status.HTTP_400_BAD_REQUEST,
         )
-
         self.camera_tmpl.refresh_from_db()
         self.assertEqual(
             self.camera_tmpl.description,
             original_camera_description,
         )
 
-        # ACCOUNTANT cannot create custom departments or edit descriptions.
+        # 12. ACCOUNTANT cannot create custom departments.
         self.client.force_authenticate(user=self.accountant)
-
         acct_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            custom_url,
             {"name": "Acct Dept"},
             format="json",
         )
@@ -998,11 +1172,10 @@ class BudgetDashboardAndBulkSaveAPITests(BudgetModuleAPITestBase):
             status.HTTP_403_FORBIDDEN,
         )
 
-        # Outsider organization gets 404.
+        # 13. Another organization cannot access this production.
         self.client.force_authenticate(user=self.outsider)
-
         outsider_resp = self.client.post(
-            f"/api/productions/{self.movie_a.id}/budgets/custom-departments/",
+            custom_url,
             {"name": "Outsider Dept"},
             format="json",
         )
@@ -2579,7 +2752,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         day1 = ShootingDay.objects.create(schedule=sched, day_number=1)
         sched_day_dept = ScheduleDayDepartment.objects.create(
             shooting_day=day1,
-            department_budget=lighting_db,
+            production_department=lighting_db.custom_department,
             name=self.lighting_tmpl.name,
             code=self.lighting_tmpl.code,
             sort_order=self.lighting_tmpl.sort_order,
@@ -2606,7 +2779,10 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
         self.assertTrue(unalloc_identity.is_active)
         self.assertEqual(lighting_db.allocated_amount, Decimal("120000.00"))
         self.assertTrue(lighting_db.is_active)
-        self.assertEqual(sched_day_dept.department_budget_id, lighting_db.id)
+        self.assertEqual(
+            sched_day_dept.production_department_id,
+            lighting_db.custom_department_id,
+        )
 
         sched_after_clear = list_available_schedule_departments(
             self.movie_a.id, self.org
