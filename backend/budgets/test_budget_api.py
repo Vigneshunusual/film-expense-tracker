@@ -2812,7 +2812,7 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             allocated_amount=Decimal("25000.00"),
             sort_order=extra_tmpl.sort_order,
         )
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(3):
             sched_depts = list_available_schedule_departments(
                 self.movie_a.id, self.org
             )
@@ -3207,8 +3207,8 @@ class CustomDepartmentStage1APITests(BudgetModuleAPITestBase):
             self.movie_a.id, self.movie_a.organization
         )
         self.assertNotIn(
-            sound_budget_id,
-            [d["department_budget_id"] for d in sched_depts],
+            f"DT:{sound_tmpl.id}",
+            [d["department_key"] for d in sched_depts],
         )
 
         restored_again = self.client.post(restore_url)

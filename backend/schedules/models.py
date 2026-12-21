@@ -1460,11 +1460,6 @@ class ScheduleEstimateRevision(models.Model):
                 condition=Q(estimate_item__isnull=False),
                 name="unique_sched_item_revision_num",
             ),
-            models.UniqueConstraint(
-                fields=["schedule", "revision_number"],
-                condition=Q(estimate_item__isnull=True),
-                name="unique_sched_schedule_revision_num",
-            ),
         ]
 
     def clean(self):
