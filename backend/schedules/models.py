@@ -489,8 +489,7 @@ class ScheduleDayDepartment(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_day_departments",
-        null=True,
-        blank=True,
+       
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
@@ -606,8 +605,7 @@ class ScheduleCustomSubcategory(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_custom_subcategories",
-        null=True,
-        blank=True,
+        \
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
@@ -680,16 +678,28 @@ class ScheduleCustomSubcategory(models.Model):
 
         if not self.name:
             raise ValidationError({
-                "name": "Custom subcategory name is required."
-            })
+            "name": "Custom subcategory name is required."
+        })
 
-        if self.production_id and self.production_department_id:
-            if self.production_department.production_id != self.production_id:
-                raise ValidationError({
-                    "production_department": (
-                        "Selected department does not belong to this production."
-                    )
-                })
+        if not self.production_id:
+            raise ValidationError({
+            "production": "A production is required."
+        })
+
+        if not self.production_department_id:
+            raise ValidationError({
+            "production_department": "A production department is required."
+        })
+
+        if (
+            self.production_department.production_id
+            != self.production_id
+    ):
+            raise ValidationError({
+            "production_department": (
+                "Selected department does not belong to this production."
+            )
+        })
 
     def save(self, *args, **kwargs):
         had_code = bool(self.code and self.code.strip())
@@ -915,8 +925,7 @@ class ScheduleSharedCost(models.Model):
         "budgets.ProductionCustomDepartment",
         on_delete=models.PROTECT,
         related_name="schedule_shared_costs",
-        null=True,
-        blank=True,
+        
     )
     subcategory_template = models.ForeignKey(
         ScheduleSubcategoryTemplate,

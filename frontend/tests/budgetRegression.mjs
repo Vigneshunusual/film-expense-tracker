@@ -267,7 +267,7 @@ assert.deepEqual(draftHook.dirtyItems, [
 assert.equal(draftHook.liveTotalAllocatedPaise, 26000000n);
 assert.equal(draftHook.inactivePreservedRows[0].effectivePaise, 1000000n);
 
-// 3. Duplicate validation & name-only custom creation modal checks
+// 3. Duplicate validation & custom department modal checks
 const addCustomSource = readFileSync(
   path.join(
     FRONTEND_ROOT,
@@ -275,16 +275,22 @@ const addCustomSource = readFileSync(
   ),
   "utf8"
 ).replace(/\r\n/g, "\n");
-assert.doesNotMatch(
-  addCustomSource,
-  /descriptionId|descriptionError|<textarea/i
-);
-assert.match(addCustomSource, /await onCreate\(trimmed\)/);
 
+// The current modal supports name, code, description and initial allocation.
+assert.match(addCustomSource, /descriptionInputId/);
+assert.match(addCustomSource, /descriptionError/);
+assert.match(addCustomSource, /MAX_DESCRIPTION_LENGTH/);
+assert.match(addCustomSource, /initialAmountInput/);
+assert.match(addCustomSource, /amountError/);
+assert.match(addCustomSource, /initial_amount/);
+assert.match(addCustomSource, /await onCreate\(\{/);
+
+// Duplicate department validation must be implemented in the modal.
 const dupFnMatch = addCustomSource.match(
   /function getDuplicateDepartmentError\([\s\S]*?\n\}\n/
 );
 assert.ok(dupFnMatch);
+
 const getDuplicateDepartmentError = new Function(
   `${dupFnMatch[0]}; return getDuplicateDepartmentError;`
 )();
@@ -324,8 +330,13 @@ const activeIdentityMsg = getDuplicateDepartmentError(
   sampleRecords,
   []
 );
+
 assert.match(activeIdentityMsg, /active custom department/i);
-assert.doesNotMatch(activeIdentityMsg, /Restore it from Manage Departments/i);
+assert.doesNotMatch(
+  activeIdentityMsg,
+  /Restore it from Manage Departments/i
+);
+
 assert.match(
   getDuplicateDepartmentError(
     "inactive identity preserved alloc",
@@ -334,11 +345,20 @@ assert.match(
   ),
   /deleted custom department.*Restore it from Manage Departments/i
 );
+
 assert.match(
-  getDuplicateDepartmentError("legacy builtin inactive", sampleRecords, []),
+  getDuplicateDepartmentError(
+    "legacy builtin inactive",
+    sampleRecords,
+    []
+  ),
   /globally inactive built-in department/i
 );
-assert.equal(getDuplicateDepartmentError("Brand New Unique", sampleRecords, []), "");
+
+assert.equal(
+  getDuplicateDepartmentError("Brand New Unique", sampleRecords, []),
+  ""
+);
 
 // 4. ManageDepartmentsModal status normalization, read-only guard, and Delete/Remove visibility
 const manageSource = readFileSync(

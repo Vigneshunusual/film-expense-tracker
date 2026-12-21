@@ -577,6 +577,41 @@ class Migration(migrations.Migration):
         ),
 
         # ----------------------------------------------------
+        # Make production department relationships mandatory.
+        # Data transfer must complete before this operation.
+        # ----------------------------------------------------
+
+        migrations.AlterField(
+            model_name="scheduledaydepartment",
+            name="production_department",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="schedule_day_departments",
+                to="budgets.productioncustomdepartment",
+            ),
+        ),
+
+        migrations.AlterField(
+            model_name="schedulecustomsubcategory",
+            name="production_department",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="schedule_custom_subcategories",
+                to="budgets.productioncustomdepartment",
+            ),
+        ),
+
+        migrations.AlterField(
+            model_name="schedulesharedcost",
+            name="production_department",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="schedule_shared_costs",
+                to="budgets.productioncustomdepartment",
+            ),
+        ),
+
+        # ----------------------------------------------------
         # 6. Remove old FK fields after successful transfer.
         # ----------------------------------------------------
 
