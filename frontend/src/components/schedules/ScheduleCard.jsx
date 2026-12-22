@@ -5,7 +5,6 @@ import {
   Film,
   IndianRupee,
   MoreVertical,
-  Pencil,
   Trash2,
 } from "lucide-react";
 
@@ -19,7 +18,6 @@ export default function ScheduleCard({
   schedule,
   isReadOnly = false,
   onView,
-  onEdit,
   onDelete,
 }) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -27,15 +25,17 @@ export default function ScheduleCard({
 
   const statusMeta = getScheduleStatusMeta(schedule.status);
 
-  const isCompleted = schedule.status === "COMPLETED";
-  const canEdit = !isReadOnly && !isCompleted;
-  const canDelete = !isReadOnly && schedule.status === "PLANNED";
+  const canDelete =
+    !isReadOnly && schedule.status === "PLANNED";
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
 
     const handleOutside = (event) => {
-      if (menuRef.current && !menuRef.current.contains(event.target)) {
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(event.target)
+      ) {
         setIsMenuOpen(false);
       }
     };
@@ -55,8 +55,13 @@ export default function ScheduleCard({
     };
   }, [isMenuOpen]);
 
-  const shootingDaysCount = Number(schedule.shooting_days_count || 0);
-  const extensionDaysCount = Number(schedule.extension_days_count || 0);
+  const shootingDaysCount = Number(
+    schedule.shooting_days_count || 0
+  );
+
+  const extensionDaysCount = Number(
+    schedule.extension_days_count || 0
+  );
 
   const daysLabel =
     extensionDaysCount > 0
@@ -66,7 +71,7 @@ export default function ScheduleCard({
         }`;
 
   return (
-    <article className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/90 border-t-4 border-t-blue-600 bg-card p-5 text-card-foreground shadow-xs transition-all hover:border-blue-500/40 hover:shadow-md dark:border-slate-800 dark:border-t-blue-500">
+    <article className="group relative flex h-full flex-col justify-between rounded-2xl border border-slate-200/90 border-t-4 border-t-blue-600 bg-card p-5 text-card-foreground shadow-xs transition-all hover:border-blue-500/40 hover:shadow-md dark:border-slate-800 dark:border-t-blue-500">
       <div>
         {/* Title & Status */}
 
@@ -141,7 +146,7 @@ export default function ScheduleCard({
           View
         </button>
 
-        {(canEdit || canDelete) && (
+        {canDelete && (
           <div className="relative" ref={menuRef}>
             <button
               type="button"
@@ -155,33 +160,17 @@ export default function ScheduleCard({
 
             {isMenuOpen && (
               <div className="absolute right-0 bottom-full z-30 mb-2 w-48 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg">
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onEdit(schedule);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
-                  >
-                    <Pencil size={14} />
-                    <span>Edit Schedule</span>
-                  </button>
-                )}
-
-                {canDelete && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onDelete(schedule);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10"
-                  >
-                    <Trash2 size={14} />
-                    <span>Delete Schedule</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    onDelete(schedule);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  <Trash2 size={14} />
+                  <span>Delete Schedule</span>
+                </button>
               </div>
             )}
           </div>

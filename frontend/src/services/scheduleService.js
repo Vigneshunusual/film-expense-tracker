@@ -1,7 +1,7 @@
 import api from "./api";
 
 // =========================================
-// REACT QUERY KEYS
+// SCHEDULE QUERY KEYS
 // =========================================
 
 export const scheduleKeys = {
@@ -10,23 +10,39 @@ export const scheduleKeys = {
   list: (productionId, includeArchived = false) => [
     "schedules",
     "list",
-    Number(productionId),
-    Boolean(includeArchived),
+    productionId,
+    includeArchived,
   ],
 
   detail: (productionId, scheduleId) => [
     "schedules",
     "detail",
-    Number(productionId),
-    Number(scheduleId),
+    productionId,
+    scheduleId,
+  ],
+
+  estimateSummary: (productionId, scheduleId) => [
+    "schedules",
+    "estimate-summary",
+    productionId,
+    scheduleId,
+  ],
+
+  dayDetail: (productionId, scheduleId, dayId) => [
+    "schedules",
+    "day-detail",
+    productionId,
+    scheduleId,
+    dayId,
   ],
 };
 
 // =========================================
-// GET ALL SCHEDULES FOR A PRODUCTION
+// GET ALL SCHEDULES
 // =========================================
 
-export const listProductionSchedules = async (productionId,
+export const listProductionSchedules = async (
+  productionId,
   { includeArchived = false, signal } = {}
 ) => {
   const response = await api.get(
@@ -34,9 +50,26 @@ export const listProductionSchedules = async (productionId,
     {
       params: includeArchived
         ? { include_archived: true }
-        : undefined,
+        : {},
       signal,
     }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// GET SINGLE SCHEDULE
+// =========================================
+
+export const getScheduleDetail = async (
+  productionId,
+  scheduleId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/`,
+    { signal }
   );
 
   return response.data;
@@ -46,15 +79,13 @@ export const listProductionSchedules = async (productionId,
 // CREATE SCHEDULE
 // =========================================
 
-export const createSchedule = async (productionId, scheduleData) => {
+export const createSchedule = async (
+  productionId,
+  scheduleData
+) => {
   const response = await api.post(
     `/productions/${productionId}/schedules/`,
-    {
-      name: String(scheduleData?.name || "").trim(),
-      planned_days_count: Number(scheduleData?.planned_days_count ?? 7),
-      status: scheduleData?.status || "PLANNED",
-      notes: String(scheduleData?.notes || "").trim(),
-    }
+    scheduleData
   );
 
   return response.data;
@@ -69,47 +100,106 @@ export const updateSchedule = async (
   scheduleId,
   scheduleData
 ) => {
-  const updatedData = {};
-
-  if (scheduleData?.name !== undefined) {
-    updatedData.name = String(scheduleData.name).trim();
-  }
-
-  if (scheduleData?.status !== undefined) {
-    updatedData.status = scheduleData.status;
-  }
-
-  if (scheduleData?.notes !== undefined) {
-    updatedData.notes = String(scheduleData.notes || "").trim();
-  }
-
   const response = await api.patch(
     `/productions/${productionId}/schedules/${scheduleId}/`,
-    updatedData
+    scheduleData
   );
 
   return response.data;
 };
 
-
-
 // =========================================
 // DELETE SCHEDULE
 // =========================================
 
-export const deleteSchedule = async (productionId, scheduleId) => {
-  await api.delete(
+export const deleteSchedule = async (
+  productionId,
+  scheduleId
+) => {
+  const response = await api.delete(
     `/productions/${productionId}/schedules/${scheduleId}/`
   );
+
+  return response.data;
 };
 
+// =========================================
+// ADD EXTENSION SHOOTING DAYS
+// =========================================
 
+export const addExtensionShootingDays = async (
+  productionId,
+  scheduleId,
+  count,
+  copyStructureFromDayId = null
+) => {
+  const numericCount = Number(count);
+
+  if (!Number.isInteger(numericCount) || numericCount < 1) {
+    throw new Error(
+      "Extension day count must be a positive whole number."
+    );
+  }
+
+  const payload = {
+    count: numericCount,
+  };
+
+  if (copyStructureFromDayId !== null) {
+    payload.copy_structure_from_day_id = copyStructureFromDayId;
+  }
+
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/days/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE SHOOTING DAY
+// =========================================
+
+export const updateShootingDay = async (
+  productionId,
+  scheduleId,
+  dayId,
+  payload
+) => {
+  const response = await api.patch(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// GET SCHEDULE ESTIMATE SUMMARY
+// =========================================
+
+export const getScheduleEstimateSummary = async (
+  productionId,
+  scheduleId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/estimate-summary/`,
+    { signal }
+  );
+
+  return response.data;
+};
 
 // =========================================
 // ARCHIVE SCHEDULE
 // =========================================
 
-// export const archiveSchedule = async (productionId, scheduleId) => {
+// export const archiveSchedule = async (
+//   productionId,
+//   scheduleId
+// ) => {
 //   const response = await api.post(
 //     `/productions/${productionId}/schedules/${scheduleId}/archive/`
 //   );
@@ -121,7 +211,10 @@ export const deleteSchedule = async (productionId, scheduleId) => {
 // RESTORE SCHEDULE
 // =========================================
 
-// export const restoreSchedule = async (productionId, scheduleId) => {
+// export const restoreSchedule = async (
+//   productionId,
+//   scheduleId
+// ) => {
 //   const response = await api.post(
 //     `/productions/${productionId}/schedules/${scheduleId}/restore/`
 //   );

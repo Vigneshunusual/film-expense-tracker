@@ -10,6 +10,7 @@ import ProductionList from "./pages/productions/ProductionList";
 import ProductionDetails from "./pages/productions/ProductionDetails";
 import BudgetDashboard from "./pages/budgets/BudgetDashboard";
 import ScheduleDashboard from "./pages/schedules/ScheduleDashboard";
+import ScheduleDetails from "./pages/schedules/ScheduleDetails";
 
 function App() {
   return (
@@ -38,8 +39,9 @@ function App() {
           {/* Budget Management */}
           <Route path="/budgets" element={<BudgetDashboard />} />
 
-          {/* Schedule Management - Screen 1 */}
+          {/* Schedule Management */}
           <Route path="/schedule" element={<ScheduleDashboard />} />
+          <Route path="/schedule/:scheduleId" element={<ScheduleDetails />} />
         </Route>
       </Route>
     </Routes>

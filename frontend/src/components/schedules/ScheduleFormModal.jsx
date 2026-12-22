@@ -34,17 +34,35 @@ function ScheduleFormModalInner({
   const isEdit = Boolean(schedule);
   const titleId = useId();
 
-  const [name, setName] = useState(schedule?.name || "");
+  // Original values for change detection
+  const initialName = schedule?.name || "";
+  const initialPlannedDaysCount = String(
+    schedule?.shooting_days_count ?? 7
+  );
+  const initialStatus = schedule?.status || "PLANNED";
+  const initialNotes = schedule?.notes || "";
+
+  // Form state
+  const [name, setName] = useState(initialName);
 
   const [plannedDaysCount, setPlannedDaysCount] = useState(
-    String(schedule?.shooting_days_count ?? 7)
+    initialPlannedDaysCount
   );
 
-  const [status, setStatus] = useState(schedule?.status || "PLANNED");
-  const [notes, setNotes] = useState(schedule?.notes || "");
+  const [status, setStatus] = useState(initialStatus);
+  const [notes, setNotes] = useState(initialNotes);
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [generalError, setGeneralError] = useState("");
+
+  // =========================================
+  // CHANGE DETECTION
+  // =========================================
+
+  const hasChanges =
+    name.trim() !== initialName.trim() ||
+    status !== initialStatus ||
+    notes.trim() !== initialNotes.trim();
 
   // =========================================
   // CLOSE MODAL WITH ESCAPE KEY
@@ -59,8 +77,23 @@ function ScheduleFormModalInner({
 
     document.addEventListener("keydown", handleKeyDown);
 
-    return () => document.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [isSubmitting, onClose]);
+
+  // =========================================
+  // CLEAR FIELD ERROR
+  // =========================================
+
+  const clearFieldError = (field) => {
+    if (!fieldErrors[field]) return;
+
+    setFieldErrors((previous) => ({
+      ...previous,
+      [field]: "",
+    }));
+  };
 
   // =========================================
   // FORM SUBMISSION
@@ -70,6 +103,9 @@ function ScheduleFormModalInner({
     event.preventDefault();
 
     if (isSubmitting) return;
+
+    // Prevent unnecessary update API calls
+    if (isEdit && !hasChanges) return;
 
     const trimmedName = name.trim();
     const nextFieldErrors = {};
@@ -133,11 +169,25 @@ function ScheduleFormModalInner({
     ? EDIT_STATUS_OPTIONS
     : CREATE_STATUS_OPTIONS;
 
+  // =========================================
+  // BUTTON DISABLED STATE
+  // =========================================
+
+  const isSaveDisabled =
+    isSubmitting || (isEdit && !hasChanges);
+
+  // =========================================
+  // RENDER
+  // =========================================
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) {
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      onClick={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          !isSubmitting
+        ) {
           onClose();
         }
       }}
@@ -148,7 +198,7 @@ function ScheduleFormModalInner({
         aria-labelledby={titleId}
         className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
       >
-        {/* Header */}
+        {/* HEADER */}
 
         <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
           <div>
@@ -177,23 +227,27 @@ function ScheduleFormModalInner({
           </button>
         </div>
 
-        {/* Form */}
+        {/* FORM */}
 
         <form onSubmit={handleFormSubmit} className="mt-5 space-y-4">
           {generalError && (
-            <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+            >
               {generalError}
             </div>
           )}
 
-          {/* Schedule Name */}
+          {/* SCHEDULE NAME */}
 
           <div>
             <label
               htmlFor="schedule-name-input"
               className="block text-sm font-medium text-foreground"
             >
-              Schedule Name <span className="text-destructive">*</span>
+              Schedule Name{" "}
+              <span className="text-destructive">*</span>
             </label>
 
             <input
@@ -201,29 +255,32 @@ function ScheduleFormModalInner({
               type="text"
               maxLength={150}
               value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-
-                if (fieldErrors.name) {
-                  setFieldErrors((prev) => ({
-                    ...prev,
-                    name: "",
-                  }));
-                }
+              onChange={(event) => {
+                setName(event.target.value);
+                clearFieldError("name");
               }}
               placeholder="e.g., Schedule 1 - Mumbai Leg"
               disabled={isSubmitting}
-              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+              aria-invalid={Boolean(fieldErrors.name)}
+              aria-describedby={
+                fieldErrors.name
+                  ? "schedule-name-error"
+                  : undefined
+              }
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
             />
 
             {fieldErrors.name && (
-              <p className="mt-1 text-xs text-destructive">
+              <p
+                id="schedule-name-error"
+                className="mt-1 text-xs text-destructive"
+              >
                 {fieldErrors.name}
               </p>
             )}
           </div>
 
-          {/* Shooting Days & Status */}
+          {/* SHOOTING DAYS & STATUS */}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {!isEdit && (
@@ -241,19 +298,17 @@ function ScheduleFormModalInner({
                   type="number"
                   min={1}
                   max={365}
+                  step={1}
                   value={plannedDaysCount}
-                  onChange={(e) => {
-                    setPlannedDaysCount(e.target.value);
-
-                    if (fieldErrors.planned_days_count) {
-                      setFieldErrors((prev) => ({
-                        ...prev,
-                        planned_days_count: "",
-                      }));
-                    }
+                  onChange={(event) => {
+                    setPlannedDaysCount(event.target.value);
+                    clearFieldError("planned_days_count");
                   }}
                   disabled={isSubmitting}
-                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                  aria-invalid={Boolean(
+                    fieldErrors.planned_days_count
+                  )}
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
                 />
 
                 {fieldErrors.planned_days_count && (
@@ -275,13 +330,20 @@ function ScheduleFormModalInner({
               <select
                 id="schedule-status-select"
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
+                onChange={(event) => {
+                  setStatus(event.target.value);
+                  clearFieldError("status");
+                }}
                 disabled={isSubmitting}
-                className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                aria-invalid={Boolean(fieldErrors.status)}
+                className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
               >
-                {statusOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                {statusOptions.map((option) => (
+                  <option
+                    key={option.value}
+                    value={option.value}
+                  >
+                    {option.label}
                   </option>
                 ))}
               </select>
@@ -294,7 +356,7 @@ function ScheduleFormModalInner({
             </div>
           </div>
 
-          {/* Notes */}
+          {/* NOTES */}
 
           <div>
             <label
@@ -308,14 +370,24 @@ function ScheduleFormModalInner({
               id="schedule-notes-input"
               rows={3}
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(event) => {
+                setNotes(event.target.value);
+                clearFieldError("notes");
+              }}
               placeholder="Optional unit details, location block, or schedule notes..."
               disabled={isSubmitting}
-              className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+              aria-invalid={Boolean(fieldErrors.notes)}
+              className="mt-1.5 w-full resize-y rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
             />
+
+            {fieldErrors.notes && (
+              <p className="mt-1 text-xs text-destructive">
+                {fieldErrors.notes}
+              </p>
+            )}
           </div>
 
-          {/* Footer Actions */}
+          {/* FOOTER ACTIONS */}
 
           <div className="flex items-center justify-end gap-2.5 border-t border-border pt-4">
             <button
@@ -329,8 +401,8 @@ function ScheduleFormModalInner({
 
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+              disabled={isSaveDisabled}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting && (
                 <Loader2 size={15} className="animate-spin" />
@@ -351,12 +423,20 @@ function ScheduleFormModalInner({
 // MODAL VISIBILITY
 // =========================================
 
-export default function ScheduleFormModal({ isOpen, ...props }) {
+export default function ScheduleFormModal({
+  isOpen,
+  ...props
+}) {
   if (!isOpen) return null;
 
   const modalKey = props.schedule
     ? `edit-${props.schedule.id}`
     : "create-new";
 
-  return <ScheduleFormModalInner key={modalKey} {...props} />;
+  return (
+    <ScheduleFormModalInner
+      key={modalKey}
+      {...props}
+    />
+  );
 }

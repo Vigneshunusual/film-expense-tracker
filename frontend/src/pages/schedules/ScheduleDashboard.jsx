@@ -23,7 +23,6 @@ import {
   useCreateSchedule,
   useDeleteSchedule,
   useScheduleList,
-  useUpdateSchedule,
 } from "../../hooks/schedules/useSchedules";
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
@@ -69,14 +68,13 @@ function ScheduleDashboardContent({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
 
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingSchedule, setEditingSchedule] = useState(null);
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
   const [confirmState, setConfirmState] = useState(null);
   const [toast, setToast] = useState(null);
 
   // =========================================
-  // SCHEDULE QUERIES
+  // SCHEDULE QUERY
   // =========================================
 
   const {
@@ -92,7 +90,6 @@ function ScheduleDashboardContent({
   // =========================================
 
   const createMutation = useCreateSchedule(productionId);
-  const updateMutation = useUpdateSchedule(productionId);
   const deleteMutation = useDeleteSchedule(productionId);
 
   // =========================================
@@ -135,65 +132,42 @@ function ScheduleDashboardContent({
   // =========================================
 
   const filteredSchedules = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const query = searchQuery.trim().toLowerCase();
 
     return schedules.filter((item) => {
-      if (statusFilter !== "ALL" && item.status !== statusFilter) {
+      if (
+        statusFilter !== "ALL" &&
+        item.status !== statusFilter
+      ) {
         return false;
       }
 
-      if (!q) return true;
+      if (!query) return true;
 
       return `${item.name} ${item.notes || ""} ${item.status}`
         .toLowerCase()
-        .includes(q);
+        .includes(query);
     });
   }, [schedules, searchQuery, statusFilter]);
 
   // =========================================
-  // OPEN CREATE / EDIT MODAL
+  // CREATE SCHEDULE
   // =========================================
 
   const handleOpenCreate = () => {
-    setEditingSchedule(null);
-    setIsFormOpen(true);
+    setIsCreateModalOpen(true);
   };
 
-  const handleOpenEdit = (schedule) => {
-    setEditingSchedule(schedule);
-    setIsFormOpen(true);
-  };
+  const handleCreateSchedule = async (payload) => {
+    await createMutation.mutateAsync(payload);
 
-  // =========================================
-  // CREATE / UPDATE SCHEDULE
-  // =========================================
+    setIsCreateModalOpen(false);
 
-  const handleFormSubmit = async (payload) => {
-    if (editingSchedule) {
-      await updateMutation.mutateAsync({
-        scheduleId: editingSchedule.id,
-        payload,
-      });
-
-      setIsFormOpen(false);
-      setEditingSchedule(null);
-
-      setToast({
-        type: "success",
-        title: "Schedule updated",
-        message: `"${payload.name}" was updated successfully.`,
-      });
-    } else {
-      await createMutation.mutateAsync(payload);
-
-      setIsFormOpen(false);
-
-      setToast({
-        type: "success",
-        title: "Schedule created",
-        message: `"${payload.name}" was created with ${payload.planned_days_count} shooting days.`,
-      });
-    }
+    setToast({
+      type: "success",
+      title: "Schedule created",
+      message: `"${payload.name}" was created with ${payload.planned_days_count} shooting days.`,
+    });
   };
 
   // =========================================
@@ -323,8 +297,8 @@ function ScheduleDashboardContent({
 
       {isLoading && !data && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {[1, 2, 3, 4].map((idx) => (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {[1, 2, 3].map((idx) => (
               <div
                 key={idx}
                 className="h-24 animate-pulse rounded-2xl border border-border bg-card"
@@ -395,28 +369,30 @@ function ScheduleDashboardContent({
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(event) =>
+                  setSearchQuery(event.target.value)
+                }
                 placeholder="Search schedules by name or notes..."
                 className="h-9 w-full rounded-xl border border-input bg-background pr-3.5 pl-9 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {STATUS_FILTER_OPTIONS.map((opt) => {
-                const active = statusFilter === opt.key;
+              {STATUS_FILTER_OPTIONS.map((option) => {
+                const active = statusFilter === option.key;
 
                 return (
                   <button
-                    key={opt.key}
+                    key={option.key}
                     type="button"
-                    onClick={() => setStatusFilter(opt.key)}
+                    onClick={() => setStatusFilter(option.key)}
                     className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors ${
                       active
                         ? "bg-blue-600 text-white"
                         : "border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
                     }`}
                   >
-                    {opt.label}
+                    {option.label}
                   </button>
                 );
               })}
@@ -477,8 +453,9 @@ function ScheduleDashboardContent({
                   key={schedule.id}
                   schedule={schedule}
                   isReadOnly={isReadOnly}
-                  onView={(item) => navigate(`/schedule/${item.id}`)}
-                  onEdit={handleOpenEdit}
+                  onView={(item) =>
+                    navigate(`/schedule/${item.id}`)
+                  }
                   onDelete={(item) =>
                     setConfirmState({
                       action: "delete",
@@ -492,23 +469,17 @@ function ScheduleDashboardContent({
         </>
       )}
 
-      {/* Create / Edit Modal */}
+      {/* Create Schedule Modal */}
 
       <ScheduleFormModal
-        isOpen={isFormOpen}
-        schedule={editingSchedule}
+        isOpen={isCreateModalOpen}
+        schedule={null}
         productionName={productionName}
-        isSubmitting={
-          createMutation.isPending || updateMutation.isPending
-        }
-        onSubmit={handleFormSubmit}
+        isSubmitting={createMutation.isPending}
+        onSubmit={handleCreateSchedule}
         onClose={() => {
-          if (
-            !createMutation.isPending &&
-            !updateMutation.isPending
-          ) {
-            setIsFormOpen(false);
-            setEditingSchedule(null);
+          if (!createMutation.isPending) {
+            setIsCreateModalOpen(false);
           }
         }}
       />
@@ -567,8 +538,7 @@ export default function ScheduleDashboard() {
           </h1>
 
           <p className="mt-1.5 text-sm text-muted-foreground">
-            Select or create a production first using the top Production
-            Switcher to manage its schedules.
+            Select or create a production first to manage its schedules.
           </p>
 
           <Link
