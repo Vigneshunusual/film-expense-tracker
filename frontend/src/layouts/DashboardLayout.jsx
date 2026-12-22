@@ -385,10 +385,7 @@ function DashboardLayout() {
 
   const normalizedPath = location.pathname.replace(/\/+$/, "") || "/"
 
-  const showProductionSelector =
-    normalizedPath !== "/productions" &&
-    !normalizedPath.startsWith("/productions/") &&
-    normalizedPath !== "/budgets"
+  const showProductionSelector = normalizedPath === "/dashboard";
 
   const showNoProductionNotice =
     isProductionMenuOpen &&
