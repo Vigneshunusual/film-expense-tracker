@@ -16,6 +16,8 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Trash2,
+  X,
 } from "lucide-react";
 
 import ProductionToast from "../../components/productions/shared/ProductionToast";
@@ -26,6 +28,7 @@ import ScheduleSummaryTab from "../../components/schedules/ScheduleSummaryTab";
 import { useAuth } from "../../context/AuthContext";
 import {
   useAddExtensionDays,
+  useDeleteShootingDay,
   useScheduleDetail,
   useScheduleEstimateSummary,
   useUpdateSchedule,
@@ -61,6 +64,7 @@ function ScheduleDetailsContent({
   const [isEditScheduleOpen, setIsEditScheduleOpen] = useState(false);
   const [isExtensionModalOpen, setIsExtensionModalOpen] = useState(false);
   const [editingDay, setEditingDay] = useState(null);
+  const [deletingDay, setDeletingDay] = useState(null);
   const [toast, setToast] = useState(null);
 
   const {
@@ -88,6 +92,11 @@ function ScheduleDetailsContent({
   );
 
   const updateDayMutation = useUpdateShootingDay(
+    productionId,
+    scheduleId
+  );
+
+  const deleteDayMutation = useDeleteShootingDay(
     productionId,
     scheduleId
   );
@@ -162,6 +171,35 @@ function ScheduleDetailsContent({
       title: `Day ${updated.day_number} updated`,
       message: "Shooting day details saved.",
     });
+  };
+
+  const handleDeleteShootingDay = async () => {
+    if (!deletingDay || deleteDayMutation.isPending) {
+      return;
+    }
+
+    const dayNumber = deletingDay.day_number;
+
+    try {
+      await deleteDayMutation.mutateAsync(deletingDay.id);
+
+      setDeletingDay(null);
+
+      setToast({
+        type: "success",
+        title: "Shooting day deleted",
+        message: `Day ${dayNumber} was deleted successfully.`,
+      });
+    } catch (error) {
+      setToast({
+        type: "error",
+        title: "Unable to delete shooting day",
+        message: extractApiErrorMessage(
+          error,
+          "This shooting day cannot be deleted because it may contain estimates or financial history."
+        ),
+      });
+    }
   };
 
   if (!authLoading && !canViewByRole) {
@@ -283,7 +321,6 @@ function ScheduleDetailsContent({
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
-      {/* Breadcrumb */}
       <nav
         aria-label="Schedule breadcrumb"
         className="flex items-center gap-1.5 text-sm text-muted-foreground"
@@ -302,7 +339,6 @@ function ScheduleDetailsContent({
         </span>
       </nav>
 
-      {/* Schedule Header */}
       <header className="rounded-2xl border border-slate-200/90 bg-card p-5 shadow-xs dark:border-slate-800 sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0 space-y-2">
@@ -384,7 +420,6 @@ function ScheduleDetailsContent({
                     size={15}
                     className="text-blue-600 dark:text-blue-400"
                   />
-
                   <span>Edit Schedule</span>
                 </button>
 
@@ -408,7 +443,6 @@ function ScheduleDetailsContent({
         )}
       </header>
 
-      {/* Read-Only Banner */}
       {!authLoading && isReadOnly && (
         <div className="flex items-center gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/[0.08] px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
           <Lock size={16} className="shrink-0" />
@@ -425,7 +459,6 @@ function ScheduleDetailsContent({
         </div>
       )}
 
-      {/* Tabs */}
       <div className="border-b border-border">
         <div
           className="flex items-center gap-6"
@@ -466,7 +499,6 @@ function ScheduleDetailsContent({
         </div>
       </div>
 
-      {/* Shooting Days Tab */}
       {activeTab === "days" ? (
         <section
           id="schedule-days-panel"
@@ -502,17 +534,37 @@ function ScheduleDetailsContent({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="w-full min-w-[900px] table-fixed text-left text-sm">
+                <colgroup>
+                  <col className="w-[18%]" />
+                  <col className="w-[22%]" />
+                  <col className="w-[18%]" />
+                  <col className="w-[20%]" />
+                  <col className="w-[22%]" />
+                </colgroup>
+
                 <thead className="border-b border-border bg-slate-50/90 text-xs font-semibold uppercase tracking-wide text-muted-foreground dark:bg-slate-900/50">
                   <tr>
-                    <th className="px-5 py-3.5">Day</th>
-                    <th className="px-5 py-3.5">Shooting Date</th>
-                    <th className="px-5 py-3.5">Status</th>
-                    <th className="px-5 py-3.5 text-right">
+                    <th className="px-5 py-3.5 text-left">
+                      Day
+                    </th>
+
+                    <th className="px-5 py-3.5 text-left">
+                      Shooting Date
+                    </th>
+
+                    <th className="px-5 py-3.5 text-left">
+                      Status
+                    </th>
+
+                    <th className="px-5 py-3.5 text-center">
                       Estimated Total
                     </th>
-                    <th className="px-5 py-3.5 text-right">
-                      Actions
+
+                    <th className="px-5 py-3.5 text-center">
+                        <span className="relative left-10 inline-block">
+                             Actions
+                        </span>
                     </th>
                   </tr>
                 </thead>
@@ -523,12 +575,17 @@ function ScheduleDetailsContent({
                       day.status
                     );
 
+                    const dayEstimate = Number(day.estimated_total || 0);
+                    const canDeleteDay =
+                      Number.isFinite(dayEstimate) &&
+                      dayEstimate === 0;
+
                     return (
                       <tr
                         key={day.id}
                         className="transition-colors hover:bg-accent/40"
                       >
-                        <td className="px-5 py-3.5">
+                        <td className="px-5 py-3.5 text-left">
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-foreground">
                               Day {day.day_number}
@@ -551,14 +608,14 @@ function ScheduleDetailsContent({
                           )}
                         </td>
 
-                        <td className="px-5 py-3.5 text-muted-foreground">
+                        <td className="px-5 py-3.5 text-left text-muted-foreground">
                           {formatScheduleDateWithWeekday(
                             day.shoot_date,
                             "Date not scheduled"
                           )}
                         </td>
 
-                        <td className="px-5 py-3.5">
+                        <td className="px-5 py-3.5 text-left">
                           <span
                             className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${dayStatusMeta.badgeClass}`}
                           >
@@ -566,19 +623,19 @@ function ScheduleDetailsContent({
                           </span>
                         </td>
 
-                        <td className="px-5 py-3.5 text-right font-semibold tabular-nums text-foreground">
+                        <td className="px-5 py-3.5 text-center   font-semibold tabular-nums text-foreground">
                           {formatScheduleInr(day.estimated_total)}
                         </td>
 
-                        <td className="px-5 py-3.5">
-                          <div className="flex items-center justify-end gap-2">
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                             {!isReadOnly && (
                               <button
                                 type="button"
                                 onClick={() => setEditingDay(day)}
                                 aria-label={`Edit Day ${day.day_number}`}
                                 title={`Edit Day ${day.day_number}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                               >
                                 <Pencil size={14} />
                               </button>
@@ -591,11 +648,31 @@ function ScheduleDetailsContent({
                                   `/schedule/${schedule.id}/days/${day.id}`
                                 )
                               }
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:border-blue-400/30 dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white"
+                              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:border-blue-400/30 dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white"
                             >
                               <span>Open</span>
                               <ArrowRight size={13} />
                             </button>
+
+                            {!isReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingDay(day)}
+                                disabled={
+                                  !canDeleteDay ||
+                                  deleteDayMutation.isPending
+                                }
+                                aria-label={`Delete Day ${day.day_number}`}
+                                title={
+                                  canDeleteDay
+                                    ? `Delete Day ${day.day_number}`
+                                    : "Only days with ₹0 estimated total can be deleted"
+                                }
+                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-background text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-35 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -622,7 +699,104 @@ function ScheduleDetailsContent({
         </section>
       )}
 
-      {/* Edit Schedule Modal */}
+      {deletingDay && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 px-4 py-6 backdrop-blur-[2px]"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              !deleteDayMutation.isPending
+            ) {
+              setDeletingDay(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-shooting-day-title"
+            aria-describedby="delete-shooting-day-description"
+            className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400">
+                  <Trash2 size={20} />
+                </div>
+
+                <div>
+                  <h2
+                    id="delete-shooting-day-title"
+                    className="text-lg font-semibold text-foreground"
+                  >
+                    Delete Day {deletingDay.day_number}?
+                  </h2>
+
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Permanently remove this shooting day
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setDeletingDay(null)}
+                disabled={deleteDayMutation.isPending}
+                aria-label="Close confirmation"
+                className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p
+              id="delete-shooting-day-description"
+              className="mt-5 text-sm leading-6 text-muted-foreground"
+            >
+              Are you sure you want to delete Day{" "}
+              {deletingDay.day_number}? This will permanently remove the
+              shooting day and automatically renumber the remaining days..
+            </p>
+
+            <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-3 text-xs leading-5 text-amber-800 dark:text-amber-300">
+                A shooting day cannot be deleted if it contains saved estimates,
+                shared costs, or financial records.
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeletingDay(null)}
+                disabled={deleteDayMutation.isPending}
+                className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDeleteShootingDay}
+                disabled={deleteDayMutation.isPending}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {deleteDayMutation.isPending ? (
+                  <>
+                    <RefreshCw size={14} className="animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    Delete Day
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ScheduleFormModal
         isOpen={isEditScheduleOpen}
         schedule={schedule}
@@ -638,7 +812,6 @@ function ScheduleDetailsContent({
         }}
       />
 
-      {/* Add Extension Days Modal */}
       <AddExtensionDaysModal
         isOpen={isExtensionModalOpen}
         scheduleName={schedule.name}
@@ -653,7 +826,6 @@ function ScheduleDetailsContent({
         }}
       />
 
-      {/* Quick Edit Shooting Day Modal */}
       <EditShootingDayModal
         isOpen={Boolean(editingDay)}
         day={editingDay}

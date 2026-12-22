@@ -176,6 +176,22 @@ export const updateShootingDay = async (
 };
 
 // =========================================
+// DELETE SHOOTING DAY
+// =========================================
+
+export const deleteShootingDay = async (
+  productionId,
+  scheduleId,
+  dayId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
 // GET SCHEDULE ESTIMATE SUMMARY
 // =========================================
 

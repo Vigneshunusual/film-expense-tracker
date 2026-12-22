@@ -50,6 +50,7 @@ from .services import (
     delete_estimate_item,
     delete_production_custom_subcategory,
     delete_schedule,
+    delete_shooting_day,
     delete_shared_cost,
     get_day_department_estimate,
     get_schedule_detail,
@@ -393,22 +394,32 @@ class ShootingDayDetailView(APIView):
     """
     GET: Retrieve Shooting Day overview (Shooting Info + Department Estimates).
     PATCH: Update optional shoot_date (including clearing to null), status, or notes.
+    DELETE: Safely delete an unused shooting day.
     """
 
     permission_classes = [IsAuthenticated, CanManageProductionSchedule]
 
     def get(self, request, production_id, schedule_id, day_id):
         organization = _get_request_organization(request)
-        data = get_shooting_day_detail(production_id, schedule_id, day_id, organization)
+        data = get_shooting_day_detail(
+            production_id,
+            schedule_id,
+            day_id,
+            organization,
+        )
         serializer = ShootingDayDetailOutputSerializer(data)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def patch(self, request, production_id, schedule_id, day_id):
         organization = _get_request_organization(request)
-        serializer = ShootingDayUpdateSerializer(data=request.data, partial=True)
+        serializer = ShootingDayUpdateSerializer(
+            data=request.data,
+            partial=True,
+        )
         serializer.is_valid(raise_exception=True)
 
         shoot_date_provided = "shoot_date" in request.data
+
         data = update_shooting_day(
             production_id,
             schedule_id,
@@ -421,8 +432,22 @@ class ShootingDayDetailView(APIView):
             reason=serializer.validated_data.get("reason", ""),
             user=request.user,
         )
+
         out = ShootingDayDetailOutputSerializer(data)
         return Response(out.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, production_id, schedule_id, day_id):
+        organization = _get_request_organization(request)
+
+        delete_shooting_day(
+            production_id,
+            schedule_id,
+            day_id,
+            organization,
+            user=request.user,
+        )
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ShootingDayInfoUpdateView(APIView):

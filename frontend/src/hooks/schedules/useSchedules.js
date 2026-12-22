@@ -4,6 +4,7 @@ import {
   addExtensionShootingDays,
   createSchedule,
   deleteSchedule,
+  deleteShootingDay,
   getScheduleDetail,
   getScheduleEstimateSummary,
   listProductionSchedules,
@@ -25,7 +26,8 @@ export function useScheduleList(productionId) {
     queryFn: ({ signal }) =>
       listProductionSchedules(normalizedProductionId, { signal }),
 
-    enabled: Number.isFinite(normalizedProductionId) &&
+    enabled:
+      Number.isFinite(normalizedProductionId) &&
       normalizedProductionId > 0,
   });
 }
@@ -260,6 +262,47 @@ export function useUpdateShootingDay(productionId, scheduleId) {
           ),
         });
       }
+    },
+  });
+}
+
+// =========================================
+// DELETE SHOOTING DAY
+// =========================================
+
+export function useDeleteShootingDay(productionId, scheduleId) {
+  const queryClient = useQueryClient();
+  const normalizedProductionId = Number(productionId);
+  const normalizedScheduleId = Number(scheduleId);
+
+  return useMutation({
+    mutationFn: (dayId) =>
+      deleteShootingDay(
+        normalizedProductionId,
+        normalizedScheduleId,
+        dayId
+      ),
+
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.list(normalizedProductionId),
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.detail(
+            normalizedProductionId,
+            normalizedScheduleId
+          ),
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.estimateSummary(
+            normalizedProductionId,
+            normalizedScheduleId
+          ),
+        }),
+      ]);
     },
   });
 }

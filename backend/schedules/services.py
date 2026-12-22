@@ -2050,7 +2050,85 @@ def get_shooting_day_detail(production_id, schedule_id, day_id, organization):
         "updated_at": day.updated_at,
     }
 
+@transaction.atomic
+def delete_shooting_day(
+    production_id,
+    schedule_id,
+    day_id,
+    organization,
+    *,
+    user=None,
+):
+    """
+    Safely delete an unused shooting day.
 
+    A shooting day can only be deleted when it has no estimate items,
+    shared-cost allocations, or estimate revision history.
+
+    Remaining shooting days are renumbered sequentially.
+    """
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+
+    day = _get_shooting_day_or_404(
+        schedule,
+        day_id,
+        lock=True,
+    )
+
+    # Prevent deletion when estimate items exist, including zero-value items.
+    has_estimate_items = ScheduleEstimateItem.objects.filter(
+        subcategory__day_department__shooting_day=day
+    ).exists()
+
+    # Preserve shared-cost allocation records.
+    has_shared_cost_allocations = ScheduleSharedCostAllocation.objects.filter(
+        shooting_day=day
+    ).exists()
+
+    # Preserve all historical estimate revisions.
+    has_revision_history = ScheduleEstimateRevision.objects.filter(
+        shooting_day=day
+    ).exists()
+
+    if (
+        has_estimate_items
+        or has_shared_cost_allocations
+        or has_revision_history
+    ):
+        raise _validation_error(
+            f"Day {day.day_number} cannot be deleted because it contains "
+            "estimate items, shared costs, or financial history.",
+            code="SHOOTING_DAY_HAS_FINANCIAL_HISTORY",
+        )
+
+    day.delete()
+
+    # Renumber the remaining days sequentially.
+    remaining_days = list(
+        ShootingDay.objects.filter(schedule=schedule).order_by(
+            "day_number",
+            "id",
+        )
+    )
+
+    for new_number, remaining_day in enumerate(
+        remaining_days,
+        start=1,
+    ):
+        if remaining_day.day_number != new_number:
+            remaining_day.day_number = new_number
+            remaining_day.save(
+                update_fields=["day_number", "updated_at"]
+            )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    
 @transaction.atomic
 def update_shooting_day_info(
     production_id,
