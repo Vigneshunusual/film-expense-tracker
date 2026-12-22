@@ -25,9 +25,9 @@ export default function ScheduleSummaryCards({
       subtitle: `All schedules for ${productionName}`,
       icon: Calendar,
       cardClass:
-        "border-l-4 border-l-violet-600 border-violet-500/20 bg-violet-500/[0.05]",
+        "border-slate-200/80 border-l-4 border-l-blue-600 bg-blue-500/[0.04] dark:border-slate-700/70 dark:border-l-blue-500",
       iconWrapClass:
-        "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+        "bg-blue-500/15 text-blue-600 dark:text-blue-400",
     },
     {
       label: "Active Schedules",
@@ -45,9 +45,9 @@ export default function ScheduleSummaryCards({
       subtitle: "Yet to start",
       icon: CalendarDays,
       cardClass:
-        "border-l-4 border-l-blue-500 border-blue-500/20 bg-blue-500/[0.05]",
+        "border-slate-200/80 border-l-4 border-l-sky-500 bg-sky-500/[0.04] dark:border-slate-700/70 dark:border-l-sky-400",
       iconWrapClass:
-        "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+        "bg-sky-500/15 text-sky-600 dark:text-sky-400",
     },
     {
       label: "Completed Schedules",
@@ -55,9 +55,9 @@ export default function ScheduleSummaryCards({
       subtitle: "Finished shooting",
       icon: CheckCircle2,
       cardClass:
-        "border-l-4 border-l-slate-400 border-border bg-muted/40 dark:border-l-slate-500",
+        "border-l-4 border-l-slate-400 border-border bg-slate-500/[0.04] dark:border-l-slate-500",
       iconWrapClass:
-        "bg-muted text-muted-foreground",
+        "bg-slate-500/12 text-slate-600 dark:text-slate-400",
     },
   ];
 

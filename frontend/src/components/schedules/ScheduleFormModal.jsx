@@ -213,7 +213,7 @@ function ScheduleFormModalInner({
               }}
               placeholder="e.g., Schedule 1 - Mumbai Leg"
               disabled={isSubmitting}
-              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-violet-600 focus:ring-2 focus:ring-violet-600/20"
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
 
             {fieldErrors.name && (
@@ -253,7 +253,7 @@ function ScheduleFormModalInner({
                     }
                   }}
                   disabled={isSubmitting}
-                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-violet-600 focus:ring-2 focus:ring-violet-600/20"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
 
                 {fieldErrors.planned_days_count && (
@@ -277,7 +277,7 @@ function ScheduleFormModalInner({
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
                 disabled={isSubmitting}
-                className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-violet-600 focus:ring-2 focus:ring-violet-600/20"
+                className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
               >
                 {statusOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -311,7 +311,7 @@ function ScheduleFormModalInner({
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Optional unit details, location block, or schedule notes..."
               disabled={isSubmitting}
-              className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-violet-600 focus:ring-2 focus:ring-violet-600/20"
+              className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
 
@@ -330,7 +330,7 @@ function ScheduleFormModalInner({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-violet-700 disabled:opacity-50"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
             >
               {isSubmitting && (
                 <Loader2 size={15} className="animate-spin" />

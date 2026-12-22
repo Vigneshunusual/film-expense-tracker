@@ -296,7 +296,7 @@ function ScheduleDashboardContent({
             <button
               type="button"
               onClick={handleOpenCreate}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-violet-700"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
             >
               <Plus size={16} />
               <span>Create Schedule</span>
@@ -397,7 +397,7 @@ function ScheduleDashboardContent({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search schedules by name or notes..."
-                className="h-9 w-full rounded-xl border border-input bg-background pr-3.5 pl-9 text-sm text-foreground outline-none transition-colors focus:border-violet-600 focus:ring-2 focus:ring-violet-600/20"
+                className="h-9 w-full rounded-xl border border-input bg-background pr-3.5 pl-9 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
               />
             </div>
 
@@ -412,7 +412,7 @@ function ScheduleDashboardContent({
                     onClick={() => setStatusFilter(opt.key)}
                     className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors ${
                       active
-                        ? "bg-violet-600 text-white"
+                        ? "bg-blue-600 text-white"
                         : "border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
                     }`}
                   >
@@ -427,7 +427,7 @@ function ScheduleDashboardContent({
 
           {filteredSchedules.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border bg-card p-10 text-center shadow-xs">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
                 <CalendarDays size={22} />
               </div>
 
@@ -447,7 +447,7 @@ function ScheduleDashboardContent({
                 <button
                   type="button"
                   onClick={handleOpenCreate}
-                  className="mt-5 inline-flex h-9 items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
+                  className="mt-5 inline-flex h-9 items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
                 >
                   <Plus size={15} />
                   <span>Create Schedule</span>
@@ -520,7 +520,7 @@ function ScheduleDashboardContent({
         title="Delete Schedule?"
         description={
           `Delete "${confirmState?.schedule?.name}" permanently? ` +
-          "Only empty Draft or Planned schedules without estimate records or revision history can be deleted."
+          "Only empty Planned schedules without estimate records, shared costs, or revision history can be deleted."
         }
         confirmLabel="Delete Schedule"
         variant="danger"
@@ -573,7 +573,7 @@ export default function ScheduleDashboard() {
 
           <Link
             to="/productions"
-            className="mt-5 inline-flex h-9 items-center justify-center rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
+            className="mt-5 inline-flex h-9 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
           >
             Go to Productions
           </Link>
