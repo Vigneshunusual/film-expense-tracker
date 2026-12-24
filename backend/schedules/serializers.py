@@ -220,6 +220,7 @@ class ScheduleSummaryOutputSerializer(serializers.Serializer):
     cancelled_historical_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+    can_delete = serializers.BooleanField()
 
 
 class ScheduleListResponseSerializer(serializers.Serializer):

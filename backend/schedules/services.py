@@ -1296,8 +1296,38 @@ def _compute_schedule_metrics(schedule):
         "summary_by_department": dept_summary_list,
     }
 
+def _schedule_has_financial_history(schedule):
+    """
+    Return True when a schedule contains estimate items,
+    shared costs, or estimate revision history.
+
+    Even zero-value estimate items count as financial history.
+    """
+    has_estimate_items = ScheduleEstimateItem.objects.filter(
+        subcategory__day_department__shooting_day__schedule=schedule
+    ).exists()
+
+    has_shared_costs = schedule.shared_costs.exists()
+
+    has_revision_history = schedule.estimate_revisions.exists()
+
+    return (
+        has_estimate_items
+        or has_shared_costs
+        or has_revision_history
+    )
+
+
 
 def _serialize_schedule_summary(schedule, metrics):
+    can_delete = (
+        schedule.status in {
+            Schedule.Status.DRAFT,
+            Schedule.Status.PLANNED,
+        }
+        and not _schedule_has_financial_history(schedule)
+    )
+
     return {
         "id": schedule.id,
         "production_id": schedule.production_id,
@@ -1314,6 +1344,7 @@ def _serialize_schedule_summary(schedule, metrics):
         "cancelled_historical_total": metrics["cancelled_historical_total"],
         "created_at": schedule.created_at,
         "updated_at": schedule.updated_at,
+        "can_delete": can_delete,
     }
 
 
@@ -1354,6 +1385,14 @@ def get_schedule_detail(production_id, schedule_id, organization):
         Schedule.Status.COMPLETED,
         Schedule.Status.ARCHIVED,
     }
+
+    can_delete = (
+        schedule.status in {
+            Schedule.Status.DRAFT,
+            Schedule.Status.PLANNED,
+        }
+        and not _schedule_has_financial_history(schedule)
+    )
 
     payload = _serialize_schedule_summary(schedule, metrics)
     payload.update(

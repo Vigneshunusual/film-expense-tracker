@@ -27,19 +27,11 @@ import {
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 
-// =========================================
-// STATUS FILTER OPTIONS
-// =========================================
-
 const STATUS_FILTER_OPTIONS = [
   { key: "ALL", label: "All" },
   { key: "ACTIVE", label: "Active" },
   { key: "PLANNED", label: "Planned" },
 ];
-
-// =========================================
-// SCHEDULE DASHBOARD CONTENT
-// =========================================
 
 function ScheduleDashboardContent({
   selectedProduction,
@@ -49,9 +41,7 @@ function ScheduleDashboardContent({
   const navigate = useNavigate();
   const productionId = selectedProduction.id;
 
-  // =========================================
-  // ROLE PERMISSIONS
-  // =========================================
+  // Role permissions
 
   const canViewByRole =
     userRole === "OWNER" ||
@@ -61,9 +51,7 @@ function ScheduleDashboardContent({
   const canEditByRole =
     userRole === "OWNER" || userRole === "MANAGER";
 
-  // =========================================
-  // LOCAL STATE
-  // =========================================
+  // Local state
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -73,9 +61,7 @@ function ScheduleDashboardContent({
   const [confirmState, setConfirmState] = useState(null);
   const [toast, setToast] = useState(null);
 
-  // =========================================
-  // SCHEDULE QUERY
-  // =========================================
+  // Schedule query
 
   const {
     data,
@@ -85,16 +71,12 @@ function ScheduleDashboardContent({
     refetch,
   } = useScheduleList(productionId);
 
-  // =========================================
-  // SCHEDULE MUTATIONS
-  // =========================================
+  // Schedule mutations
 
   const createMutation = useCreateSchedule(productionId);
   const deleteMutation = useDeleteSchedule(productionId);
 
-  // =========================================
-  // SCHEDULE DATA
-  // =========================================
+  // Schedule data
 
   const schedules = useMemo(
     () => (Array.isArray(data?.schedules) ? data.schedules : []),
@@ -127,9 +109,7 @@ function ScheduleDashboardContent({
       )
     : "";
 
-  // =========================================
-  // SEARCH & FILTER
-  // =========================================
+  // Search and filters
 
   const filteredSchedules = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -150,9 +130,7 @@ function ScheduleDashboardContent({
     });
   }, [schedules, searchQuery, statusFilter]);
 
-  // =========================================
-  // CREATE SCHEDULE
-  // =========================================
+  // Create schedule
 
   const handleOpenCreate = () => {
     setIsCreateModalOpen(true);
@@ -170,14 +148,19 @@ function ScheduleDashboardContent({
     });
   };
 
-  // =========================================
-  // DELETE SCHEDULE
-  // =========================================
+  // Delete schedule
 
   const handleConfirmDelete = async () => {
     if (!confirmState) return;
 
     const schedule = confirmState.schedule;
+
+    // Frontend protection.
+    // Backend also validates this independently.
+
+    if (!schedule.can_delete) {
+      return;
+    }
 
     try {
       await deleteMutation.mutateAsync(schedule.id);
@@ -203,9 +186,7 @@ function ScheduleDashboardContent({
     }
   };
 
-  // =========================================
-  // ACCESS RESTRICTION
-  // =========================================
+  // Access restriction
 
   if (!authLoading && !canViewByRole) {
     return (
@@ -229,9 +210,7 @@ function ScheduleDashboardContent({
     );
   }
 
-  // =========================================
-  // DASHBOARD
-  // =========================================
+  // Dashboard
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
@@ -357,7 +336,7 @@ function ScheduleDashboardContent({
             schedules={schedules}
           />
 
-          {/* Search & Status Filter */}
+          {/* Search and Status Filter */}
 
           <div className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-xs lg:flex-row lg:items-center lg:justify-between">
             <div className="relative flex-1 lg:max-w-sm">
@@ -490,12 +469,16 @@ function ScheduleDashboardContent({
         isOpen={Boolean(confirmState)}
         title="Delete Schedule?"
         description={
-          `Delete "${confirmState?.schedule?.name}" permanently? ` +
-          "Only empty Planned schedules without estimate records, shared costs, or revision history can be deleted."
+          confirmState?.schedule?.can_delete
+            ? `Do you want to delete "${confirmState.schedule.name}" permanently? `
+            : ` "${confirmState?.schedule?.name}" cannot be deleted because it contains estimate items, shared costs, revision history, or its status does not allow deletion.`
         }
         confirmLabel="Delete Schedule"
         variant="danger"
         isProcessing={deleteMutation.isPending}
+        isConfirmDisabled={
+          !confirmState?.schedule?.can_delete
+        }
         onConfirm={handleConfirmDelete}
         onCancel={() => {
           if (!deleteMutation.isPending) {
@@ -513,10 +496,6 @@ function ScheduleDashboardContent({
     </div>
   );
 }
-
-// =========================================
-// SCHEDULE DASHBOARD PAGE
-// =========================================
 
 export default function ScheduleDashboard() {
   const { selectedProduction } = useOutletContext() || {};
