@@ -21,6 +21,32 @@ const EDIT_STATUS_OPTIONS = [
 ];
 
 // =========================================
+// SCHEDULE NAME VALIDATION
+// =========================================
+
+const validateScheduleName = (value) => {
+  const trimmedName = value.trim();
+
+  if (!trimmedName) {
+    return "Schedule name is required.";
+  }
+
+  if (trimmedName.length < 2) {
+    return "Schedule name must contain at least 2 characters.";
+  }
+
+  if (!/[\p{L}\p{N}]/u.test(trimmedName)) {
+    return "Schedule name must contain at least one letter or number.";
+  }
+
+  if (trimmedName.length > 150) {
+    return "Schedule name cannot exceed 150 characters.";
+  }
+
+  return "";
+};
+
+// =========================================
 // SCHEDULE FORM MODAL
 // =========================================
 
@@ -36,9 +62,11 @@ function ScheduleFormModalInner({
 
   // Original values for change detection
   const initialName = schedule?.name || "";
+
   const initialPlannedDaysCount = String(
     schedule?.shooting_days_count ?? 7
   );
+
   const initialStatus = schedule?.status || "PLANNED";
   const initialNotes = schedule?.notes || "";
 
@@ -110,10 +138,14 @@ function ScheduleFormModalInner({
     const trimmedName = name.trim();
     const nextFieldErrors = {};
 
-    if (!trimmedName) {
-      nextFieldErrors.name = "Schedule name is required.";
+    // Validate schedule name
+    const nameError = validateScheduleName(name);
+
+    if (nameError) {
+      nextFieldErrors.name = nameError;
     }
 
+    // Validate planned shooting days during creation
     if (!isEdit) {
       const daysNum = Number(plannedDaysCount);
 
@@ -273,6 +305,7 @@ function ScheduleFormModalInner({
             {fieldErrors.name && (
               <p
                 id="schedule-name-error"
+                role="alert"
                 className="mt-1 text-xs text-destructive"
               >
                 {fieldErrors.name}
@@ -312,7 +345,10 @@ function ScheduleFormModalInner({
                 />
 
                 {fieldErrors.planned_days_count && (
-                  <p className="mt-1 text-xs text-destructive">
+                  <p
+                    role="alert"
+                    className="mt-1 text-xs text-destructive"
+                  >
                     {fieldErrors.planned_days_count}
                   </p>
                 )}
@@ -349,7 +385,10 @@ function ScheduleFormModalInner({
               </select>
 
               {fieldErrors.status && (
-                <p className="mt-1 text-xs text-destructive">
+                <p
+                  role="alert"
+                  className="mt-1 text-xs text-destructive"
+                >
                   {fieldErrors.status}
                 </p>
               )}
@@ -381,7 +420,10 @@ function ScheduleFormModalInner({
             />
 
             {fieldErrors.notes && (
-              <p className="mt-1 text-xs text-destructive">
+              <p
+                role="alert"
+                className="mt-1 text-xs text-destructive"
+              >
                 {fieldErrors.notes}
               </p>
             )}

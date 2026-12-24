@@ -7,6 +7,7 @@ import api from "./api";
 export const scheduleKeys = {
   all: ["schedules"],
 
+  // Schedule list
   list: (productionId, includeArchived = false) => [
     "schedules",
     "list",
@@ -14,6 +15,7 @@ export const scheduleKeys = {
     includeArchived,
   ],
 
+  // Schedule detail
   detail: (productionId, scheduleId) => [
     "schedules",
     "detail",
@@ -21,6 +23,7 @@ export const scheduleKeys = {
     scheduleId,
   ],
 
+  // Schedule estimate summary
   estimateSummary: (productionId, scheduleId) => [
     "schedules",
     "estimate-summary",
@@ -28,6 +31,7 @@ export const scheduleKeys = {
     scheduleId,
   ],
 
+  // Shooting day detail
   dayDetail: (productionId, scheduleId, dayId) => [
     "schedules",
     "day-detail",
@@ -36,12 +40,50 @@ export const scheduleKeys = {
     dayId,
   ],
 
+  // Schedule revisions
   revisions: (productionId, scheduleId, filters = {}) => [
     "schedules",
     "revisions",
     productionId,
     scheduleId,
     filters,
+  ],
+
+  // Screen 4 — Global schedule library
+  library: () => [
+    "schedules",
+    "library",
+  ],
+
+  // Screen 4 — Available departments
+  availableDepartments: (productionId, search = "") => [
+    "schedules",
+    "available-departments",
+    productionId,
+    search,
+  ],
+
+  // Screen 4 — Department estimate detail
+  dayDeptEstimate: (
+    productionId,
+    scheduleId,
+    dayId,
+    dayDeptId
+  ) => [
+    "schedules",
+    "day-department-estimate",
+    productionId,
+    scheduleId,
+    dayId,
+    dayDeptId,
+  ],
+
+  // Screen 4 — Shared costs
+  sharedCosts: (productionId, scheduleId) => [
+    "schedules",
+    "shared-costs",
+    productionId,
+    scheduleId,
   ],
 };
 
@@ -85,7 +127,10 @@ export const getScheduleDetail = async (
 // CREATE SCHEDULE
 // =========================================
 
-export const createSchedule = async (productionId, scheduleData) => {
+export const createSchedule = async (
+  productionId,
+  scheduleData
+) => {
   const response = await api.post(
     `/productions/${productionId}/schedules/`,
     scheduleData
@@ -115,7 +160,10 @@ export const updateSchedule = async (
 // DELETE SCHEDULE
 // =========================================
 
-export const deleteSchedule = async (productionId, scheduleId) => {
+export const deleteSchedule = async (
+  productionId,
+  scheduleId
+) => {
   const response = await api.delete(
     `/productions/${productionId}/schedules/${scheduleId}/`
   );

@@ -1,4 +1,6 @@
+import re
 from decimal import Decimal
+
 
 from rest_framework import serializers
 
@@ -228,6 +230,24 @@ class ScheduleListResponseSerializer(serializers.Serializer):
     is_read_only = serializers.BooleanField()
     schedules = ScheduleSummaryOutputSerializer(many=True)
 
+# ============================================================
+# SCHEDULE NAME VALIDATION
+# ============================================================
+
+def validate_schedule_name(value):
+    value = value.strip()
+
+    if len(value) < 2:
+        raise serializers.ValidationError(
+            "Schedule name must contain at least 2 characters."
+        )
+
+    if not re.search(r"[^\W_]", value, flags=re.UNICODE):
+        raise serializers.ValidationError(
+            "Schedule name must contain at least one letter or number."
+        )
+    return value
+
 
 class ScheduleCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, trim_whitespace=True)
@@ -252,6 +272,8 @@ class ScheduleCreateSerializer(serializers.Serializer):
         allow_blank=True,
         default="",
     )
+    def validate_name(self, value):
+        return validate_schedule_name(value)
 
 
 class ScheduleUpdateSerializer(serializers.Serializer):
@@ -267,6 +289,8 @@ class ScheduleUpdateSerializer(serializers.Serializer):
         required=False,
     )
     notes = serializers.CharField(required=False, allow_blank=True)
+    def validate_name(self, value):
+        return validate_schedule_name(value)
 
 
 class ScheduleDetailDaySummarySerializer(serializers.Serializer):
