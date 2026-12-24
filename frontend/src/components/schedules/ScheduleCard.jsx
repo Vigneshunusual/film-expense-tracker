@@ -26,7 +26,9 @@ export default function ScheduleCard({
   const statusMeta = getScheduleStatusMeta(schedule.status);
 
   const canDelete =
-    !isReadOnly && schedule.status === "PLANNED";
+    !isReadOnly &&
+    schedule.status === "PLANNED" &&
+    schedule.can_delete === true;
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;

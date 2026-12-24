@@ -150,7 +150,7 @@ export function computeEstimateItemPreview({
       ? baseMode
       : calculationMode;
 
-  let baseAmount = 0;
+  let baseAmount;
 
   if (effectiveMode === "FIXED") {
     baseAmount = Number(fixedAmount || 0);

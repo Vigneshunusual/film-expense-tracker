@@ -14,38 +14,38 @@ const plannedCount = schedules.filter(
 (schedule) => schedule.status === "PLANNED"
 ).length;
 
-const cards = [
-{
-label: "Total Schedules",
-value: totalCount,
-subtitle: `All schedules for ${productionName}`,
-icon: Calendar,
-cardClass:
-"border-slate-200/80 border-l-4 border-l-blue-600 bg-blue-500/[0.04] dark\:border-slate-700/70 dark\:border-l-blue-500",
-iconWrapClass:
-"bg-blue-500/15 text-blue-600 dark\:text-blue-400",
-},
-{
-label: "Active Schedules",
-value: activeCount,
-subtitle: "Currently in progress",
-icon: PlayCircle,
-cardClass:
-"border-emerald-500/20 border-l-4 border-l-emerald-500 bg-emerald-500/[0.05] dark\:border-emerald-500/20",
-iconWrapClass:
-"bg-emerald-500/15 text-emerald-600 dark\:text-emerald-400",
-},
-{
-label: "Planned Schedules",
-value: plannedCount,
-subtitle: "Yet to start",
-icon: CalendarDays,
-cardClass:
-"border-slate-200/80 border-l-4 border-l-sky-500 bg-sky-500/[0.04] dark\:border-slate-700/70 dark\:border-l-sky-400",
-iconWrapClass:
-"bg-sky-500/15 text-sky-600 dark\:text-sky-400",
-},
-];
+  const cards = [
+    {
+      label: "Total Schedules",
+      value: totalCount,
+      subtitle: `All schedules for ${productionName}`,
+      icon: Calendar,
+      cardClass:
+        "border-slate-200/80 border-l-4 border-l-blue-600 bg-blue-500/[0.04] dark:border-slate-700/70 dark:border-l-blue-500",
+      iconWrapClass:
+        "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+    },
+    {
+      label: "Active Schedules",
+      value: activeCount,
+      subtitle: "Currently in progress",
+      icon: PlayCircle,
+      cardClass:
+        "border-emerald-500/20 border-l-4 border-l-emerald-500 bg-emerald-500/[0.05] dark:border-emerald-500/20",
+      iconWrapClass:
+        "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    },
+    {
+      label: "Planned Schedules",
+      value: plannedCount,
+      subtitle: "Yet to start",
+      icon: CalendarDays,
+      cardClass:
+        "border-slate-200/80 border-l-4 border-l-sky-500 bg-sky-500/[0.04] dark:border-slate-700/70 dark:border-l-sky-400",
+      iconWrapClass:
+        "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+    },
+  ];
 
 return (
   <section
