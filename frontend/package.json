@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node tests/budgetRegression.mjs",
+    "test": "node tests/budgetRegression.mjs && node tests/scheduleRegression.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

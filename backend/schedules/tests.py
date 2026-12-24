@@ -653,6 +653,104 @@ class ScheduleLifecycleTest(ScheduleModuleAPITestBase):
             status.HTTP_204_NO_CONTENT,
         )
 
+    def test_schedule_start_date_create_update_clear_and_day_date_independence(self):
+        """
+        Schedule.start_date is optional, supported on create/update/clear,
+        and remains completely independent of ShootingDay.shoot_date values.
+        """
+        self.client.force_authenticate(self.owner)
+
+        # 1. Create with explicit start_date -> day shoot_date remains None
+        created = self.client.post(
+            self._schedules_url(self.leo.id),
+            {
+                "name": "Start Date Schedule",
+                "planned_days_count": 3,
+                "start_date": "2026-12-25",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(created.data["start_date"], "2026-12-25")
+        for day in created.data["days"]:
+            self.assertIsNone(day["shoot_date"])
+
+        sid = created.data["id"]
+        day1_id = created.data["days"][0]["id"]
+        day2_id = created.data["days"][1]["id"]
+
+        # 2. Create without start_date -> defaults to None
+        no_date = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "No Start Date Schedule", "planned_days_count": 2},
+            format="json",
+        )
+        self.assertEqual(no_date.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(no_date.data["start_date"])
+
+        # 3. Assign individual shooting day date; leave Day 2 null
+        day1_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/"),
+            {"shoot_date": "2026-12-26"},
+            format="json",
+        )
+        self.assertEqual(day1_res.status_code, status.HTTP_200_OK)
+
+        # 4. Update schedule start_date -> must NOT overwrite any day shoot_date
+        upd_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"start_date": "2027-01-05"},
+            format="json",
+        )
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(upd_res.data["start_date"], "2027-01-05")
+        days_by_id = {d["id"]: d for d in upd_res.data["days"]}
+        self.assertEqual(days_by_id[day1_id]["shoot_date"], "2026-12-26")
+        self.assertIsNone(days_by_id[day2_id]["shoot_date"])
+
+        # 5. Update another field (notes) without start_date -> start_date stays intact
+        notes_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"notes": "Updated notes only"},
+            format="json",
+        )
+        self.assertEqual(notes_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(notes_res.data["start_date"], "2027-01-05")
+
+        # 6. Clear start_date explicitly back to None -> day shoot_date stays intact
+        clear_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"start_date": None},
+            format="json",
+        )
+        self.assertEqual(clear_res.status_code, status.HTTP_200_OK)
+        self.assertIsNone(clear_res.data["start_date"])
+        days_after_clear = {d["id"]: d for d in clear_res.data["days"]}
+        self.assertEqual(days_after_clear[day1_id]["shoot_date"], "2026-12-26")
+        self.assertIsNone(days_after_clear[day2_id]["shoot_date"])
+
+        # 7. Listed summary includes start_date
+        listed = self.client.get(self._schedules_url(self.leo.id)).data
+        summary_map = {item["id"]: item for item in listed["schedules"]}
+        self.assertIn("start_date", summary_map[sid])
+        self.assertIsNone(summary_map[sid]["start_date"])
+
+        # 8. Invalid date rejected; Accountant blocked from updating start_date
+        bad_date = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"start_date": "25-12-2026"},
+            format="json",
+        )
+        self.assertEqual(bad_date.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.force_authenticate(self.accountant)
+        acct_patch = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"start_date": "2027-01-10"},
+            format="json",
+        )
+        self.assertEqual(acct_patch.status_code, status.HTTP_403_FORBIDDEN)
+
     def test_copied_zero_value_and_valued_items_create_revisions_update_and_recover(self):
         """
         Regression test for _copy_day_structure():

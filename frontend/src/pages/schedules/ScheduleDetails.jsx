@@ -36,6 +36,7 @@ import {
 } from "../../hooks/schedules/useSchedules";
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import {
+  formatScheduleDate,
   formatScheduleDateRange,
   formatScheduleDateWithWeekday,
   formatScheduleInr,
@@ -357,6 +358,22 @@ function ScheduleDetailsContent({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted-foreground">
               <span className="font-medium text-foreground/85">
                 {schedule.production_name}
+              </span>
+
+              <span aria-hidden="true">|</span>
+
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar
+                  size={15}
+                  className="text-blue-600 dark:text-blue-400"
+                />
+
+                <span>
+                  Start Date:{" "}
+                  <strong className="font-medium text-foreground">
+                    {formatScheduleDate(schedule.start_date, "Not set")}
+                  </strong>
+                </span>
               </span>
 
               <span aria-hidden="true">|</span>

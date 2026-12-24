@@ -62,6 +62,7 @@ function ScheduleFormModalInner({
 
   // Original values for change detection
   const initialName = schedule?.name || "";
+  const initialStartDate = schedule?.start_date || "";
 
   const initialPlannedDaysCount = String(
     schedule?.shooting_days_count ?? 7
@@ -72,6 +73,7 @@ function ScheduleFormModalInner({
 
   // Form state
   const [name, setName] = useState(initialName);
+  const [startDate, setStartDate] = useState(initialStartDate);
 
   const [plannedDaysCount, setPlannedDaysCount] = useState(
     initialPlannedDaysCount
@@ -89,6 +91,7 @@ function ScheduleFormModalInner({
 
   const hasChanges =
     name.trim() !== initialName.trim() ||
+    startDate !== initialStartDate ||
     status !== initialStatus ||
     notes.trim() !== initialNotes.trim();
 
@@ -173,12 +176,14 @@ function ScheduleFormModalInner({
         isEdit
           ? {
               name: trimmedName,
+              start_date: startDate || null,
               status,
               notes: notes.trim(),
             }
           : {
               name: trimmedName,
               planned_days_count: Number(plannedDaysCount),
+              start_date: startDate || null,
               status,
               notes: notes.trim(),
             }
@@ -309,6 +314,61 @@ function ScheduleFormModalInner({
                 className="mt-1 text-xs text-destructive"
               >
                 {fieldErrors.name}
+              </p>
+            )}
+          </div>
+
+          {/* SCHEDULE START DATE */}
+
+          <div>
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="schedule-start-date-input"
+                className="block text-sm font-medium text-foreground"
+              >
+                Schedule Start Date (Optional)
+              </label>
+
+              {startDate && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setStartDate("");
+                    clearFieldError("start_date");
+                  }}
+                  className="text-xs font-medium text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                >
+                  Clear Date
+                </button>
+              )}
+            </div>
+
+            <input
+              id="schedule-start-date-input"
+              type="date"
+              value={startDate}
+              onChange={(event) => {
+                setStartDate(event.target.value);
+                clearFieldError("start_date");
+              }}
+              disabled={isSubmitting}
+              aria-invalid={Boolean(fieldErrors.start_date)}
+              aria-describedby={
+                fieldErrors.start_date
+                  ? "schedule-start-date-error"
+                  : undefined
+              }
+              className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
+            />
+
+            {fieldErrors.start_date && (
+              <p
+                id="schedule-start-date-error"
+                role="alert"
+                className="mt-1 text-xs text-destructive"
+              >
+                {fieldErrors.start_date}
               </p>
             )}
           </div>
@@ -472,7 +532,7 @@ export default function ScheduleFormModal({
   if (!isOpen) return null;
 
   const modalKey = props.schedule
-    ? `edit-${props.schedule.id}`
+    ? `edit-${props.schedule.id}-${props.schedule.updated_at || ""}`
     : "create-new";
 
   return (

@@ -73,6 +73,7 @@ class ScheduleAdmin(admin.ModelAdmin):
         "production",
         "schedule_number",
         "name",
+        "start_date",
         "status",
         "updated_at",
     )

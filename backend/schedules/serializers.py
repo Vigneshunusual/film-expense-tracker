@@ -209,6 +209,7 @@ class ScheduleSummaryOutputSerializer(serializers.Serializer):
     production_id = serializers.IntegerField()
     schedule_number = serializers.IntegerField()
     name = serializers.CharField()
+    start_date = serializers.DateField(allow_null=True)
     status = serializers.CharField()
     notes = serializers.CharField(allow_blank=True)
     shooting_days_count = serializers.IntegerField()
@@ -258,6 +259,11 @@ class ScheduleCreateSerializer(serializers.Serializer):
         default=7,
         required=False,
     )
+    start_date = serializers.DateField(
+        required=False,
+        allow_null=True,
+        default=None,
+    )
     status = serializers.ChoiceField(
         choices=[
             Schedule.Status.DRAFT,
@@ -279,6 +285,10 @@ class ScheduleCreateSerializer(serializers.Serializer):
 
 class ScheduleUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, trim_whitespace=True, required=False)
+    start_date = serializers.DateField(
+        required=False,
+        allow_null=True,
+    )
     status = serializers.ChoiceField(
         choices=[
             Schedule.Status.DRAFT,

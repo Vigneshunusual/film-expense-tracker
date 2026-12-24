@@ -1333,6 +1333,7 @@ def _serialize_schedule_summary(schedule, metrics):
         "production_id": schedule.production_id,
         "schedule_number": schedule.schedule_number,
         "name": schedule.name,
+        "start_date": schedule.start_date,
         "status": schedule.status,
         "notes": schedule.notes,
         "shooting_days_count": metrics["shooting_days_count"],
@@ -1419,6 +1420,7 @@ def create_schedule(
     *,
     name,
     planned_days_count=7,
+    start_date=None,
     status=Schedule.Status.PLANNED,
     notes="",
     user=None,
@@ -1483,6 +1485,7 @@ def create_schedule(
                 production=production,
                 schedule_number=max_num + 1,
                 name=cleaned_name,
+                start_date=start_date,
                 status=status,
                 notes=(notes or "").strip(),
                 created_by=user,
@@ -1520,6 +1523,8 @@ def update_schedule(
     organization,
     *,
     name=None,
+    start_date_provided=False,
+    start_date=None,
     status=None,
     notes=None,
     user=None,
@@ -1556,6 +1561,10 @@ def update_schedule(
             )
         schedule.name = cleaned_name
         update_fields.append("name")
+
+    if start_date_provided or start_date is not None:
+        schedule.start_date = start_date
+        update_fields.append("start_date")
 
     if status is not None:
         if status == Schedule.Status.ARCHIVED:

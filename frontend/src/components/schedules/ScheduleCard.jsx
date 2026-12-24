@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   Calendar,
+  CalendarDays,
   Film,
   IndianRupee,
   MoreVertical,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 
 import {
+  formatScheduleDate,
   formatScheduleDateRange,
   formatScheduleInr,
   getScheduleStatusMeta,
@@ -95,6 +97,19 @@ export default function ScheduleCard({
         {/* Metadata Rows */}
 
         <div className="mt-4 space-y-2.5 text-sm">
+          {schedule.start_date && (
+            <div className="flex items-center gap-2.5 text-muted-foreground">
+              <CalendarDays
+                size={15}
+                className="shrink-0 text-blue-600 dark:text-blue-400"
+              />
+
+              <span className="truncate">
+                Start Date: {formatScheduleDate(schedule.start_date)}
+              </span>
+            </div>
+          )}
+
           <div className="flex items-center gap-2.5 text-muted-foreground">
             <Calendar
               size={15}
