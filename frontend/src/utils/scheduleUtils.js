@@ -61,6 +61,143 @@ export function getShootingDayStatusMeta(status) {
   );
 }
 
+// =========================================
+// SCREEN 4 — ESTIMATE CALCULATION OPTIONS
+// =========================================
+
+export const CALCULATION_MODE_OPTIONS = [
+  {
+    value: "FIXED",
+    label: "Fixed Amount",
+    shortLabel: "Fixed",
+    defaultUnit: "",
+  },
+  {
+    value: "QUANTITY_RATE",
+    label: "Quantity × Rate",
+    shortLabel: "Qty × Rate",
+    defaultUnit: "units",
+  },
+  {
+    value: "DAYS_RATE",
+    label: "Days × Rate",
+    shortLabel: "Days × Rate",
+    defaultUnit: "days",
+  },
+  {
+    value: "HOURS_RATE",
+    label: "Hours × Rate",
+    shortLabel: "Hours × Rate",
+    defaultUnit: "hours",
+  },
+  {
+    value: "CALL_SHEET_RATE",
+    label: "Call Sheet × Rate",
+    shortLabel: "Call Sheet × Rate",
+    defaultUnit: "call sheets",
+  },
+  {
+    value: "MULTI_COMPONENT",
+    label: "Multi-Component",
+    shortLabel: "Multi-Component",
+    defaultUnit: "",
+  },
+];
+
+export const BASE_MODE_OPTIONS = CALCULATION_MODE_OPTIONS.filter(
+  (mode) => mode.value !== "MULTI_COMPONENT"
+);
+
+export const COMPONENT_TYPE_OPTIONS = [
+  { value: "CONVEYANCE", label: "Conveyance" },
+  { value: "BREAKFAST", label: "Breakfast" },
+  { value: "LUNCH", label: "Lunch" },
+  { value: "DINNER", label: "Dinner" },
+  { value: "COFFEE_TEA", label: "Coffee & Tea" },
+  { value: "SNACKS", label: "Snacks" },
+  { value: "ALLOWANCE", label: "Allowance" },
+  { value: "BATTA", label: "Batta" },
+  { value: "BASE_ADJUSTMENT", label: "Base Adjustment" },
+  { value: "OTHER", label: "Other" },
+];
+
+export function getCalculationModeLabel(mode) {
+  const found = CALCULATION_MODE_OPTIONS.find(
+    (option) => option.value === mode
+  );
+
+  return found ? found.shortLabel : mode || "Fixed";
+}
+
+/**
+ * Compute client-side preview total in rupees.
+ *
+ * The backend remains authoritative for all financial calculations.
+ *
+ * MULTI_COMPONENT:
+ * estimatedAmount = baseAmount + componentsTotal
+ */
+export function computeEstimateItemPreview({
+  calculationMode,
+  baseMode = "FIXED",
+  quantity = 0,
+  rate = 0,
+  fixedAmount = 0,
+  components = [],
+}) {
+  const effectiveMode =
+    calculationMode === "MULTI_COMPONENT"
+      ? baseMode
+      : calculationMode;
+
+  let baseAmount = 0;
+
+  if (effectiveMode === "FIXED") {
+    baseAmount = Number(fixedAmount || 0);
+  } else {
+    baseAmount = Number(quantity || 0) * Number(rate || 0);
+  }
+
+  if (!Number.isFinite(baseAmount) || baseAmount < 0) {
+    baseAmount = 0;
+  }
+
+  const componentsTotal =
+    calculationMode === "MULTI_COMPONENT"
+      ? (Array.isArray(components) ? components : []).reduce(
+          (sum, component) => {
+            const value = Number(component?.amount || 0);
+
+            return (
+              sum +
+              (!Number.isFinite(value) || value < 0 ? 0 : value)
+            );
+          },
+          0
+        )
+      : 0;
+
+  const roundedBaseAmount =
+    Math.round((baseAmount + Number.EPSILON) * 100) / 100;
+
+  const roundedComponentsTotal =
+    Math.round((componentsTotal + Number.EPSILON) * 100) / 100;
+
+  return {
+    baseAmount: roundedBaseAmount,
+    componentsTotal: roundedComponentsTotal,
+    estimatedAmount:
+      Math.round(
+        (roundedBaseAmount + roundedComponentsTotal + Number.EPSILON) *
+          100
+      ) / 100,
+  };
+}
+
+// =========================================
+// EXISTING DATE UTILITIES — PRESERVED
+// =========================================
+
 function parseScheduleDate(dateString) {
   if (
     typeof dateString !== "string" ||

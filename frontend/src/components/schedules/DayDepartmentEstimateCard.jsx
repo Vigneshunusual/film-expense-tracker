@@ -1,0 +1,1144 @@
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  Link2,
+  Pencil,
+  Plus,
+  Save,
+  Tag,
+  Trash2,
+} from "lucide-react";
+
+import {
+  useAddDayDepartmentSubcategory,
+  useCreateEstimateItem,
+  useDayDepartmentEstimate,
+  useDeleteDayDepartmentSubcategory,
+  useDeleteEstimateItem,
+  useRemoveDayDepartment,
+  useSaveDayDepartmentEstimate,
+  useUpdateEstimateItem,
+} from "../../hooks/schedules/useSchedules";
+import { extractApiErrorMessage } from "../../utils/productionUtils";
+import {
+  formatScheduleInr,
+  getCalculationModeLabel,
+} from "../../utils/scheduleUtils";
+import AddDaySubcategoryModal from "./AddDaySubcategoryModal";
+import EstimateItemModal from "./EstimateItemModal";
+
+export default function DayDepartmentEstimateCard({
+  indexNumber,
+  departmentSummary,
+  productionId,
+  scheduleId,
+  dayId,
+  isExpanded,
+  expandAllSignal,
+  searchQuery = "",
+  isReadOnly = false,
+  isSelectedForNotes = false,
+  onToggleExpand,
+  onSelectForNotes,
+  onOpenSharedCosts,
+  onNotify,
+  onEstimateLoaded,
+}) {
+  const dayDeptId = departmentSummary.id;
+
+  const { data: estimate, isLoading } = useDayDepartmentEstimate(
+    productionId,
+    scheduleId,
+    dayId,
+    dayDeptId
+  );
+
+  const [collapsedSubs, setCollapsedSubs] = useState({});
+  const [inlineDrafts, setInlineDrafts] = useState({});
+  const [isAddSubOpen, setIsAddSubOpen] = useState(false);
+  const [itemModalState, setItemModalState] = useState(null);
+
+  const addSubMutation = useAddDayDepartmentSubcategory(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const deleteSubMutation = useDeleteDayDepartmentSubcategory(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const createItemMutation = useCreateEstimateItem(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const updateItemMutation = useUpdateEstimateItem(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const deleteItemMutation = useDeleteEstimateItem(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const saveBulkMutation = useSaveDayDepartmentEstimate(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const removeDeptMutation = useRemoveDayDepartment(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  // ---------------------------------------------------------
+  // Notify parent when the department estimate is loaded
+  // ---------------------------------------------------------
+
+  useEffect(() => {
+    if (estimate && onEstimateLoaded) {
+      onEstimateLoaded(dayDeptId, estimate);
+    }
+  }, [dayDeptId, estimate, onEstimateLoaded]);
+
+  // ---------------------------------------------------------
+  // Expand / collapse all subcategories
+  // ---------------------------------------------------------
+
+  useEffect(() => {
+    if (expandAllSignal?.mode === "expand") {
+      setCollapsedSubs({});
+    } else if (
+      expandAllSignal?.mode === "collapse" &&
+      estimate?.subcategories
+    ) {
+      const next = {};
+
+      estimate.subcategories.forEach((subcategory) => {
+        next[subcategory.id] = true;
+      });
+
+      setCollapsedSubs(next);
+    }
+  }, [expandAllSignal, estimate?.subcategories]);
+
+  // ---------------------------------------------------------
+  // Search filtering
+  // ---------------------------------------------------------
+
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredSubcategories = useMemo(() => {
+    const subcategories = estimate?.subcategories || [];
+
+    if (!q) return subcategories;
+
+    const departmentMatches = (estimate?.name || "")
+      .toLowerCase()
+      .includes(q);
+
+    if (departmentMatches) return subcategories;
+
+    return subcategories
+      .map((subcategory) => {
+        const subcategoryMatches = (subcategory.name || "")
+          .toLowerCase()
+          .includes(q);
+
+        const matchingItems = (subcategory.items || []).filter(
+          (item) =>
+            (item.item_name || "").toLowerCase().includes(q) ||
+            (item.group_label || "").toLowerCase().includes(q) ||
+            (item.unit || "").toLowerCase().includes(q)
+        );
+
+        if (subcategoryMatches) return subcategory;
+
+        if (matchingItems.length > 0) {
+          return {
+            ...subcategory,
+            items: matchingItems,
+          };
+        }
+
+        return null;
+      })
+      .filter(Boolean);
+  }, [estimate, q]);
+
+  const hasDirtyInline = Object.keys(inlineDrafts).length > 0;
+
+  const deptTotal =
+    estimate?.department_total ??
+    departmentSummary.estimated_total ??
+    "0.00";
+
+  // ---------------------------------------------------------
+  // Numeric validation helpers
+  // ---------------------------------------------------------
+
+  const isValidNonNegativeNumber = (value) => {
+    if (value === "" || value === null || value === undefined) {
+      return false;
+    }
+
+    const number = Number(value);
+
+    return Number.isFinite(number) && number >= 0;
+  };
+
+  const formatPayloadNumber = (value) => {
+    return Number(value).toFixed(2);
+  };
+
+  // ---------------------------------------------------------
+  // Inline field changes
+  // ---------------------------------------------------------
+
+  const handleInlineFieldChange = (item, field, value) => {
+    if (isReadOnly || item.is_shared_allocation) return;
+
+    setInlineDrafts((previous) => {
+      const base = previous[item.id] || {
+        unit: item.unit || "",
+        quantity:
+          item.quantity != null ? String(item.quantity) : "1",
+        rate: item.rate != null ? String(item.rate) : "0",
+        fixed_amount:
+          item.fixed_amount != null
+            ? String(item.fixed_amount)
+            : "0",
+      };
+
+      return {
+        ...previous,
+        [item.id]: {
+          ...base,
+          [field]: value,
+        },
+      };
+    });
+  };
+
+  // ---------------------------------------------------------
+  // Validate inline drafts before bulk save
+  // ---------------------------------------------------------
+
+  const validateInlineDrafts = () => {
+    for (const [itemId, draft] of Object.entries(inlineDrafts)) {
+      const item = (estimate?.subcategories || [])
+        .flatMap((subcategory) => subcategory.items || [])
+        .find((entry) => String(entry.id) === String(itemId));
+
+      if (!item) continue;
+
+      if (item.is_shared_allocation) {
+        continue;
+      }
+
+      if (item.calculation_mode === "FIXED") {
+        if (!isValidNonNegativeNumber(draft.fixed_amount)) {
+          return `Enter a valid non-negative fixed amount for "${item.item_name}".`;
+        }
+
+        continue;
+      }
+
+      if (!String(draft.unit || "").trim()) {
+        return `Enter a unit for "${item.item_name}".`;
+      }
+
+      if (!isValidNonNegativeNumber(draft.quantity)) {
+        return `Enter a valid non-negative quantity for "${item.item_name}".`;
+      }
+
+      if (!isValidNonNegativeNumber(draft.rate)) {
+        return `Enter a valid non-negative rate for "${item.item_name}".`;
+      }
+    }
+
+    return null;
+  };
+
+  // ---------------------------------------------------------
+  // Bulk save inline estimate changes
+  // ---------------------------------------------------------
+
+  const handleSaveInlineChanges = async () => {
+    if (
+      isReadOnly ||
+      !estimate ||
+      !hasDirtyInline ||
+      saveBulkMutation.isPending
+    ) {
+      return;
+    }
+
+    const validationError = validateInlineDrafts();
+
+    if (validationError) {
+      onNotify?.({
+        type: "error",
+        title: "Invalid estimate values",
+        message: validationError,
+      });
+
+      return;
+    }
+
+    const subcategoriesPayload = (estimate.subcategories || []).map(
+      (subcategory, subcategoryIndex) => ({
+        id: subcategory.id,
+        subcategory_template_id:
+          subcategory.subcategory_template_id ?? null,
+        custom_subcategory_id:
+          subcategory.custom_subcategory_id ?? null,
+        name: subcategory.name,
+        sort_order:
+          subcategory.sort_order ?? (subcategoryIndex + 1) * 10,
+
+        items: (subcategory.items || []).map((item, itemIndex) => {
+          const draft = inlineDrafts[item.id];
+
+          // Preserve untouched items and shared allocations.
+          if (!draft || item.is_shared_allocation) {
+            return {
+              id: item.id,
+              group_label: item.group_label || "",
+              item_name: item.item_name,
+              calculation_mode: item.calculation_mode,
+              base_mode: item.base_mode ?? null,
+
+              quantity:
+                item.quantity != null
+                  ? formatPayloadNumber(item.quantity)
+                  : null,
+
+              unit: item.unit || "",
+
+              rate:
+                item.rate != null
+                  ? formatPayloadNumber(item.rate)
+                  : null,
+
+              fixed_amount:
+                item.fixed_amount != null
+                  ? formatPayloadNumber(item.fixed_amount)
+                  : null,
+
+              notes: item.notes || "",
+
+              sort_order:
+                item.sort_order ?? (itemIndex + 1) * 10,
+
+              components: (item.components || []).map(
+                (component, componentIndex) => ({
+                  component_type: component.component_type,
+                  label: component.label,
+                  amount: formatPayloadNumber(
+                    component.amount || 0
+                  ),
+                  sort_order:
+                    component.sort_order ??
+                    (componentIndex + 1) * 10,
+                })
+              ),
+            };
+          }
+
+          const isFixed = item.calculation_mode === "FIXED";
+
+          return {
+            id: item.id,
+            group_label: item.group_label || "",
+            item_name: item.item_name,
+            calculation_mode: item.calculation_mode,
+            base_mode: null,
+
+            unit: isFixed ? "" : draft.unit.trim(),
+
+            quantity: isFixed
+              ? null
+              : formatPayloadNumber(draft.quantity),
+
+            rate: isFixed
+              ? null
+              : formatPayloadNumber(draft.rate),
+
+            fixed_amount: isFixed
+              ? formatPayloadNumber(draft.fixed_amount)
+              : null,
+
+            notes: item.notes || "",
+
+            sort_order:
+              item.sort_order ?? (itemIndex + 1) * 10,
+          };
+        }),
+      })
+    );
+
+    try {
+      await saveBulkMutation.mutateAsync({
+        dayDeptId,
+        payload: {
+          subcategories: subcategoriesPayload,
+          notes: estimate.notes || "",
+          reason: "Inline estimate update",
+        },
+      });
+
+      setInlineDrafts({});
+
+      onNotify?.({
+        type: "success",
+        title: "Estimate saved",
+        message: `Updated ${estimate.name} line items.`,
+      });
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Save failed",
+        message: extractApiErrorMessage(
+          error,
+          "Unable to save department estimate."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Add subcategory
+  // ---------------------------------------------------------
+
+  const handleAddSubcategory = async (payload) => {
+    if (isReadOnly || addSubMutation.isPending) return;
+
+    try {
+      await addSubMutation.mutateAsync({
+        dayDeptId,
+        payload,
+      });
+
+      setIsAddSubOpen(false);
+
+      onNotify?.({
+        type: "success",
+        title: "Subcategory added",
+        message: `Added subcategory under ${departmentSummary.name}.`,
+      });
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Unable to add subcategory",
+        message: extractApiErrorMessage(
+          error,
+          "Unable to add this subcategory."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Delete subcategory
+  // ---------------------------------------------------------
+
+  const handleDeleteSubcategory = async (subcategory) => {
+    if (isReadOnly || deleteSubMutation.isPending) return;
+
+    try {
+      await deleteSubMutation.mutateAsync({
+        dayDeptId,
+        subcategoryId: subcategory.id,
+      });
+
+      onNotify?.({
+        type: "success",
+        title: "Subcategory removed",
+        message: `Removed "${subcategory.name}".`,
+      });
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Cannot remove subcategory",
+        message: extractApiErrorMessage(
+          error,
+          "Unable to remove subcategory."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Create / update estimate item
+  // ---------------------------------------------------------
+
+  const handleItemModalSubmit = async (payload) => {
+    if (isReadOnly) return;
+
+    try {
+      if (itemModalState?.item) {
+        await updateItemMutation.mutateAsync({
+          dayDeptId,
+          itemId: itemModalState.item.id,
+          payload,
+        });
+
+        onNotify?.({
+          type: "success",
+          title: "Item updated",
+          message: `Updated "${payload.item_name}".`,
+        });
+      } else {
+        await createItemMutation.mutateAsync({
+          dayDeptId,
+          subcategoryId: itemModalState.subcategory.id,
+          payload,
+        });
+
+        onNotify?.({
+          type: "success",
+          title: "Item added",
+          message: `Added "${payload.item_name}".`,
+        });
+      }
+
+      setItemModalState(null);
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Unable to save item",
+        message: extractApiErrorMessage(
+          error,
+          "Unable to save this estimate item."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Delete estimate item
+  // ---------------------------------------------------------
+
+  const handleDeleteItem = async (item) => {
+    if (
+      isReadOnly ||
+      item.is_shared_allocation ||
+      deleteItemMutation.isPending
+    ) {
+      return;
+    }
+
+    try {
+      await deleteItemMutation.mutateAsync({
+        dayDeptId,
+        itemId: item.id,
+      });
+
+      onNotify?.({
+        type: "success",
+        title: "Item deleted",
+        message: `Deleted "${item.item_name}".`,
+      });
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Cannot delete item",
+        message: extractApiErrorMessage(
+          error,
+          "Unable to delete estimate item."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Remove department from shooting day
+  // ---------------------------------------------------------
+
+  const handleRemoveDept = async () => {
+    if (isReadOnly || removeDeptMutation.isPending) return;
+
+    const confirmed = window.confirm(
+      `Remove "${departmentSummary.name}" from this shooting day?\n\nThis action may be blocked if the department contains saved estimate items or financial records.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      await removeDeptMutation.mutateAsync(dayDeptId);
+
+      onNotify?.({
+        type: "success",
+        title: "Department removed",
+        message: `Removed "${departmentSummary.name}" from this shooting day.`,
+      });
+    } catch (error) {
+      onNotify?.({
+        type: "error",
+        title: "Cannot remove department",
+        message: extractApiErrorMessage(
+          error,
+          "Delete active items before removing this department."
+        ),
+      });
+    }
+  };
+
+  // ---------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------
+
+  return (
+    <div
+      className={`overflow-hidden rounded-2xl border bg-card transition-colors ${
+        isSelectedForNotes
+          ? "border-blue-500/45 shadow-sm"
+          : "border-slate-200/90 dark:border-slate-800"
+      }`}
+    >
+      {/* Department Header Row */}
+      <div
+        onClick={() => {
+          onToggleExpand(dayDeptId);
+          onSelectForNotes?.(dayDeptId);
+        }}
+        className="flex cursor-pointer flex-wrap items-center justify-between gap-3 bg-slate-50/90 px-4 py-3 transition-colors hover:bg-slate-100/80 dark:bg-slate-900/50 dark:hover:bg-slate-900/80"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {isExpanded ? (
+            <ChevronDown
+              size={16}
+              className="shrink-0 text-blue-600 dark:text-blue-400"
+            />
+          ) : (
+            <ChevronRight
+              size={16}
+              className="shrink-0 text-muted-foreground"
+            />
+          )}
+
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+            {indexNumber}
+          </span>
+
+          <Layers
+            size={16}
+            className="shrink-0 text-blue-600 dark:text-blue-400"
+          />
+
+          <span className="truncate font-semibold text-foreground">
+            {departmentSummary.name}
+          </span>
+
+          {departmentSummary.is_custom && (
+            <span className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Custom
+            </span>
+          )}
+        </div>
+
+        <div
+          className="flex items-center gap-3"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {hasDirtyInline && !isReadOnly && (
+            <button
+              type="button"
+              disabled={saveBulkMutation.isPending}
+              onClick={handleSaveInlineChanges}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-blue-600 px-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Save size={12} />
+              <span>
+                {saveBulkMutation.isPending
+                  ? "Saving..."
+                  : "Save Changes"}
+              </span>
+            </button>
+          )}
+
+          <span className="text-base font-bold tabular-nums text-foreground">
+            {formatScheduleInr(deptTotal)}
+          </span>
+
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleRemoveDept}
+              disabled={removeDeptMutation.isPending}
+              aria-label={`Remove ${departmentSummary.name}`}
+              title="Remove department from this shooting day"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Expanded Subcategories & Items */}
+      {isExpanded && (
+        <div className="divide-y divide-border/70 border-t border-border">
+          {isLoading && !estimate ? (
+            <div className="p-4">
+              <div className="h-16 animate-pulse rounded-xl bg-muted/50" />
+            </div>
+          ) : filteredSubcategories.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 text-sm text-muted-foreground">
+              <span>No subcategories or matching items yet.</span>
+
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsAddSubOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white dark:text-blue-300"
+                >
+                  <Plus size={13} />
+                  <span>Add Subcategory</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {filteredSubcategories.map((sub, subIdx) => {
+                const isSubCollapsed = Boolean(collapsedSubs[sub.id]);
+                const items = sub.items || [];
+
+                return (
+                  <div key={sub.id} className="bg-card">
+                    {/* Subcategory Header */}
+                    <div className="flex items-center justify-between gap-3 bg-blue-500/[0.03] px-6 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedSubs((previous) => ({
+                            ...previous,
+                            [sub.id]: !previous[sub.id],
+                          }))
+                        }
+                        className="flex min-w-0 items-center gap-2 text-left text-sm font-semibold text-foreground"
+                      >
+                        {isSubCollapsed ? (
+                          <ChevronRight
+                            size={14}
+                            className="text-muted-foreground"
+                          />
+                        ) : (
+                          <ChevronDown
+                            size={14}
+                            className="text-blue-600 dark:text-blue-400"
+                          />
+                        )}
+
+                        <Tag
+                          size={13}
+                          className="text-blue-600 dark:text-blue-400"
+                        />
+
+                        <span className="truncate">{sub.name}</span>
+                      </button>
+
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-bold tabular-nums text-foreground">
+                          {formatScheduleInr(sub.subtotal)}
+                        </span>
+
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubcategory(sub)}
+                            disabled={deleteSubMutation.isPending}
+                            aria-label={`Remove subcategory ${sub.name}`}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Items Table */}
+                    {!isSubCollapsed && (
+                      <div className="px-6 py-2">
+                        {items.length > 0 && (
+                          <div className="overflow-x-auto">
+                            <table className="w-full min-w-[760px] text-left text-sm">
+                              <thead>
+                                <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                  <th className="w-12 py-2 pr-2">
+                                    #
+                                  </th>
+
+                                  <th className="min-w-[180px] py-2 pr-3">
+                                    Item / Description
+                                  </th>
+
+                                  <th className="w-24 py-2 pr-2">
+                                    Unit
+                                  </th>
+
+                                  <th className="w-24 py-2 pr-2 text-right">
+                                    Quantity
+                                  </th>
+
+                                  <th className="w-32 py-2 pr-2 text-right">
+                                    Rate (₹)
+                                  </th>
+
+                                  <th className="w-28 py-2 pr-3 text-right">
+                                    Amount (₹)
+                                  </th>
+
+                                  <th className="w-20 py-2 text-right">
+                                    Actions
+                                  </th>
+                                </tr>
+                              </thead>
+
+                              <tbody>
+                                {items.map((item, itemIdx) => {
+                                  const draft = inlineDrafts[item.id];
+
+                                  const isShared = Boolean(
+                                    item.is_shared_allocation
+                                  );
+
+                                  const isMulti =
+                                    item.calculation_mode ===
+                                    "MULTI_COMPONENT";
+
+                                  const isFixed =
+                                    item.calculation_mode === "FIXED";
+
+                                  const canInline =
+                                    !isReadOnly &&
+                                    !isShared &&
+                                    !isMulti;
+
+                                  const displayUnit =
+                                    draft?.unit ?? (item.unit || "");
+
+                                  const displayQty =
+                                    draft?.quantity ??
+                                    (item.quantity != null
+                                      ? String(item.quantity)
+                                      : "");
+
+                                  const displayRate =
+                                    draft?.rate ??
+                                    (item.rate != null
+                                      ? String(item.rate)
+                                      : "");
+
+                                  const displayFixed =
+                                    draft?.fixed_amount ??
+                                    (item.fixed_amount != null
+                                      ? String(item.fixed_amount)
+                                      : "0");
+
+                                  const linePreview = draft
+                                    ? isFixed
+                                      ? Number(displayFixed || 0)
+                                      : Number(displayQty || 0) *
+                                        Number(displayRate || 0)
+                                    : item.estimated_amount;
+
+                                  return (
+                                    <tr
+                                      key={item.id}
+                                      className="border-b border-border/50 last:border-none"
+                                    >
+                                      <td className="w-12 py-2 pr-2 text-xs font-medium text-muted-foreground">
+                                        {subIdx + 1}.{itemIdx + 1}
+                                      </td>
+
+                                      <td className="min-w-[180px] py-2 pr-3">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-medium text-foreground">
+                                            {item.item_name}
+                                          </span>
+
+                                          <span className="rounded bg-slate-500/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                            {getCalculationModeLabel(
+                                              item.calculation_mode
+                                            )}
+                                          </span>
+
+                                          {isShared && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onOpenSharedCosts?.()
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                                            >
+                                              <Link2 size={10} />
+                                              Shared Cost
+                                            </button>
+                                          )}
+                                        </div>
+
+                                        {isMulti &&
+                                          item.components?.length > 0 && (
+                                            <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                                              <span>
+                                                Base:{" "}
+                                                {formatScheduleInr(
+                                                  item.base_amount
+                                                )}
+                                              </span>
+
+                                              {item.components.map(
+                                                (component) => (
+                                                  <span
+                                                    key={component.id}
+                                                    className="rounded bg-blue-500/8 px-1.5 py-0.5 text-blue-700 dark:text-blue-300"
+                                                  >
+                                                    +{component.label}:{" "}
+                                                    {formatScheduleInr(
+                                                      component.amount
+                                                    )}
+                                                  </span>
+                                                )
+                                              )}
+                                            </div>
+                                          )}
+                                      </td>
+
+                                      <td className="w-24 py-2 pr-2">
+                                        {canInline && !isFixed ? (
+                                          <input
+                                            type="text"
+                                            value={displayUnit}
+                                            onChange={(event) =>
+                                              handleInlineFieldChange(
+                                                item,
+                                                "unit",
+                                                event.target.value
+                                              )
+                                            }
+                                            aria-label={`Unit for ${item.item_name}`}
+                                            className="h-8 w-20 rounded-lg border border-input bg-background px-2 text-xs text-foreground outline-none focus:border-blue-600"
+                                          />
+                                        ) : (
+                                          <span className="text-xs text-muted-foreground">
+                                            {item.unit || "—"}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td className="w-24 py-2 pr-2">
+                                        {canInline && !isFixed ? (
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={displayQty}
+                                            onChange={(event) =>
+                                              handleInlineFieldChange(
+                                                item,
+                                                "quantity",
+                                                event.target.value
+                                              )
+                                            }
+                                            aria-label={`Quantity for ${item.item_name}`}
+                                            className="h-8 w-20 rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                                          />
+                                        ) : (
+                                          <span className="text-xs tabular-nums text-muted-foreground">
+                                            {item.quantity != null
+                                              ? item.quantity
+                                              : "—"}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td className="w-32 py-2 pr-2">
+                                        {canInline ? (
+                                          isFixed ? (
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0"
+                                              value={displayFixed}
+                                              onChange={(event) =>
+                                                handleInlineFieldChange(
+                                                  item,
+                                                  "fixed_amount",
+                                                  event.target.value
+                                                )
+                                              }
+                                              aria-label={`Fixed amount for ${item.item_name}`}
+                                              className="h-8 w-28 rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                                            />
+                                          ) : (
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0"
+                                              value={displayRate}
+                                              onChange={(event) =>
+                                                handleInlineFieldChange(
+                                                  item,
+                                                  "rate",
+                                                  event.target.value
+                                                )
+                                              }
+                                              aria-label={`Rate for ${item.item_name}`}
+                                              className="h-8 w-28 rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                                            />
+                                          )
+                                        ) : (
+                                          <span className="text-xs tabular-nums text-muted-foreground">
+                                            {item.rate != null
+                                              ? formatScheduleInr(
+                                                  item.rate
+                                                )
+                                              : item.fixed_amount != null
+                                                ? formatScheduleInr(
+                                                    item.fixed_amount
+                                                  )
+                                                : "—"}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td className="w-28 py-2 pr-3 text-right font-semibold tabular-nums text-foreground">
+                                        {formatScheduleInr(linePreview)}
+                                      </td>
+
+                                      <td className="w-20 py-2 text-right">
+                                        {!isReadOnly && !isShared ? (
+                                          <div className="inline-flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setItemModalState({
+                                                  subcategory: sub,
+                                                  item,
+                                                })
+                                              }
+                                              aria-label={`Edit ${item.item_name}`}
+                                              className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
+                                            >
+                                              <Pencil size={13} />
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleDeleteItem(item)
+                                              }
+                                              aria-label={`Delete ${item.item_name}`}
+                                              className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
+                                            >
+                                              <Trash2 size={13} />
+                                            </button>
+                                          </div>
+                                        ) : isShared ? (
+                                          <span className="text-[11px] text-muted-foreground">
+                                            Locked
+                                          </span>
+                                        ) : null}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {!isReadOnly && (
+                          <div className="py-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemModalState({
+                                  subcategory: sub,
+                                  item: null,
+                                })
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
+                            >
+                              <Plus size={13} />
+                              <span>Add Item</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {!isReadOnly && (
+                <div className="bg-muted/20 px-6 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddSubOpen(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-accent"
+                  >
+                    <Plus
+                      size={13}
+                      className="text-blue-600 dark:text-blue-400"
+                    />
+                    <span>Add Subcategory</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Add Subcategory Modal */}
+      <AddDaySubcategoryModal
+        isOpen={isAddSubOpen}
+        productionId={productionId}
+        dayDeptEstimate={estimate}
+        isSubmitting={addSubMutation.isPending}
+        onAddSubcategory={handleAddSubcategory}
+        onClose={() => {
+          if (!addSubMutation.isPending) {
+            setIsAddSubOpen(false);
+          }
+        }}
+      />
+
+      {/* Add / Edit Estimate Item Modal */}
+      <EstimateItemModal
+        isOpen={Boolean(itemModalState)}
+        departmentName={estimate?.name || departmentSummary.name}
+        subcategoryName={itemModalState?.subcategory?.name || ""}
+        item={itemModalState?.item || null}
+        isSubmitting={
+          createItemMutation.isPending ||
+          updateItemMutation.isPending
+        }
+        onSubmit={handleItemModalSubmit}
+        onClose={() => {
+          if (
+            !createItemMutation.isPending &&
+            !updateItemMutation.isPending
+          ) {
+            setItemModalState(null);
+          }
+        }}
+      />
+    </div>
+  );
+}

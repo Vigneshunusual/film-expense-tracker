@@ -5,72 +5,232 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  addDayDepartment,
+  addDayDepartmentSubcategory,
   addExtensionShootingDays,
+  createEstimateItem,
+  createProductionCustomSubcategory,
   createSchedule,
+  createScheduleCustomDepartment,
+  createSharedCost,
+  deleteDayDepartmentSubcategory,
+  deleteEstimateItem,
   deleteSchedule,
+  deleteSharedCost,
   deleteShootingDay,
+  getDayDepartmentEstimate,
   getScheduleDetail,
   getScheduleEstimateSummary,
+  getScheduleLibrary,
   getShootingDayDetail,
+  listAvailableScheduleDepartments,
+  listProductionCustomSubcategories,
   listProductionSchedules,
   listScheduleRevisions,
+  listSharedCosts,
+  removeDayDepartment,
+  saveDayDepartmentEstimate,
   scheduleKeys,
+  updateEstimateItem,
   updateSchedule,
+  updateSharedCost,
   updateShootingDay,
   updateShootingDayInfo,
 } from "../../services/scheduleService";
 
 // =========================================
-// GET ALL SCHEDULES
+// SHARED CACHE INVALIDATION
+// =========================================
+
+async function invalidateScheduleTotals(
+  queryClient,
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const tasks = [
+    queryClient.invalidateQueries({
+      queryKey: scheduleKeys.list(productionId),
+    }),
+
+    queryClient.invalidateQueries({
+      queryKey: scheduleKeys.detail(productionId, scheduleId),
+    }),
+
+    queryClient.invalidateQueries({
+      queryKey: scheduleKeys.estimateSummary(productionId, scheduleId),
+    }),
+
+    queryClient.invalidateQueries({
+      queryKey: scheduleKeys.revisions(productionId, scheduleId),
+    }),
+  ];
+
+  if (dayId != null) {
+    tasks.push(
+      queryClient.invalidateQueries({
+        queryKey: scheduleKeys.dayDetail(
+          productionId,
+          scheduleId,
+          dayId
+        ),
+      })
+    );
+  }
+
+  await Promise.all(tasks);
+}
+
+// =========================================
+// SHARED CACHE INVALIDATION
+// SCREEN 4 — DEPARTMENT ESTIMATES
+// =========================================
+
+async function invalidateDayDepartmentEstimate(
+  queryClient,
+  productionId,
+  scheduleId,
+  dayId,
+  dayDeptId
+) {
+  await queryClient.invalidateQueries({
+    queryKey: scheduleKeys.dayDeptEstimate(
+      productionId,
+      scheduleId,
+      dayId,
+      dayDeptId
+    ),
+  });
+}
+
+// =========================================
+// QUERIES — SCREENS 1–4
+// =========================================
+
+// =========================================
+// SCHEDULE LIBRARY
+// =========================================
+
+export function useScheduleLibrary({ enabled = true } = {}) {
+  return useQuery({
+    queryKey: scheduleKeys.library(),
+
+    queryFn: ({ signal }) =>
+      getScheduleLibrary({ signal }),
+
+    enabled: Boolean(enabled),
+  });
+}
+
+// =========================================
+// AVAILABLE SCHEDULE DEPARTMENTS
+// =========================================
+
+export function useAvailableScheduleDepartments(
+  productionId,
+  {
+    search = "",
+    enabled = true,
+  } = {}
+) {
+  const pid = Number(productionId);
+
+  return useQuery({
+    queryKey: scheduleKeys.availableDepartments(pid, search),
+
+    queryFn: ({ signal }) =>
+      listAvailableScheduleDepartments(pid, {
+        search,
+        signal,
+      }),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0,
+  });
+}
+
+// =========================================
+// PRODUCTION CUSTOM SUBCATEGORIES
+// =========================================
+
+export function useProductionCustomSubcategories(
+  productionId,
+  {
+    search = "",
+    departmentId = null,
+    enabled = true,
+  } = {}
+) {
+  const pid = Number(productionId);
+
+  return useQuery({
+    queryKey: [
+      "schedules",
+      "custom-subcategories",
+      pid,
+      search,
+      departmentId,
+    ],
+
+    queryFn: ({ signal }) =>
+      listProductionCustomSubcategories(pid, {
+        search,
+        departmentId,
+        signal,
+      }),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0,
+  });
+}
+
+// =========================================
+// SCHEDULE LIST
 // =========================================
 
 export function useScheduleList(productionId) {
-  const normalizedProductionId = Number(productionId);
+  const pid = Number(productionId);
 
   return useQuery({
-    queryKey: scheduleKeys.list(normalizedProductionId),
+    queryKey: scheduleKeys.list(pid),
 
     queryFn: ({ signal }) =>
-      listProductionSchedules(normalizedProductionId, { signal }),
+      listProductionSchedules(pid, { signal }),
 
     enabled:
-      Number.isFinite(normalizedProductionId) &&
-      normalizedProductionId > 0,
+      Number.isFinite(pid) &&
+      pid > 0,
   });
 }
 
 // =========================================
-// GET SCHEDULE DETAIL
+// SINGLE SCHEDULE DETAIL
 // =========================================
 
 export function useScheduleDetail(productionId, scheduleId) {
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   return useQuery({
-    queryKey: scheduleKeys.detail(
-      normalizedProductionId,
-      normalizedScheduleId
-    ),
+    queryKey: scheduleKeys.detail(pid, sid),
 
     queryFn: ({ signal }) =>
-      getScheduleDetail(
-        normalizedProductionId,
-        normalizedScheduleId,
-        { signal }
-      ),
+      getScheduleDetail(pid, sid, { signal }),
 
     enabled:
-      Number.isFinite(normalizedProductionId) &&
-      normalizedProductionId > 0 &&
-      Number.isFinite(normalizedScheduleId) &&
-      normalizedScheduleId > 0,
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0,
   });
 }
 
 // =========================================
-// GET SHOOTING DAY DETAIL
-// SCREEN 3
+// SHOOTING DAY DETAIL
 // =========================================
 
 export function useShootingDayDetail(
@@ -78,37 +238,101 @@ export function useShootingDayDetail(
   scheduleId,
   dayId
 ) {
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
-  const normalizedDayId = Number(dayId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
 
   return useQuery({
-    queryKey: scheduleKeys.dayDetail(
-      normalizedProductionId,
-      normalizedScheduleId,
-      normalizedDayId
-    ),
+    queryKey: scheduleKeys.dayDetail(pid, sid, did),
 
     queryFn: ({ signal }) =>
-      getShootingDayDetail(
-        normalizedProductionId,
-        normalizedScheduleId,
-        normalizedDayId,
-        { signal }
-      ),
+      getShootingDayDetail(pid, sid, did, { signal }),
 
     enabled:
-      Number.isFinite(normalizedProductionId) &&
-      normalizedProductionId > 0 &&
-      Number.isFinite(normalizedScheduleId) &&
-      normalizedScheduleId > 0 &&
-      Number.isFinite(normalizedDayId) &&
-      normalizedDayId > 0,
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0 &&
+      Number.isFinite(did) &&
+      did > 0,
   });
 }
 
 // =========================================
-// GET SCHEDULE ESTIMATE SUMMARY
+// DAY DEPARTMENT ESTIMATE
+// =========================================
+
+export function useDayDepartmentEstimate(
+  productionId,
+  scheduleId,
+  dayId,
+  dayDeptId,
+  { enabled = true } = {}
+) {
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+  const ddid = Number(dayDeptId);
+
+  return useQuery({
+    queryKey: scheduleKeys.dayDeptEstimate(
+      pid,
+      sid,
+      did,
+      ddid
+    ),
+
+    queryFn: ({ signal }) =>
+      getDayDepartmentEstimate(
+        pid,
+        sid,
+        did,
+        ddid,
+        { signal }
+      ),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0 &&
+      Number.isFinite(did) &&
+      did > 0 &&
+      Number.isFinite(ddid) &&
+      ddid > 0,
+  });
+}
+
+// =========================================
+// SHARED COST LIST
+// =========================================
+
+export function useSharedCosts(
+  productionId,
+  scheduleId,
+  { enabled = true } = {}
+) {
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+
+  return useQuery({
+    queryKey: scheduleKeys.sharedCosts(pid, sid),
+
+    queryFn: ({ signal }) =>
+      listSharedCosts(pid, sid, { signal }),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0,
+  });
+}
+
+// =========================================
+// SCHEDULE ESTIMATE SUMMARY
 // =========================================
 
 export function useScheduleEstimateSummary(
@@ -116,34 +340,26 @@ export function useScheduleEstimateSummary(
   scheduleId,
   { enabled = true } = {}
 ) {
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   return useQuery({
-    queryKey: scheduleKeys.estimateSummary(
-      normalizedProductionId,
-      normalizedScheduleId
-    ),
+    queryKey: scheduleKeys.estimateSummary(pid, sid),
 
     queryFn: ({ signal }) =>
-      getScheduleEstimateSummary(
-        normalizedProductionId,
-        normalizedScheduleId,
-        { signal }
-      ),
+      getScheduleEstimateSummary(pid, sid, { signal }),
 
     enabled:
       Boolean(enabled) &&
-      Number.isFinite(normalizedProductionId) &&
-      normalizedProductionId > 0 &&
-      Number.isFinite(normalizedScheduleId) &&
-      normalizedScheduleId > 0,
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0,
   });
 }
 
 // =========================================
-// LIST SCHEDULE ESTIMATE REVISIONS
-// SCREEN 3
+// SCHEDULE REVISIONS
 // =========================================
 
 export function useScheduleRevisions(
@@ -156,42 +372,47 @@ export function useScheduleRevisions(
     enabled = true,
   } = {}
 ) {
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   const filters = {
     shootingDayId:
-      shootingDayId != null ? Number(shootingDayId) : undefined,
+      shootingDayId != null
+        ? Number(shootingDayId)
+        : undefined,
 
     dayDepartmentId:
-      dayDepartmentId != null ? Number(dayDepartmentId) : undefined,
+      dayDepartmentId != null
+        ? Number(dayDepartmentId)
+        : undefined,
 
     estimateItemId:
-      estimateItemId != null ? Number(estimateItemId) : undefined,
+      estimateItemId != null
+        ? Number(estimateItemId)
+        : undefined,
   };
 
   return useQuery({
-    queryKey: scheduleKeys.revisions(
-      normalizedProductionId,
-      normalizedScheduleId,
-      filters
-    ),
+    queryKey: scheduleKeys.revisions(pid, sid, filters),
 
     queryFn: ({ signal }) =>
-      listScheduleRevisions(
-        normalizedProductionId,
-        normalizedScheduleId,
-        { ...filters, signal }
-      ),
+      listScheduleRevisions(pid, sid, {
+        ...filters,
+        signal,
+      }),
 
     enabled:
       Boolean(enabled) &&
-      Number.isFinite(normalizedProductionId) &&
-      normalizedProductionId > 0 &&
-      Number.isFinite(normalizedScheduleId) &&
-      normalizedScheduleId > 0,
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0,
   });
 }
+
+// =========================================
+// MUTATIONS — SCHEDULE & SHOOTING DAY
+// =========================================
 
 // =========================================
 // CREATE SCHEDULE
@@ -199,15 +420,15 @@ export function useScheduleRevisions(
 
 export function useCreateSchedule(productionId) {
   const queryClient = useQueryClient();
-  const normalizedProductionId = Number(productionId);
+  const pid = Number(productionId);
 
   return useMutation({
     mutationFn: (payload) =>
-      createSchedule(normalizedProductionId, payload),
+      createSchedule(pid, payload),
 
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: scheduleKeys.list(normalizedProductionId),
+        queryKey: scheduleKeys.list(pid),
       });
     },
   });
@@ -219,38 +440,18 @@ export function useCreateSchedule(productionId) {
 
 export function useUpdateSchedule(productionId) {
   const queryClient = useQueryClient();
-  const normalizedProductionId = Number(productionId);
+  const pid = Number(productionId);
 
   return useMutation({
     mutationFn: ({ scheduleId, payload }) =>
-      updateSchedule(
-        normalizedProductionId,
-        Number(scheduleId),
-        payload
-      ),
+      updateSchedule(pid, Number(scheduleId), payload),
 
     onSuccess: async (_data, variables) => {
-      const normalizedScheduleId = Number(variables.scheduleId);
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.list(normalizedProductionId),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.detail(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.estimateSummary(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-      ]);
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        Number(variables.scheduleId)
+      );
     },
   });
 }
@@ -261,18 +462,15 @@ export function useUpdateSchedule(productionId) {
 
 export function useDeleteSchedule(productionId) {
   const queryClient = useQueryClient();
-  const normalizedProductionId = Number(productionId);
+  const pid = Number(productionId);
 
   return useMutation({
     mutationFn: (scheduleId) =>
-      deleteSchedule(
-        normalizedProductionId,
-        Number(scheduleId)
-      ),
+      deleteSchedule(pid, Number(scheduleId)),
 
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: scheduleKeys.list(normalizedProductionId),
+        queryKey: scheduleKeys.list(pid),
       });
     },
   });
@@ -282,94 +480,56 @@ export function useDeleteSchedule(productionId) {
 // ADD EXTENSION SHOOTING DAYS
 // =========================================
 
-export function useAddExtensionDays(productionId, scheduleId) {
+export function useAddExtensionDays(
+  productionId,
+  scheduleId
+) {
   const queryClient = useQueryClient();
-
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   return useMutation({
     mutationFn: (payload) =>
-      addExtensionShootingDays(
-        normalizedProductionId,
-        normalizedScheduleId,
-        payload
-      ),
+      addExtensionShootingDays(pid, sid, payload),
 
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.list(normalizedProductionId),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.detail(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.estimateSummary(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-      ]);
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid
+      );
     },
   });
 }
 
 // =========================================
 // UPDATE SHOOTING DAY
-// SCREEN 2
 // =========================================
 
-export function useUpdateShootingDay(productionId, scheduleId) {
+export function useUpdateShootingDay(
+  productionId,
+  scheduleId
+) {
   const queryClient = useQueryClient();
-
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   return useMutation({
     mutationFn: ({ dayId, payload }) =>
       updateShootingDay(
-        normalizedProductionId,
-        normalizedScheduleId,
+        pid,
+        sid,
         Number(dayId),
         payload
       ),
 
     onSuccess: async (_data, variables) => {
-      const normalizedDayId = Number(variables.dayId);
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.list(normalizedProductionId),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.detail(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.estimateSummary(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.dayDetail(
-            normalizedProductionId,
-            normalizedScheduleId,
-            normalizedDayId
-          ),
-        }),
-      ]);
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        Number(variables.dayId)
+      );
     },
   });
 }
@@ -379,47 +539,30 @@ export function useUpdateShootingDay(productionId, scheduleId) {
 // SCREEN 2 — RETAINED
 // =========================================
 
-export function useDeleteShootingDay(productionId, scheduleId) {
+export function useDeleteShootingDay(
+  productionId,
+  scheduleId
+) {
   const queryClient = useQueryClient();
-
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
 
   return useMutation({
     mutationFn: (dayId) =>
-      deleteShootingDay(
-        normalizedProductionId,
-        normalizedScheduleId,
-        Number(dayId)
-      ),
+      deleteShootingDay(pid, sid, Number(dayId)),
 
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.list(normalizedProductionId),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.detail(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-
-        queryClient.invalidateQueries({
-          queryKey: scheduleKeys.estimateSummary(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
-        }),
-      ]);
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid
+      );
     },
   });
 }
 
 // =========================================
-// UPDATE OPTIONAL SHOOTING INFORMATION
-// SCREEN 3
+// UPDATE SHOOTING DAY INFORMATION
 // =========================================
 
 export function useUpdateShootingDayInfo(
@@ -428,40 +571,591 @@ export function useUpdateShootingDayInfo(
   dayId
 ) {
   const queryClient = useQueryClient();
-
-  const normalizedProductionId = Number(productionId);
-  const normalizedScheduleId = Number(scheduleId);
-  const normalizedDayId = Number(dayId);
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
 
   return useMutation({
     mutationFn: (payload) =>
       updateShootingDayInfo(
-        normalizedProductionId,
-        normalizedScheduleId,
-        normalizedDayId,
+        pid,
+        sid,
+        did,
+        payload
+      ),
+
+    onSuccess: async () => {
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+// =========================================
+// MUTATIONS — SCREEN 4 DEPARTMENT MANAGEMENT
+// =========================================
+
+// =========================================
+// CREATE CUSTOM DEPARTMENT
+// =========================================
+
+export function useCreateScheduleCustomDepartment(
+  productionId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+
+  return useMutation({
+    mutationFn: (payload) =>
+      createScheduleCustomDepartment(pid, payload),
+
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: scheduleKeys.availableDepartments(pid),
+      });
+    },
+  });
+}
+
+// =========================================
+// ADD DEPARTMENT TO SHOOTING DAY
+// =========================================
+
+export function useAddDayDepartment(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: (payload) =>
+      addDayDepartment(pid, sid, did, payload),
+
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.availableDepartments(pid),
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// REMOVE DEPARTMENT FROM SHOOTING DAY
+// =========================================
+
+export function useRemoveDayDepartment(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: (dayDeptId) =>
+      removeDayDepartment(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId)
+      ),
+
+    onSuccess: async (_data, dayDeptId) => {
+      queryClient.removeQueries({
+        queryKey: scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(dayDeptId)
+        ),
+      });
+
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+// =========================================
+// SAVE DAY DEPARTMENT ESTIMATE
+// =========================================
+
+export function useSaveDayDepartmentEstimate(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, payload }) =>
+      saveDayDepartmentEstimate(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        payload
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+// =========================================
+// ADD DEPARTMENT SUBCATEGORY
+// =========================================
+
+export function useAddDayDepartmentSubcategory(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, payload }) =>
+      addDayDepartmentSubcategory(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        payload
+      ),
+
+    onSuccess: async (_data, variables) => {
+      await Promise.all([
+        invalidateDayDepartmentEstimate(
+          queryClient,
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.dayDetail(
+            pid,
+            sid,
+            did
+          ),
+        }),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// CREATE PRODUCTION CUSTOM SUBCATEGORY
+// =========================================
+
+export function useCreateProductionCustomSubcategory(
+  productionId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+
+  return useMutation({
+    mutationFn: (payload) =>
+      createProductionCustomSubcategory(pid, payload),
+
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: [
+          "schedules",
+          "custom-subcategories",
+          pid,
+        ],
+      });
+    },
+  });
+}
+
+// =========================================
+// DELETE DEPARTMENT SUBCATEGORY
+// =========================================
+
+export function useDeleteDayDepartmentSubcategory(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, subcategoryId }) =>
+      deleteDayDepartmentSubcategory(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(subcategoryId)
+      ),
+
+    onSuccess: async (_data, variables) => {
+      await Promise.all([
+        invalidateDayDepartmentEstimate(
+          queryClient,
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// CREATE ESTIMATE ITEM
+// =========================================
+
+export function useCreateEstimateItem(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({
+      dayDeptId,
+      subcategoryId,
+      payload,
+    }) =>
+      createEstimateItem(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(subcategoryId),
+        payload
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+// =========================================
+// UPDATE ESTIMATE ITEM
+// =========================================
+
+export function useUpdateEstimateItem(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({
+      dayDeptId,
+      itemId,
+      payload,
+    }) =>
+      updateEstimateItem(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(itemId),
+        payload
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+// =========================================
+// DELETE ESTIMATE ITEM
+// =========================================
+
+export function useDeleteEstimateItem(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, itemId }) =>
+      deleteEstimateItem(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(itemId)
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      if (updatedEstimate) {
+        queryClient.setQueryData(
+          scheduleKeys.dayDeptEstimate(
+            pid,
+            sid,
+            did,
+            Number(variables.dayDeptId)
+          ),
+          updatedEstimate
+        );
+      }
+
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+
+      await invalidateDayDepartmentEstimate(
+        queryClient,
+        pid,
+        sid,
+        did,
+        Number(variables.dayDeptId)
+      );
+    },
+  });
+}
+
+// =========================================
+// MUTATIONS — SHARED COSTS
+// =========================================
+
+// =========================================
+// CREATE SHARED COST
+// =========================================
+
+export function useCreateSharedCost(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: (payload) =>
+      createSharedCost(pid, sid, payload),
+
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.sharedCosts(pid, sid),
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: [
+            "schedules",
+            "day-department-estimate",
+            pid,
+            sid,
+          ],
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// UPDATE SHARED COST
+// =========================================
+
+export function useUpdateSharedCost(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ sharedCostId, payload }) =>
+      updateSharedCost(
+        pid,
+        sid,
+        Number(sharedCostId),
         payload
       ),
 
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({
-          queryKey: scheduleKeys.dayDetail(
-            normalizedProductionId,
-            normalizedScheduleId,
-            normalizedDayId
-          ),
+          queryKey: scheduleKeys.sharedCosts(pid, sid),
         }),
 
         queryClient.invalidateQueries({
-          queryKey: scheduleKeys.detail(
-            normalizedProductionId,
-            normalizedScheduleId
-          ),
+          queryKey: [
+            "schedules",
+            "day-department-estimate",
+            pid,
+            sid,
+          ],
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// DELETE SHARED COST
+// =========================================
+
+export function useDeleteSharedCost(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: (sharedCostId) =>
+      deleteSharedCost(
+        pid,
+        sid,
+        Number(sharedCostId)
+      ),
+
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.sharedCosts(pid, sid),
         }),
 
         queryClient.invalidateQueries({
-          queryKey: scheduleKeys.list(normalizedProductionId),
+          queryKey: [
+            "schedules",
+            "day-department-estimate",
+            pid,
+            sid,
+          ],
         }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
       ]);
     },
   });

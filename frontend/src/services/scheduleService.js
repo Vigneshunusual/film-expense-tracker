@@ -302,6 +302,370 @@ export const listScheduleRevisions = async (
 };
 
 // =========================================
+// SCREEN 4 — SCHEDULE DEPARTMENT LIBRARY
+// =========================================
+
+// GET GLOBAL SCHEDULE LIBRARY
+
+export const getScheduleLibrary = async ({ signal } = {}) => {
+  const response = await api.get("/schedules/library/", {
+    signal,
+  });
+
+  return response.data;
+};
+
+// =========================================
+// LIST AVAILABLE SCHEDULE DEPARTMENTS
+// =========================================
+
+export const listAvailableScheduleDepartments = async (
+  productionId,
+  {
+    search,
+    signal,
+  } = {}
+) => {
+  const params = {};
+
+  if (search?.trim()) {
+    params.search = search.trim();
+  }
+
+  const response = await api.get(
+    `/productions/${productionId}/schedules/departments/`,
+    {
+      params,
+      signal,
+    }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// CREATE PRODUCTION CUSTOM DEPARTMENT
+// =========================================
+
+export const createScheduleCustomDepartment = async (
+  productionId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/departments/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// LIST PRODUCTION CUSTOM SUBCATEGORIES
+// =========================================
+
+export const listProductionCustomSubcategories = async (
+  productionId,
+  {
+    search,
+    departmentId,
+    signal,
+  } = {}
+) => {
+  const params = {};
+
+  if (search?.trim()) {
+    params.search = search.trim();
+  }
+
+  if (departmentId != null) {
+    params.department_id = Number(departmentId);
+  }
+
+  const response = await api.get(
+    `/productions/${productionId}/schedules/custom-subcategories/`,
+    {
+      params,
+      signal,
+    }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// CREATE PRODUCTION CUSTOM SUBCATEGORY
+// =========================================
+
+export const createProductionCustomSubcategory = async (
+  productionId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/custom-subcategories/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// ADD DEPARTMENT TO SHOOTING DAY
+// =========================================
+
+export const addDayDepartment = async (
+  productionId,
+  scheduleId,
+  dayId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// REMOVE DEPARTMENT FROM SHOOTING DAY
+// =========================================
+
+export const removeDayDepartment = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// GET DAY DEPARTMENT ESTIMATE
+// =========================================
+
+export const getDayDepartmentEstimate = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/estimate/`,
+    { signal }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// SAVE DAY DEPARTMENT ESTIMATE
+// FULL REPLACEMENT — PUT
+// =========================================
+
+export const saveDayDepartmentEstimate = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  payload
+) => {
+  const response = await api.put(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/estimate/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// ADD DEPARTMENT SUBCATEGORY TO SHOOTING DAY
+// =========================================
+
+export const addDayDepartmentSubcategory = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// DELETE DEPARTMENT SUBCATEGORY
+// =========================================
+
+export const deleteDayDepartmentSubcategory = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  subcategoryId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/${subcategoryId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// CREATE ESTIMATE ITEM
+// =========================================
+
+export const createEstimateItem = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  subcategoryId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/${subcategoryId}/items/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE ESTIMATE ITEM
+// =========================================
+
+export const updateEstimateItem = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  itemId,
+  payload
+) => {
+  const response = await api.patch(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/items/${itemId}/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// DELETE ESTIMATE ITEM
+// =========================================
+
+export const deleteEstimateItem = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  itemId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/items/${itemId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// SCREEN 4 — SHARED COSTS
+// =========================================
+
+// LIST SHARED COSTS
+
+export const listSharedCosts = async (
+  productionId,
+  scheduleId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/shared-costs/`,
+    { signal }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// GET SINGLE SHARED COST
+// =========================================
+
+export const getSharedCostDetail = async (
+  productionId,
+  scheduleId,
+  sharedCostId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/shared-costs/${sharedCostId}/`,
+    { signal }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// CREATE SHARED COST
+// =========================================
+
+export const createSharedCost = async (
+  productionId,
+  scheduleId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/shared-costs/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE SHARED COST
+// =========================================
+
+export const updateSharedCost = async (
+  productionId,
+  scheduleId,
+  sharedCostId,
+  payload
+) => {
+  const response = await api.patch(
+    `/productions/${productionId}/schedules/${scheduleId}/shared-costs/${sharedCostId}/`,
+    payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// DELETE SHARED COST
+// =========================================
+
+export const deleteSharedCost = async (
+  productionId,
+  scheduleId,
+  sharedCostId
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/shared-costs/${sharedCostId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
 // ARCHIVE / RESTORE
 // RETAINED FOR FUTURE RELEASE
 // =========================================

@@ -1,0 +1,787 @@
+import { useEffect, useId, useState } from "react";
+import { Loader2, Plus, Trash2, X } from "lucide-react";
+
+import { extractApiErrorMessage } from "../../utils/productionUtils";
+import {
+  BASE_MODE_OPTIONS,
+  CALCULATION_MODE_OPTIONS,
+  COMPONENT_TYPE_OPTIONS,
+  computeEstimateItemPreview,
+  formatScheduleInr,
+} from "../../utils/scheduleUtils";
+
+// =========================================
+// ESTIMATE ITEM MODAL
+// =========================================
+
+function EstimateItemModalInner({
+  departmentName = "",
+  subcategoryName = "",
+  item = null,
+  isSubmitting = false,
+  onSubmit,
+  onClose,
+}) {
+  const isEdit = Boolean(item);
+  const titleId = useId();
+
+  // =========================================
+  // FORM STATE
+  // =========================================
+
+  const [itemName, setItemName] = useState(item?.item_name || "");
+  const [groupLabel, setGroupLabel] = useState(item?.group_label || "");
+
+  const [calculationMode, setCalculationMode] = useState(
+    item?.calculation_mode || "QUANTITY_RATE"
+  );
+
+  const [baseMode, setBaseMode] = useState(item?.base_mode || "FIXED");
+
+  const [quantity, setQuantity] = useState(
+    item?.quantity != null ? String(item.quantity) : "1"
+  );
+
+  const [unit, setUnit] = useState(
+    item?.unit ||
+      CALCULATION_MODE_OPTIONS.find(
+        (mode) => mode.value === (item?.calculation_mode || "QUANTITY_RATE")
+      )?.defaultUnit ||
+      "units"
+  );
+
+  const [rate, setRate] = useState(
+    item?.rate != null ? String(item.rate) : "0"
+  );
+
+  const [fixedAmount, setFixedAmount] = useState(
+    item?.fixed_amount != null ? String(item.fixed_amount) : "0"
+  );
+
+  const [notes, setNotes] = useState(item?.notes || "");
+  const [reason, setReason] = useState("");
+
+  const [components, setComponents] = useState(() =>
+    Array.isArray(item?.components) && item.components.length > 0
+      ? item.components.map((component) => ({
+          component_type: component.component_type || "OTHER",
+          label: component.label || "",
+          amount:
+            component.amount != null ? String(component.amount) : "0",
+        }))
+      : [{ component_type: "BATTA", label: "Crew Batta", amount: "0" }]
+  );
+
+  const [error, setError] = useState("");
+
+  // =========================================
+  // ESCAPE KEY HANDLING
+  // =========================================
+
+  useEffect(() => {
+    const handleEsc = (event) => {
+      if (event.key === "Escape" && !isSubmitting) {
+        onClose();
+      }
+    };
+
+    document.addEventListener("keydown", handleEsc);
+
+    return () => {
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [isSubmitting, onClose]);
+
+  // =========================================
+  // CALCULATION MODE
+  // =========================================
+
+  const effectiveBaseMode =
+    calculationMode === "MULTI_COMPONENT"
+      ? baseMode
+      : calculationMode;
+
+  const preview = computeEstimateItemPreview({
+    calculationMode,
+    baseMode,
+    quantity,
+    rate,
+    fixedAmount,
+    components,
+  });
+
+  // =========================================
+  // NUMERIC VALIDATION
+  // =========================================
+
+  const isValidNonNegativeNumber = (value) => {
+    if (value === "" || value === null || value === undefined) {
+      return false;
+    }
+
+    const numericValue = Number(value);
+
+    return Number.isFinite(numericValue) && numericValue >= 0;
+  };
+
+  // =========================================
+  // CALCULATION MODE CHANGE
+  // =========================================
+
+  const handleModeChange = (nextMode) => {
+    setCalculationMode(nextMode);
+    setError("");
+
+    if (nextMode !== "FIXED" && nextMode !== "MULTI_COMPONENT") {
+      const modeMeta = CALCULATION_MODE_OPTIONS.find(
+        (mode) => mode.value === nextMode
+      );
+
+      if (modeMeta?.defaultUnit) {
+        setUnit(modeMeta.defaultUnit);
+      }
+    }
+  };
+
+  // =========================================
+  // COMPONENT MANAGEMENT
+  // =========================================
+
+  const addComponent = () => {
+    setComponents((previous) => [
+      ...previous,
+      {
+        component_type: "OTHER",
+        label: "",
+        amount: "0",
+      },
+    ]);
+  };
+
+  const updateComponent = (index, field, value) => {
+    setComponents((previous) =>
+      previous.map((component, componentIndex) =>
+        componentIndex === index
+          ? { ...component, [field]: value }
+          : component
+      )
+    );
+
+    setError("");
+  };
+
+  const removeComponent = (index) => {
+    setComponents((previous) =>
+      previous.filter((_, componentIndex) => componentIndex !== index)
+    );
+  };
+
+  // =========================================
+  // FORM SUBMISSION
+  // =========================================
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+
+    if (isSubmitting) return;
+
+    setError("");
+
+    // Item name validation
+    if (!itemName.trim()) {
+      setError("Item description / name is required.");
+      return;
+    }
+
+    const payload = {
+      item_name: itemName.trim(),
+      group_label: groupLabel.trim(),
+      calculation_mode: calculationMode,
+      notes: notes.trim(),
+      reason: reason.trim(),
+    };
+
+    // =========================================
+    // MULTI-COMPONENT MODE
+    // =========================================
+
+    if (calculationMode === "MULTI_COMPONENT") {
+      if (!components.length) {
+        setError("MULTI_COMPONENT requires at least one component.");
+        return;
+      }
+
+      // Validate base calculation
+      if (baseMode === "FIXED") {
+        if (!isValidNonNegativeNumber(fixedAmount)) {
+          setError("Enter a valid non-negative base fixed amount.");
+          return;
+        }
+      } else {
+        if (!isValidNonNegativeNumber(quantity)) {
+          setError("Enter a valid non-negative quantity.");
+          return;
+        }
+
+        if (!isValidNonNegativeNumber(rate)) {
+          setError("Enter a valid non-negative rate.");
+          return;
+        }
+
+        if (!unit.trim()) {
+          setError("Unit is required for this calculation mode.");
+          return;
+        }
+      }
+
+      // Validate components
+      for (let index = 0; index < components.length; index += 1) {
+        const component = components[index];
+
+        if (!component.label.trim()) {
+          setError(`Component #${index + 1} must have a label.`);
+          return;
+        }
+
+        if (!isValidNonNegativeNumber(component.amount)) {
+          setError(
+            `Component #${index + 1} requires a valid non-negative amount.`
+          );
+          return;
+        }
+      }
+
+      payload.base_mode = baseMode;
+
+      if (baseMode === "FIXED") {
+        payload.fixed_amount = Number(fixedAmount).toFixed(2);
+        payload.quantity = null;
+        payload.rate = null;
+        payload.unit = "";
+      } else {
+        payload.quantity = Number(quantity).toFixed(2);
+        payload.rate = Number(rate).toFixed(2);
+        payload.unit = unit.trim();
+        payload.fixed_amount = null;
+      }
+
+      payload.components = components.map((component, index) => ({
+        component_type: component.component_type,
+        label: component.label.trim(),
+        amount: Number(component.amount).toFixed(2),
+        sort_order: (index + 1) * 10,
+      }));
+    }
+
+    // =========================================
+    // FIXED MODE
+    // =========================================
+
+    else if (calculationMode === "FIXED") {
+      if (!isValidNonNegativeNumber(fixedAmount)) {
+        setError("Enter a valid non-negative fixed amount.");
+        return;
+      }
+
+      payload.fixed_amount = Number(fixedAmount).toFixed(2);
+      payload.quantity = null;
+      payload.rate = null;
+      payload.unit = "";
+      payload.base_mode = null;
+    }
+
+    // =========================================
+    // QUANTITY / DAYS / HOURS / CALL SHEET MODE
+    // =========================================
+
+    else {
+      if (!isValidNonNegativeNumber(quantity)) {
+        setError("Enter a valid non-negative quantity.");
+        return;
+      }
+
+      if (!isValidNonNegativeNumber(rate)) {
+        setError("Enter a valid non-negative rate.");
+        return;
+      }
+
+      if (!unit.trim()) {
+        setError("Unit is required.");
+        return;
+      }
+
+      payload.quantity = Number(quantity).toFixed(2);
+      payload.rate = Number(rate).toFixed(2);
+      payload.unit = unit.trim();
+      payload.fixed_amount = null;
+      payload.base_mode = null;
+    }
+
+    // =========================================
+    // SAVE
+    // =========================================
+
+    try {
+      await onSubmit(payload);
+    } catch (submitError) {
+      setError(
+        extractApiErrorMessage(
+          submitError,
+          "Unable to save estimate item."
+        )
+      );
+    }
+  };
+
+  // =========================================
+  // RENDER
+  // =========================================
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !isSubmitting) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-border bg-card text-card-foreground shadow-xl"
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
+          <div>
+            <h2
+              id={titleId}
+              className="text-lg font-semibold text-foreground"
+            >
+              {isEdit ? "Edit Estimate Item" : "Add Estimate Item"}
+            </h2>
+
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {departmentName} › {subcategoryName}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={onClose}
+            aria-label="Close dialog"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Form */}
+        <form
+          onSubmit={handleSubmit}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+            {/* Error */}
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+              >
+                {error}
+              </div>
+            )}
+
+            {/* Item Information */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="estimate-item-name"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Item Description{" "}
+                  <span className="text-destructive">*</span>
+                </label>
+
+                <input
+                  id="estimate-item-name"
+                  type="text"
+                  maxLength={200}
+                  disabled={isSubmitting}
+                  value={itemName}
+                  onChange={(event) => {
+                    setItemName(event.target.value);
+                    setError("");
+                  }}
+                  placeholder="e.g., Arri Alexa Mini LF"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="estimate-group-label"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Group Label (Optional)
+                </label>
+
+                <input
+                  id="estimate-group-label"
+                  type="text"
+                  maxLength={100}
+                  disabled={isSubmitting}
+                  value={groupLabel}
+                  onChange={(event) => setGroupLabel(event.target.value)}
+                  placeholder="e.g., A-Cam"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            </div>
+
+            {/* Calculation Mode */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="estimate-calculation-mode"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Calculation Mode
+                </label>
+
+                <select
+                  id="estimate-calculation-mode"
+                  value={calculationMode}
+                  disabled={isSubmitting}
+                  onChange={(event) =>
+                    handleModeChange(event.target.value)
+                  }
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                >
+                  {CALCULATION_MODE_OPTIONS.map((mode) => (
+                    <option key={mode.value} value={mode.value}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {calculationMode === "MULTI_COMPONENT" && (
+                <div>
+                  <label
+                    htmlFor="estimate-base-mode"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Base Calculation Mode
+                  </label>
+
+                  <select
+                    id="estimate-base-mode"
+                    value={baseMode}
+                    disabled={isSubmitting}
+                    onChange={(event) => setBaseMode(event.target.value)}
+                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                  >
+                    {BASE_MODE_OPTIONS.map((mode) => (
+                      <option key={mode.value} value={mode.value}>
+                        {mode.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Fixed Amount OR Quantity × Rate */}
+            {effectiveBaseMode === "FIXED" ? (
+              <div>
+                <label
+                  htmlFor="estimate-fixed-amount"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  {calculationMode === "MULTI_COMPONENT"
+                    ? "Base Fixed Amount (₹)"
+                    : "Fixed Amount (₹)"}{" "}
+                  <span className="text-destructive">*</span>
+                </label>
+
+                <input
+                  id="estimate-fixed-amount"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  disabled={isSubmitting}
+                  value={fixedAmount}
+                  onChange={(event) => {
+                    setFixedAmount(event.target.value);
+                    setError("");
+                  }}
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {/* Unit */}
+                <div>
+                  <label
+                    htmlFor="estimate-unit"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Unit
+                  </label>
+
+                  <input
+                    id="estimate-unit"
+                    type="text"
+                    maxLength={40}
+                    disabled={isSubmitting}
+                    value={unit}
+                    onChange={(event) => setUnit(event.target.value)}
+                    placeholder="Day / Units / Hrs"
+                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+
+                {/* Quantity */}
+                <div>
+                  <label
+                    htmlFor="estimate-quantity"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Quantity{" "}
+                    <span className="text-destructive">*</span>
+                  </label>
+
+                  <input
+                    id="estimate-quantity"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={isSubmitting}
+                    value={quantity}
+                    onChange={(event) => {
+                      setQuantity(event.target.value);
+                      setError("");
+                    }}
+                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+
+                {/* Rate */}
+                <div>
+                  <label
+                    htmlFor="estimate-rate"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Rate (₹){" "}
+                    <span className="text-destructive">*</span>
+                  </label>
+
+                  <input
+                    id="estimate-rate"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={isSubmitting}
+                    value={rate}
+                    onChange={(event) => {
+                      setRate(event.target.value);
+                      setError("");
+                    }}
+                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Structured Multi-Component Editor */}
+            {calculationMode === "MULTI_COMPONENT" && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/40">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                    Structured Components
+                  </h3>
+
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={addComponent}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-500/10 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white disabled:opacity-50 dark:text-blue-300"
+                  >
+                    <Plus size={13} />
+                    Add Component
+                  </button>
+                </div>
+
+                {components.map((component, index) => (
+                  <div
+                    key={index}
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-center"
+                  >
+                    <select
+                      aria-label={`Component ${index + 1} type`}
+                      disabled={isSubmitting}
+                      value={component.component_type}
+                      onChange={(event) =>
+                        updateComponent(
+                          index,
+                          "component_type",
+                          event.target.value
+                        )
+                      }
+                      className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground sm:col-span-4"
+                    >
+                      {COMPONENT_TYPE_OPTIONS.map((type) => (
+                        <option key={type.value} value={type.value}>
+                          {type.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <input
+                      type="text"
+                      maxLength={100}
+                      aria-label={`Component ${index + 1} label`}
+                      disabled={isSubmitting}
+                      value={component.label}
+                      onChange={(event) =>
+                        updateComponent(index, "label", event.target.value)
+                      }
+                      placeholder="Label (e.g., Night Batta)"
+                      className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground sm:col-span-4"
+                    />
+
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      aria-label={`Component ${index + 1} amount`}
+                      disabled={isSubmitting}
+                      value={component.amount}
+                      onChange={(event) =>
+                        updateComponent(index, "amount", event.target.value)
+                      }
+                      placeholder="Amount"
+                      className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground sm:col-span-3"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={isSubmitting || components.length <= 1}
+                      onClick={() => removeComponent(index)}
+                      aria-label={`Remove component ${index + 1}`}
+                      className="flex h-9 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10 disabled:opacity-40 sm:col-span-1"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Calculated Preview */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-3 text-sm">
+              <span className="font-medium text-foreground">
+                Estimated Amount Preview
+
+                {calculationMode === "MULTI_COMPONENT" &&
+                  ` (Base ${formatScheduleInr(
+                    preview.baseAmount
+                  )} + Components ${formatScheduleInr(
+                    preview.componentsTotal
+                  )})`}
+              </span>
+
+              <span className="text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">
+                {formatScheduleInr(preview.estimatedAmount)}
+              </span>
+            </div>
+
+            {/* Notes and Revision Reason */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="estimate-notes"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Notes (Optional)
+                </label>
+
+                <input
+                  id="estimate-notes"
+                  type="text"
+                  disabled={isSubmitting}
+                  value={notes}
+                  onChange={(event) => setNotes(event.target.value)}
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="estimate-revision-reason"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Revision Reason (Optional)
+                </label>
+
+                <input
+                  id="estimate-revision-reason"
+                  type="text"
+                  maxLength={255}
+                  disabled={isSubmitting}
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                  placeholder="e.g., Added extra lens"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Footer */}
+          <div className="flex items-center justify-end gap-2.5 border-t border-border px-6 py-4">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={onClose}
+              className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+            >
+              {isSubmitting && (
+                <Loader2 size={15} className="animate-spin" />
+              )}
+
+              <span>
+                {isEdit ? "Update Item" : "Add Estimate Item"}
+              </span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// =========================================
+// MODAL WRAPPER
+// =========================================
+
+export default function EstimateItemModal({ isOpen, ...props }) {
+  if (!isOpen) return null;
+
+  const key = props.item
+    ? `edit-item-${props.item.id}`
+    : `new-item-${props.subcategoryName}`;
+
+  return <EstimateItemModalInner key={key} {...props} />;
+}
