@@ -37,7 +37,7 @@ assert.match(formModalSource, /startDate !== initialStartDate/);
 assert.match(formModalSource, /start_date:\s*startDate\s*\|\|\s*null/);
 assert.match(formModalSource, /Clear Date/);
 
-// 3. ScheduleDetails header displays Start Date alongside independent shooting dates
+// 3. ScheduleDetails header displays Start Date cleanly without redundant "Dates not scheduled"
 const detailsSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/pages/schedules/ScheduleDetails.jsx"),
   "utf8"
@@ -47,17 +47,30 @@ assert.match(
   detailsSource,
   /formatScheduleDate\(schedule\.start_date,\s*"Not set"\)/
 );
-assert.match(
-  detailsSource,
-  /formatScheduleDateRange\(\s*schedule\.date_range_start,\s*schedule\.date_range_end\s*\)/
-);
+assert.doesNotMatch(detailsSource, /formatScheduleDateRange/);
 
-// 4. ScheduleCard displays optional Start Date without altering shooting date range
+// 4. ScheduleCard displays optional Start Date and hides "Dates not scheduled" when start_date exists
 const cardSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/schedules/ScheduleCard.jsx"),
   "utf8"
 );
 assert.match(cardSource, /schedule\.start_date/);
 assert.match(cardSource, /Start Date:\s*\{formatScheduleDate\(schedule\.start_date\)\}/);
+assert.match(cardSource, /!schedule\.start_date/);
+
+// 5. AddExtensionDaysModal disables submit when extension day count is invalid
+const extensionModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/AddExtensionDaysModal.jsx"),
+  "utf8"
+);
+assert.match(extensionModalSource, /noValidate/);
+assert.match(extensionModalSource, /disabled=\{isSubmitting \|\| !isCountValid\}/);
+
+// 6. Global CSS sets color-scheme: dark so native date picker icons stay visible in dark mode
+const indexCssSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/index.css"),
+  "utf8"
+);
+assert.match(indexCssSource, /color-scheme:\s*dark;/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

@@ -37,7 +37,6 @@ import {
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import {
   formatScheduleDate,
-  formatScheduleDateRange,
   formatScheduleDateWithWeekday,
   formatScheduleInr,
   getScheduleStatusMeta,
@@ -341,9 +340,9 @@ function ScheduleDetailsContent({
       </nav>
 
       <header className="rounded-2xl border border-slate-200/90 bg-card p-5 shadow-xs dark:border-slate-800 sm:p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2.5">
+        <div className="space-y-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
                 {schedule.name}
               </h1>
@@ -355,101 +354,87 @@ function ScheduleDetailsContent({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted-foreground">
-              <span className="font-medium text-foreground/85">
-                {schedule.production_name}
-              </span>
-
-              <span aria-hidden="true">|</span>
-
-              <span className="inline-flex items-center gap-1.5">
-                <Calendar
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5 sm:ml-auto">
+              <button
+                type="button"
+                onClick={() => refetch()}
+                disabled={isFetching}
+                aria-label="Refresh schedule details"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <RefreshCw
                   size={15}
-                  className="text-blue-600 dark:text-blue-400"
+                  className={isFetching ? "animate-spin" : ""}
                 />
+              </button>
 
-                <span>
-                  Start Date:{" "}
-                  <strong className="font-medium text-foreground">
-                    {formatScheduleDate(schedule.start_date, "Not set")}
-                  </strong>
-                </span>
-              </span>
+              {!isReadOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditScheduleOpen(true)}
+                    className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent dark:border-slate-700"
+                  >
+                    <Pencil
+                      size={15}
+                      className="text-blue-600 dark:text-blue-400"
+                    />
+                    <span>Edit Schedule</span>
+                  </button>
 
-              <span aria-hidden="true">|</span>
-
-              <span className="inline-flex items-center gap-1.5">
-                <Calendar
-                  size={15}
-                  className="text-blue-600 dark:text-blue-400"
-                />
-
-                {formatScheduleDateRange(
-                  schedule.date_range_start,
-                  schedule.date_range_end
-                )}
-              </span>
-
-              <span aria-hidden="true">|</span>
-
-              <span>
-                {schedule.shooting_days_count}{" "}
-                {schedule.shooting_days_count === 1 ? "Day" : "Days"}
-
-                {schedule.extension_days_count > 0
-                  ? ` (+${schedule.extension_days_count} ext)`
-                  : ""}
-              </span>
-
-              <span aria-hidden="true">|</span>
-
-              <span>
-                Estimated Total:{" "}
-                <strong className="font-bold tabular-nums text-foreground">
-                  {formatScheduleInr(schedule.estimated_total)}
-                </strong>
-              </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsExtensionModalOpen(true)}
+                    className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
+                  >
+                    <Plus size={16} />
+                    <span>Add Extension Days</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              aria-label="Refresh schedule details"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:opacity-50"
-            >
-              <RefreshCw
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted-foreground">
+            <span className="font-medium text-foreground/85">
+              {schedule.production_name}
+            </span>
+
+            <span aria-hidden="true">|</span>
+
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar
                 size={15}
-                className={isFetching ? "animate-spin" : ""}
+                className="text-blue-600 dark:text-blue-400"
               />
-            </button>
 
-            {!isReadOnly && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setIsEditScheduleOpen(true)}
-                  className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent dark:border-slate-700"
-                >
-                  <Pencil
-                    size={15}
-                    className="text-blue-600 dark:text-blue-400"
-                  />
-                  <span>Edit Schedule</span>
-                </button>
+              <span>
+                Start Date:{" "}
+                <strong className="font-medium text-foreground">
+                  {formatScheduleDate(schedule.start_date, "Not set")}
+                </strong>
+              </span>
+            </span>
 
-                <button
-                  type="button"
-                  onClick={() => setIsExtensionModalOpen(true)}
-                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
-                >
-                  <Plus size={16} />
-                  <span>Add Extension Days</span>
-                </button>
-              </>
-            )}
+            <span aria-hidden="true">|</span>
+
+            <span>
+              {schedule.shooting_days_count}{" "}
+              {schedule.shooting_days_count === 1 ? "Day" : "Days"}
+
+              {schedule.extension_days_count > 0
+                ? ` (+${schedule.extension_days_count} ext)`
+                : ""}
+            </span>
+
+            <span aria-hidden="true">|</span>
+
+            <span>
+              Estimated Total:{" "}
+              <strong className="font-bold tabular-nums text-foreground">
+                {formatScheduleInr(schedule.estimated_total)}
+              </strong>
+            </span>
           </div>
         </div>
 
@@ -775,11 +760,6 @@ function ScheduleDetailsContent({
               {deletingDay.day_number}? This will permanently remove the
               shooting day and automatically renumber the remaining days..
             </p>
-
-            <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-3 text-xs leading-5 text-amber-800 dark:text-amber-300">
-                A shooting day cannot be deleted if it contains saved estimates,
-                shared costs, or financial records.
-            </div>
 
             <div className="mt-6 flex justify-end gap-2.5">
               <button

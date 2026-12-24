@@ -110,19 +110,23 @@ export default function ScheduleCard({
             </div>
           )}
 
-          <div className="flex items-center gap-2.5 text-muted-foreground">
-            <Calendar
-              size={15}
-              className="shrink-0 text-blue-600 dark:text-blue-400"
-            />
+          {(schedule.date_range_start ||
+            schedule.date_range_end ||
+            !schedule.start_date) && (
+            <div className="flex items-center gap-2.5 text-muted-foreground">
+              <Calendar
+                size={15}
+                className="shrink-0 text-blue-600 dark:text-blue-400"
+              />
 
-            <span className="truncate">
-              {formatScheduleDateRange(
-                schedule.date_range_start,
-                schedule.date_range_end
-              )}
-            </span>
-          </div>
+              <span className="truncate">
+                {formatScheduleDateRange(
+                  schedule.date_range_start,
+                  schedule.date_range_end
+                )}
+              </span>
+            </div>
+          )}
 
           <div className="flex items-center gap-2.5 text-muted-foreground">
             <Film

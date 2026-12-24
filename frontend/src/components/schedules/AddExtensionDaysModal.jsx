@@ -23,6 +23,21 @@ function AddExtensionDaysModalInner({
   const [fieldErrors, setFieldErrors] = useState({});
   const [generalError, setGeneralError] = useState("");
 
+  const trimmedCount = String(count).trim();
+  const parsedCount = Number(trimmedCount);
+  const isCountValid =
+    trimmedCount !== "" &&
+    Number.isInteger(parsedCount) &&
+    parsedCount >= 1 &&
+    parsedCount <= 30;
+
+  const liveCountError =
+    trimmedCount !== "" && !isCountValid
+      ? "Extension day count must be a whole number between 1 and 30."
+      : "";
+
+  const countError = fieldErrors.count || liveCountError;
+
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === "Escape" && !isSubmitting) {
@@ -42,16 +57,11 @@ function AddExtensionDaysModalInner({
 
     if (isSubmitting) return;
 
-    const parsedCount = Number(count);
     const nextErrors = {};
 
-    if (
-      !Number.isInteger(parsedCount) ||
-      parsedCount < 1 ||
-      parsedCount > 30
-    ) {
+    if (!isCountValid) {
       nextErrors.count =
-        "Extension day count must be between 1 and 30.";
+        "Extension day count must be a whole number between 1 and 30.";
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -132,7 +142,7 @@ function AddExtensionDaysModalInner({
 
         {/* FORM */}
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
           {generalError && (
             <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">
               {generalError}
@@ -168,12 +178,13 @@ function AddExtensionDaysModalInner({
                 }
               }}
               disabled={isSubmitting}
+              aria-invalid={Boolean(countError)}
               className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
 
-            {fieldErrors.count && (
-              <p className="mt-1 text-xs text-destructive">
-                {fieldErrors.count}
+            {countError && (
+              <p role="alert" className="mt-1 text-xs text-destructive">
+                {countError}
               </p>
             )}
 
@@ -265,8 +276,8 @@ function AddExtensionDaysModalInner({
 
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+              disabled={isSubmitting || !isCountValid}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting ? (
                 <Loader2 size={15} className="animate-spin" />
