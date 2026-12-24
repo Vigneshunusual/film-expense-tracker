@@ -11,6 +11,7 @@ import ProductionDetails from "./pages/productions/ProductionDetails";
 import BudgetDashboard from "./pages/budgets/BudgetDashboard";
 import ScheduleDashboard from "./pages/schedules/ScheduleDashboard";
 import ScheduleDetails from "./pages/schedules/ScheduleDetails";
+import ShootingDayOverview from "./pages/schedules/ShootingDayOverview";
 
 function App() {
   return (
@@ -42,6 +43,7 @@ function App() {
           {/* Schedule Management */}
           <Route path="/schedule" element={<ScheduleDashboard />} />
           <Route path="/schedule/:scheduleId" element={<ScheduleDetails />} />
+          <Route path="/schedule/:scheduleId/days/:dayId" element={<ShootingDayOverview />}/>
         </Route>
       </Route>
     </Routes>

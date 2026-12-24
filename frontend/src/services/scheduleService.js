@@ -35,6 +35,14 @@ export const scheduleKeys = {
     scheduleId,
     dayId,
   ],
+
+  revisions: (productionId, scheduleId, filters = {}) => [
+    "schedules",
+    "revisions",
+    productionId,
+    scheduleId,
+    filters,
+  ],
 };
 
 // =========================================
@@ -48,9 +56,7 @@ export const listProductionSchedules = async (
   const response = await api.get(
     `/productions/${productionId}/schedules/`,
     {
-      params: includeArchived
-        ? { include_archived: true }
-        : {},
+      params: includeArchived ? { include_archived: true } : {},
       signal,
     }
   );
@@ -79,10 +85,7 @@ export const getScheduleDetail = async (
 // CREATE SCHEDULE
 // =========================================
 
-export const createSchedule = async (
-  productionId,
-  scheduleData
-) => {
+export const createSchedule = async (productionId, scheduleData) => {
   const response = await api.post(
     `/productions/${productionId}/schedules/`,
     scheduleData
@@ -112,10 +115,7 @@ export const updateSchedule = async (
 // DELETE SCHEDULE
 // =========================================
 
-export const deleteSchedule = async (
-  productionId,
-  scheduleId
-) => {
+export const deleteSchedule = async (productionId, scheduleId) => {
   const response = await api.delete(
     `/productions/${productionId}/schedules/${scheduleId}/`
   );
@@ -130,28 +130,66 @@ export const deleteSchedule = async (
 export const addExtensionShootingDays = async (
   productionId,
   scheduleId,
-  count,
-  copyStructureFromDayId = null
+  {
+    count,
+    copy_structure_from_day_id = null,
+    include_amounts = false,
+  } = {}
 ) => {
   const numericCount = Number(count);
 
-  if (!Number.isInteger(numericCount) || numericCount < 1) {
+  if (
+    !Number.isInteger(numericCount) ||
+    numericCount < 1 ||
+    numericCount > 30
+  ) {
     throw new Error(
-      "Extension day count must be a positive whole number."
+      "Extension day count must be a whole number between 1 and 30."
     );
+  }
+
+  const numericSourceDayId =
+    copy_structure_from_day_id === null ||
+    copy_structure_from_day_id === undefined
+      ? null
+      : Number(copy_structure_from_day_id);
+
+  if (
+    numericSourceDayId !== null &&
+    (!Number.isInteger(numericSourceDayId) ||
+      numericSourceDayId <= 0)
+  ) {
+    throw new Error("Invalid source shooting day.");
   }
 
   const payload = {
     count: numericCount,
+    copy_structure_from_day_id: numericSourceDayId,
+    include_amounts:
+      numericSourceDayId !== null && Boolean(include_amounts),
   };
-
-  if (copyStructureFromDayId !== null) {
-    payload.copy_structure_from_day_id = copyStructureFromDayId;
-  }
 
   const response = await api.post(
     `/productions/${productionId}/schedules/${scheduleId}/days/`,
     payload
+  );
+
+  return response.data;
+};
+
+// =========================================
+// GET SHOOTING DAY DETAIL
+// =========================================
+
+export const getShootingDayDetail = async (
+  productionId,
+  scheduleId,
+  dayId,
+  { signal } = {}
+) => {
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/`,
+    { signal }
   );
 
   return response.data;
@@ -177,6 +215,7 @@ export const updateShootingDay = async (
 
 // =========================================
 // DELETE SHOOTING DAY
+// SCREEN 2 — RETAINED
 // =========================================
 
 export const deleteShootingDay = async (
@@ -186,6 +225,24 @@ export const deleteShootingDay = async (
 ) => {
   const response = await api.delete(
     `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
+// UPDATE OPTIONAL SHOOTING INFORMATION
+// =========================================
+
+export const updateShootingDayInfo = async (
+  productionId,
+  scheduleId,
+  dayId,
+  payload
+) => {
+  const response = await api.patch(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/shooting-info/`,
+    payload
   );
 
   return response.data;
@@ -209,31 +266,56 @@ export const getScheduleEstimateSummary = async (
 };
 
 // =========================================
-// ARCHIVE SCHEDULE
+// LIST SCHEDULE ESTIMATE REVISIONS
 // =========================================
 
-// export const archiveSchedule = async (
-//   productionId,
-//   scheduleId
-// ) => {
+export const listScheduleRevisions = async (
+  productionId,
+  scheduleId,
+  {
+    shootingDayId,
+    dayDepartmentId,
+    estimateItemId,
+    signal,
+  } = {}
+) => {
+  const params = {};
+
+  if (shootingDayId != null) {
+    params.shooting_day_id = Number(shootingDayId);
+  }
+
+  if (dayDepartmentId != null) {
+    params.day_department_id = Number(dayDepartmentId);
+  }
+
+  if (estimateItemId != null) {
+    params.estimate_item_id = Number(estimateItemId);
+  }
+
+  const response = await api.get(
+    `/productions/${productionId}/schedules/${scheduleId}/revisions/`,
+    { params, signal }
+  );
+
+  return response.data;
+};
+
+// =========================================
+// ARCHIVE / RESTORE
+// RETAINED FOR FUTURE RELEASE
+// =========================================
+
+// export const archiveSchedule = async (productionId, scheduleId) => {
 //   const response = await api.post(
 //     `/productions/${productionId}/schedules/${scheduleId}/archive/`
 //   );
-
 //   return response.data;
 // };
 
-// =========================================
-// RESTORE SCHEDULE
-// =========================================
-
-// export const restoreSchedule = async (
-//   productionId,
-//   scheduleId
-// ) => {
+// export const restoreSchedule = async (productionId, scheduleId) => {
 //   const response = await api.post(
 //     `/productions/${productionId}/schedules/${scheduleId}/restore/`
 //   );
-
 //   return response.data;
 // };
