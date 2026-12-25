@@ -1217,6 +1217,7 @@ class ScheduleEstimateItem(models.Model):
         blank=True,
         related_name="estimate_item",
     )
+    is_extension_cost = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
     notes = models.TextField(blank=True, default="")
@@ -1378,7 +1379,15 @@ class SchedulePeriodCost(models.Model):
         ONE_TIME_LICENCE = "ONE_TIME_LICENCE", "One-Time Licence"
         DATE_RANGE_RENTAL = "DATE_RANGE_RENTAL", "Date-Range Rental"
         NEGOTIATED_PACKAGE = "NEGOTIATED_PACKAGE", "Negotiated Package"
+        ENGAGEMENT_PERIOD = "ENGAGEMENT_PERIOD", "Artist / Crew Engagement Period"
+        FLAT_RETAINER = "FLAT_RETAINER", "Flat Project / Retainer Fee"
         OTHER = "OTHER", "Other Production Cost"
+
+    class ChargeableDayRule(models.TextChoices):
+        MANUAL = "MANUAL", "Manual / Agreed Quantity"
+        HALF_TRAVEL_DAYS = "HALF_TRAVEL_DAYS", "Outward (0.5) + Engagement + Return (0.5)"
+        FULL_TRAVEL_DAYS = "FULL_TRAVEL_DAYS", "Outward (1.0) + Engagement + Return (1.0)"
+        CUSTOM_TRAVEL_DAYS = "CUSTOM_TRAVEL_DAYS", "Custom Travel + Engagement Days"
 
     schedule = models.ForeignKey(
         Schedule,
@@ -1411,8 +1420,34 @@ class SchedulePeriodCost(models.Model):
         choices=PeriodType.choices,
         default=PeriodType.ONE_TIME_LICENCE,
     )
+    chargeable_day_rule = models.CharField(
+        max_length=30,
+        choices=ChargeableDayRule.choices,
+        default=ChargeableDayRule.MANUAL,
+    )
+    is_manual_quantity_override = models.BooleanField(default=False)
+    outward_travel_date = models.DateField(null=True, blank=True)
     period_start_date = models.DateField(null=True, blank=True)
     period_end_date = models.DateField(null=True, blank=True)
+    return_travel_date = models.DateField(null=True, blank=True)
+    outward_travel_days = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    return_travel_days = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    engagement_days = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     calculation_mode = models.CharField(
         max_length=25,
         choices=ScheduleEstimateItem.CalculationMode.choices,
@@ -1442,6 +1477,47 @@ class SchedulePeriodCost(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+    )
+    hold_days = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    hold_rate = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    hold_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    extension_unit_rate = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    extension_days_added = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    extension_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    is_extension_cost = models.BooleanField(default=False)
+    triggered_by_shooting_day = models.ForeignKey(
+        ShootingDay,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="triggered_period_costs",
     )
     base_amount = models.DecimalField(
         max_digits=18,
@@ -1506,6 +1582,82 @@ class SchedulePeriodCost(models.Model):
                     | Q(period_end_date__gte=F("period_start_date"))
                 ),
                 name="sched_period_cost_valid_dates",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(outward_travel_date__isnull=True)
+                    | Q(return_travel_date__isnull=True)
+                    | Q(return_travel_date__gte=F("outward_travel_date"))
+                ),
+                name="sched_period_cost_valid_travel_dates",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(outward_travel_date__isnull=True)
+                    | Q(period_start_date__isnull=True)
+                    | Q(period_start_date__gte=F("outward_travel_date"))
+                ),
+                name="sched_period_cost_valid_outward_start",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(outward_travel_date__isnull=True)
+                    | Q(period_end_date__isnull=True)
+                    | Q(period_end_date__gte=F("outward_travel_date"))
+                ),
+                name="sched_period_cost_valid_outward_end",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(period_end_date__isnull=True)
+                    | Q(return_travel_date__isnull=True)
+                    | Q(return_travel_date__gte=F("period_end_date"))
+                ),
+                name="sched_period_cost_valid_end_return",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(period_start_date__isnull=True)
+                    | Q(return_travel_date__isnull=True)
+                    | Q(return_travel_date__gte=F("period_start_date"))
+                ),
+                name="sched_period_cost_valid_start_return",
+            ),
+            models.CheckConstraint(
+                condition=Q(outward_travel_days__isnull=True) | Q(outward_travel_days__gte=0),
+                name="sched_period_outward_days_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(return_travel_days__isnull=True) | Q(return_travel_days__gte=0),
+                name="sched_period_return_days_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(engagement_days__isnull=True) | Q(engagement_days__gte=0),
+                name="sched_period_eng_days_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(hold_days__isnull=True) | Q(hold_days__gte=0),
+                name="sched_period_hold_days_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(hold_rate__isnull=True) | Q(hold_rate__gte=0),
+                name="sched_period_hold_rate_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(hold_amount__gte=0),
+                name="sched_period_hold_amt_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(extension_unit_rate__isnull=True) | Q(extension_unit_rate__gte=0),
+                name="sched_period_ext_rate_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(extension_days_added__gte=0),
+                name="sched_period_ext_days_non_neg",
+            ),
+            models.CheckConstraint(
+                condition=Q(extension_amount__gte=0),
+                name="sched_period_ext_amt_non_neg",
             ),
             models.CheckConstraint(
                 condition=Q(quantity__isnull=True) | Q(quantity__gte=0),
@@ -1595,6 +1747,27 @@ class SchedulePeriodCost(models.Model):
                 })
 
         if (
+            self.triggered_by_shooting_day_id is not None
+            and self.triggered_by_shooting_day.schedule_id != self.schedule_id
+        ):
+            raise ValidationError({
+                "triggered_by_shooting_day": (
+                    "Triggering shooting day must belong to this schedule."
+                )
+            })
+
+        if (
+            self.outward_travel_date is not None
+            and self.period_start_date is not None
+            and self.outward_travel_date > self.period_start_date
+        ):
+            raise ValidationError({
+                "outward_travel_date": (
+                    "Outward travel date cannot be after period start date."
+                )
+            })
+
+        if (
             self.period_start_date is not None
             and self.period_end_date is not None
             and self.period_end_date < self.period_start_date
@@ -1602,6 +1775,50 @@ class SchedulePeriodCost(models.Model):
             raise ValidationError({
                 "period_end_date": (
                     "Period end date cannot be earlier than period start date."
+                )
+            })
+
+        if (
+            self.outward_travel_date is not None
+            and self.period_end_date is not None
+            and self.outward_travel_date > self.period_end_date
+        ):
+            raise ValidationError({
+                "outward_travel_date": (
+                    "Outward travel date cannot be after period end date."
+                )
+            })
+
+        if (
+            self.period_end_date is not None
+            and self.return_travel_date is not None
+            and self.return_travel_date < self.period_end_date
+        ):
+            raise ValidationError({
+                "return_travel_date": (
+                    "Return travel date cannot be earlier than period end date."
+                )
+            })
+
+        if (
+            self.period_start_date is not None
+            and self.return_travel_date is not None
+            and self.return_travel_date < self.period_start_date
+        ):
+            raise ValidationError({
+                "return_travel_date": (
+                    "Return travel date cannot be earlier than period start date."
+                )
+            })
+
+        if (
+            self.outward_travel_date is not None
+            and self.return_travel_date is not None
+            and self.return_travel_date < self.outward_travel_date
+        ):
+            raise ValidationError({
+                "return_travel_date": (
+                    "Return travel date cannot be earlier than outward travel date."
                 )
             })
 
@@ -1677,6 +1894,7 @@ class ScheduleEstimateRevision(models.Model):
         SHARED_COST_REMOVED = "SHARED_COST_REMOVED", "Shared Cost Removed"
         PERIOD_COST_CREATED = "PERIOD_COST_CREATED", "Period Cost Created"
         PERIOD_COST_UPDATED = "PERIOD_COST_UPDATED", "Period Cost Updated"
+        PERIOD_COST_EXTENDED = "PERIOD_COST_EXTENDED", "Period Cost Extended"
         PERIOD_COST_DELETED = "PERIOD_COST_DELETED", "Period Cost Deleted"
 
     production = models.ForeignKey(

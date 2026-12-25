@@ -608,6 +608,7 @@ class DaySubcategoryUpdateSerializer(serializers.Serializer):
 
 class SingleEstimateItemCreateSerializer(EstimateItemInputSerializer):
     id = None
+    is_extension_cost = serializers.BooleanField(required=False, default=False)
     reason = serializers.CharField(
         max_length=255,
         required=False,
@@ -836,19 +837,39 @@ class SharedCostOutputSerializer(serializers.Serializer):
 class _PeriodCostDateValidationMixin:
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        outward = attrs.get("outward_travel_date")
         start_date = attrs.get("period_start_date")
         end_date = attrs.get("period_end_date")
-        if (
-            start_date is not None
-            and end_date is not None
-            and end_date < start_date
-        ):
+        ret = attrs.get("return_travel_date")
+
+        if outward is not None and start_date is not None and outward > start_date:
             raise serializers.ValidationError(
-                {
-                    "period_end_date": [
-                        "Period end date cannot be earlier than period start date."
-                    ]
-                },
+                {"outward_travel_date": ["Outward travel date cannot be after period start date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        if start_date is not None and end_date is not None and end_date < start_date:
+            raise serializers.ValidationError(
+                {"period_end_date": ["Period end date cannot be earlier than period start date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        if outward is not None and end_date is not None and outward > end_date:
+            raise serializers.ValidationError(
+                {"outward_travel_date": ["Outward travel date cannot be after period end date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        if end_date is not None and ret is not None and ret < end_date:
+            raise serializers.ValidationError(
+                {"return_travel_date": ["Return travel date cannot be earlier than period end date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        if start_date is not None and ret is not None and ret < start_date:
+            raise serializers.ValidationError(
+                {"return_travel_date": ["Return travel date cannot be earlier than period start date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        if outward is not None and ret is not None and ret < outward:
+            raise serializers.ValidationError(
+                {"return_travel_date": ["Return travel date cannot be earlier than outward travel date."]},
                 code="INVALID_PERIOD_DATES",
             )
         return attrs
@@ -891,8 +912,37 @@ class PeriodCostCreateSerializer(
         default=SchedulePeriodCost.PeriodType.ONE_TIME_LICENCE,
         required=False,
     )
+    chargeable_day_rule = serializers.ChoiceField(
+        choices=SchedulePeriodCost.ChargeableDayRule.choices,
+        default=SchedulePeriodCost.ChargeableDayRule.MANUAL,
+        required=False,
+    )
+    is_manual_quantity_override = serializers.BooleanField(required=False, default=False)
+    outward_travel_date = serializers.DateField(required=False, allow_null=True)
     period_start_date = serializers.DateField(required=False, allow_null=True)
     period_end_date = serializers.DateField(required=False, allow_null=True)
+    return_travel_date = serializers.DateField(required=False, allow_null=True)
+    outward_travel_days = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    return_travel_days = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    engagement_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
     calculation_mode = serializers.ChoiceField(
         choices=ScheduleEstimateItem.CalculationMode.choices,
     )
@@ -925,6 +975,33 @@ class PeriodCostCreateSerializer(
         max_digits=18,
         decimal_places=2,
         min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    hold_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    hold_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    extension_unit_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    is_extension_cost = serializers.BooleanField(required=False, default=False)
+    triggered_by_shooting_day_id = serializers.IntegerField(
+        min_value=1,
         required=False,
         allow_null=True,
     )
@@ -970,8 +1047,37 @@ class PeriodCostUpdateSerializer(
         choices=SchedulePeriodCost.PeriodType.choices,
         required=False,
     )
+    chargeable_day_rule = serializers.ChoiceField(
+        choices=SchedulePeriodCost.ChargeableDayRule.choices,
+        required=False,
+    )
+    is_manual_quantity_override = serializers.BooleanField(required=False)
+    recalculate_quantity = serializers.BooleanField(required=False, default=False)
+    outward_travel_date = serializers.DateField(required=False, allow_null=True)
     period_start_date = serializers.DateField(required=False, allow_null=True)
     period_end_date = serializers.DateField(required=False, allow_null=True)
+    return_travel_date = serializers.DateField(required=False, allow_null=True)
+    outward_travel_days = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    return_travel_days = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    engagement_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
     calculation_mode = serializers.ChoiceField(
         choices=ScheduleEstimateItem.CalculationMode.choices,
         required=False,
@@ -1003,6 +1109,32 @@ class PeriodCostUpdateSerializer(
         required=False,
         allow_null=True,
     )
+    hold_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    hold_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    extension_unit_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    triggered_by_shooting_day_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
     notes = serializers.CharField(required=False, allow_blank=True)
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
     components = EstimateItemComponentInputSerializer(many=True, required=False)
@@ -1012,6 +1144,114 @@ class PeriodCostUpdateSerializer(
         allow_blank=True,
         default="",
     )
+
+
+class PeriodCostExtendSerializer(serializers.Serializer):
+    additional_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    override_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    use_existing_rate = serializers.BooleanField(required=False, default=False)
+    additional_hold_days = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    override_hold_rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    use_existing_hold_rate = serializers.BooleanField(required=False, default=False)
+    additional_fixed_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    new_period_end_date = serializers.DateField(required=False, allow_null=True)
+    new_return_travel_date = serializers.DateField(required=False, allow_null=True)
+    triggered_by_shooting_day_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    reason = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        add_days = attrs.get("additional_days") or Decimal("0.00")
+        add_hold = attrs.get("additional_hold_days") or Decimal("0.00")
+        add_fixed = attrs.get("additional_fixed_amount") or Decimal("0.00")
+        if add_days <= 0 and add_hold <= 0 and add_fixed <= 0:
+            raise serializers.ValidationError(
+                {
+                    "additional_days": [
+                        "Provide a positive additional_days, additional_hold_days, or additional_fixed_amount."
+                    ]
+                },
+                code="EXTENSION_DELTA_REQUIRED",
+            )
+        new_end = attrs.get("new_period_end_date")
+        new_ret = attrs.get("new_return_travel_date")
+        if new_end is not None and new_ret is not None and new_ret < new_end:
+            raise serializers.ValidationError(
+                {"new_return_travel_date": ["Return travel date cannot be earlier than period end date."]},
+                code="INVALID_PERIOD_DATES",
+            )
+        return attrs
+
+
+class BatchExtensionEntrySerializer(PeriodCostExtendSerializer):
+    period_cost_id = serializers.IntegerField(min_value=1)
+
+
+class ApplyExtensionImpactSerializer(serializers.Serializer):
+    triggered_by_shooting_day_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    reason = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    extensions = BatchExtensionEntrySerializer(many=True)
+
+    def validate_extensions(self, value):
+        if not value:
+            raise serializers.ValidationError("Provide at least one extension entry.")
+        seen = set()
+        for row in value:
+            pid = row["period_cost_id"]
+            if pid in seen:
+                raise serializers.ValidationError(
+                    f"Duplicate period_cost_id #{pid} in extensions batch."
+                )
+            seen.add(pid)
+        return value
 
 
 class PeriodCostComponentOutputSerializer(serializers.Serializer):
@@ -1028,8 +1268,15 @@ class PeriodCostOutputSerializer(serializers.Serializer):
     item_name = serializers.CharField()
     group_label = serializers.CharField(allow_blank=True)
     period_type = serializers.CharField()
+    chargeable_day_rule = serializers.CharField()
+    is_manual_quantity_override = serializers.BooleanField()
+    outward_travel_date = serializers.DateField(allow_null=True)
     period_start_date = serializers.DateField(allow_null=True)
     period_end_date = serializers.DateField(allow_null=True)
+    return_travel_date = serializers.DateField(allow_null=True)
+    outward_travel_days = serializers.DecimalField(max_digits=5, decimal_places=2, allow_null=True)
+    return_travel_days = serializers.DecimalField(max_digits=5, decimal_places=2, allow_null=True)
+    engagement_days = serializers.DecimalField(max_digits=8, decimal_places=2, allow_null=True)
     production_department_id = serializers.IntegerField()
     department_template_id = serializers.IntegerField(allow_null=True)
     is_custom_department = serializers.BooleanField()
@@ -1045,6 +1292,14 @@ class PeriodCostOutputSerializer(serializers.Serializer):
     unit = serializers.CharField(allow_blank=True)
     rate = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
     fixed_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    hold_days = serializers.DecimalField(max_digits=8, decimal_places=2, allow_null=True)
+    hold_rate = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    hold_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    extension_unit_rate = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    extension_days_added = serializers.DecimalField(max_digits=8, decimal_places=2)
+    extension_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    is_extension_cost = serializers.BooleanField()
+    triggered_by_shooting_day_id = serializers.IntegerField(allow_null=True)
     base_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
     components_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
@@ -1054,6 +1309,13 @@ class PeriodCostOutputSerializer(serializers.Serializer):
     components = PeriodCostComponentOutputSerializer(many=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+
+
+class ApplyExtensionImpactOutputSerializer(serializers.Serializer):
+    updated_period_costs = PeriodCostOutputSerializer(many=True)
+    shooting_days_estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
 
 
 # ============================================================

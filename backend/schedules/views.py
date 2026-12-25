@@ -9,6 +9,8 @@ from productions.permissions import get_membership
 from .permissions import CanManageProductionSchedule, CanViewScheduleLibrary
 from .serializers import (
     AddDayDepartmentSerializer,
+    ApplyExtensionImpactOutputSerializer,
+    ApplyExtensionImpactSerializer,
     AvailableScheduleDepartmentSerializer,
     DayDepartmentEstimateOutputSerializer,
     DayDepartmentSubcategoryListOutputSerializer,
@@ -16,6 +18,7 @@ from .serializers import (
     DaySubcategoryUpdateSerializer,
     ExtensionShootingDaysCreateSerializer,
     PeriodCostCreateSerializer,
+    PeriodCostExtendSerializer,
     PeriodCostOutputSerializer,
     PeriodCostUpdateSerializer,
     SaveDayDepartmentEstimateSerializer,
@@ -43,6 +46,7 @@ from .services import (
     add_department_to_shooting_day,
     add_extension_shooting_days,
     add_subcategory_to_day_department,
+    apply_extension_impact,
     archive_schedule,
     create_estimate_item,
     create_period_cost,
@@ -57,6 +61,7 @@ from .services import (
     delete_schedule,
     delete_shooting_day,
     delete_shared_cost,
+    extend_period_cost,
     get_day_department_estimate,
     get_period_cost_detail,
     get_schedule_detail,
@@ -891,6 +896,49 @@ class PeriodCostDetailView(APIView):
             user=request.user,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PeriodCostExtendView(APIView):
+    """POST: Selectively extend a SchedulePeriodCost without modifying original_estimated_amount."""
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def post(self, request, production_id, schedule_id, period_cost_id):
+        organization = _get_request_organization(request)
+        serializer = PeriodCostExtendSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = extend_period_cost(
+            production_id,
+            schedule_id,
+            period_cost_id,
+            organization,
+            payload=serializer.validated_data,
+            user=request.user,
+        )
+        out = PeriodCostOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_200_OK)
+
+
+class ApplyExtensionImpactView(APIView):
+    """POST: Atomically confirm selective extensions across chosen period costs."""
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def post(self, request, production_id, schedule_id):
+        organization = _get_request_organization(request)
+        serializer = ApplyExtensionImpactSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = apply_extension_impact(
+            production_id,
+            schedule_id,
+            organization,
+            payload=serializer.validated_data,
+            user=request.user,
+        )
+        out = ApplyExtensionImpactOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_200_OK)
 
 
 class ScheduleRevisionListView(APIView):

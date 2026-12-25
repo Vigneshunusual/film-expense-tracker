@@ -29,6 +29,8 @@ from .models import (
     ScheduleSubcategory,
     ScheduleSubcategoryTemplate,
     ShootingDay,
+    ShootingDayArtist,
+    ShootingDayEquipmentRequirement,
 )
 
 
@@ -3803,7 +3805,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0011_scheduleperiodcostcomponent_and_more"),
+        ("schedules", "0012_scheduleestimateitem_is_extension_cost_and_more"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
@@ -4324,3 +4326,469 @@ class PeriodCostBackendPhase1Tests(ScheduleModuleAPITestBase):
             self._period_costs_url(self.leo.id, sid, f"{pc['id']}/")
         )
         self.assertEqual(del_locked.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
+    """
+    Phase 1B regression tests verifying:
+    - Chennai -> Puducherry travel-day calculation (0.5 + 7 + 0.5 = 8 chargeable days)
+    - Manual quantity overrides preserved across PATCH date/rule changes & explicit recalc
+    - Chronological validation across all 4 optional dates
+    - Extension rate & hold-rate precedence (no silent original-rate fallback)
+    - Selective batch extension-impact/apply/ with atomic rollback on error
+    - Original estimate preservation on extended & standalone is_extension_cost items + recovery
+    - Zero-effect ShootingDayArtist / ShootingDayEquipmentRequirement isolation
+    """
+
+    def _period_costs_url(self, prod_id, sched_id, suffix=""):
+        return self._schedules_url(prod_id, f"{sched_id}/period-costs/{suffix}")
+
+    def test_puducherry_rental_travel_days_extension_and_original_preservation(self):
+        self.client.force_authenticate(user=self.manager)
+
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Puducherry Shoot", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+
+        # Create Camera Rental with HALF_TRAVEL_DAYS:
+        # Dec 1 outward (0.5) + Dec 2-8 engagement (7) + Dec 9 return (0.5) = 8 days
+        cam_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Puducherry Camera Package",
+                "period_type": "DATE_RANGE_RENTAL",
+                "chargeable_day_rule": "HALF_TRAVEL_DAYS",
+                "outward_travel_date": "2026-12-01",
+                "period_start_date": "2026-12-02",
+                "period_end_date": "2026-12-08",
+                "return_travel_date": "2026-12-09",
+                "engagement_days": "7.00",
+                "calculation_mode": "DAYS_RATE",
+                "unit": "chargeable days",
+                "rate": "5000.00",
+                "extension_unit_rate": "5000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(cam_res.status_code, status.HTTP_201_CREATED)
+        pc_id = cam_res.data["id"]
+        self.assertEqual(Decimal(str(cam_res.data["quantity"])), Decimal("8.00"))
+        self.assertEqual(Decimal(str(cam_res.data["outward_travel_days"])), Decimal("0.50"))
+        self.assertEqual(Decimal(str(cam_res.data["return_travel_days"])), Decimal("0.50"))
+        self.assertEqual(Decimal(str(cam_res.data["estimated_amount"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(cam_res.data["original_estimated_amount"])), Decimal("40000.00"))
+
+        # Add 1 weather extension shooting day -> must NOT auto-modify camera rental
+        ext_day_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {"count": 1},
+            format="json",
+        )
+        self.assertEqual(ext_day_res.status_code, status.HTTP_201_CREATED)
+        ext_day_id = ext_day_res.data[0]["id"]
+
+        pc_unchanged = self.client.get(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/")
+        ).data
+        self.assertEqual(Decimal(str(pc_unchanged["estimated_amount"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(pc_unchanged["extension_amount"])), Decimal("0.00"))
+
+        # Selectively extend camera rental by +1 chargeable day (at extension_unit_rate 5000)
+        ext_pc_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/extend/"),
+            {
+                "additional_days": "1.00",
+                "new_period_end_date": "2026-12-09",
+                "new_return_travel_date": "2026-12-10",
+                "triggered_by_shooting_day_id": ext_day_id,
+                "reason": "Weather delay in Puducherry (+1 shoot day)",
+            },
+            format="json",
+        )
+        self.assertEqual(ext_pc_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(ext_pc_res.data["extension_days_added"])), Decimal("1.00"))
+        self.assertEqual(Decimal(str(ext_pc_res.data["extension_amount"])), Decimal("5000.00"))
+        self.assertEqual(Decimal(str(ext_pc_res.data["estimated_amount"])), Decimal("45000.00"))
+        self.assertEqual(Decimal(str(ext_pc_res.data["original_estimated_amount"])), Decimal("40000.00"))
+
+        # Summary & revisions verify Original=40000 vs Revised=45000
+        summary = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_original_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_revised_estimate"])),
+            Decimal("45000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["original_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["revised_estimate"])),
+            Decimal("45000.00"),
+        )
+
+        revs = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/revisions/?period_cost_id={pc_id}")
+        ).data
+        self.assertEqual(len(revs), 2)
+        self.assertEqual(revs[0]["action_type"], "PERIOD_COST_EXTENDED")
+        self.assertEqual(Decimal(str(revs[0]["previous_amount"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(revs[0]["new_amount"])), Decimal("45000.00"))
+
+    def test_manual_quantity_override_patch_preservation_and_explicit_recalculation(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Override Rules", "planned_days_count": 2, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+
+        # Create negotiated manual quantity 6.50 over 2026-12-01..2026-12-10
+        res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Negotiated Grip Package",
+                "period_type": "DATE_RANGE_RENTAL",
+                "chargeable_day_rule": "HALF_TRAVEL_DAYS",
+                "is_manual_quantity_override": True,
+                "outward_travel_date": "2026-12-01",
+                "period_start_date": "2026-12-02",
+                "period_end_date": "2026-12-08",
+                "return_travel_date": "2026-12-09",
+                "engagement_days": "7.00",
+                "calculation_mode": "DAYS_RATE",
+                "quantity": "6.50",
+                "rate": "4000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        pc_id = res.data["id"]
+        self.assertTrue(res.data["is_manual_quantity_override"])
+        self.assertEqual(Decimal(str(res.data["quantity"])), Decimal("6.50"))
+        self.assertEqual(Decimal(str(res.data["estimated_amount"])), Decimal("26000.00"))
+
+        # 1. Changing period_end_date without recalculate_quantity keeps 6.50 intact
+        patch_dates = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/"),
+            {
+                "period_end_date": "2026-12-10",
+                "return_travel_date": "2026-12-11",
+            },
+            format="json",
+        )
+        self.assertEqual(patch_dates.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(patch_dates.data["quantity"])), Decimal("6.50"))
+        self.assertEqual(Decimal(str(patch_dates.data["estimated_amount"])), Decimal("26000.00"))
+
+        # 2. Changing chargeable_day_rule without recalculate_quantity also keeps 6.50 intact
+        patch_rule = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/"),
+            {"chargeable_day_rule": "FULL_TRAVEL_DAYS"},
+            format="json",
+        )
+        self.assertEqual(patch_rule.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(patch_rule.data["quantity"])), Decimal("6.50"))
+
+        # 3. Explicit recalculate_quantity=True with engagement_days recomputes (1.0 + 7.0 + 1.0 = 9.00)
+        recalc = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/"),
+            {
+                "chargeable_day_rule": "FULL_TRAVEL_DAYS",
+                "outward_travel_days": "1.00",
+                "return_travel_days": "1.00",
+                "engagement_days": "7.00",
+                "recalculate_quantity": True,
+            },
+            format="json",
+        )
+        self.assertEqual(recalc.status_code, status.HTTP_200_OK)
+        self.assertFalse(recalc.data["is_manual_quantity_override"])
+        self.assertEqual(Decimal(str(recalc.data["quantity"])), Decimal("9.00"))
+        self.assertEqual(Decimal(str(recalc.data["estimated_amount"])), Decimal("36000.00"))
+
+        # Chronological travel date violation rejected
+        bad_chrono = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Bad Dates",
+                "period_type": "DATE_RANGE_RENTAL",
+                "outward_travel_date": "2026-12-05",
+                "period_start_date": "2026-12-02",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "1000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_chrono.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_extension_rate_precedence_hold_rates_and_atomic_batch_rollback(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Artist & Batch Sked", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+
+        # Create non-financial artist & equipment info records (zero financial effect)
+        ShootingDayArtist.objects.create(
+            shooting_day_id=d1_id,
+            artist_name="Lead Hero",
+            artist_category=ShootingDayArtist.ArtistCategory.PRIMARY,
+        )
+        ShootingDayEquipmentRequirement.objects.create(
+            shooting_day_id=d1_id,
+            equipment_type=ShootingDayEquipmentRequirement.EquipmentType.CAMERA,
+            equipment_name="ARRI Alexa",
+        )
+
+        # Artist with shoot-day rate (25,000 x 3 = 75,000) + hold-day rate (10,000 x 4 = 40,000)
+        # Note: extension_unit_rate intentionally left NULL to verify rate precedence enforcement
+        artist_pc = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "department_template_id": self.unmat_tmpl.id,
+                "custom_subcategory_name": "Lead Cast Agreements",
+                "item_name": "Lead Actor Engagement",
+                "period_type": "ENGAGEMENT_PERIOD",
+                "calculation_mode": "DAYS_RATE",
+                "quantity": "3.00",
+                "rate": "25000.00",
+                "hold_days": "4.00",
+                "hold_rate": "10000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(artist_pc.status_code, status.HTTP_201_CREATED)
+        artist_id = artist_pc.data["id"]
+        self.assertEqual(Decimal(str(artist_pc.data["base_amount"])), Decimal("75000.00"))
+        self.assertEqual(Decimal(str(artist_pc.data["hold_amount"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(artist_pc.data["estimated_amount"])), Decimal("115000.00"))
+
+        # Flat retainer crew (never auto-extended)
+        retainer_pc = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "department_template_id": self.unmat_tmpl.id,
+                "custom_subcategory_name": "Lead Cast Agreements",
+                "item_name": "Stunt Coordinator Flat Buyout",
+                "period_type": "FLAT_RETAINER",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "50000.00",
+            },
+            format="json",
+        ).data
+
+        # Silently extending without override_rate / extension_unit_rate / use_existing_rate=True fails
+        silent_ext = self.client.post(
+            self._period_costs_url(self.leo.id, sid, f"{artist_id}/extend/"),
+            {"additional_days": "1.00"},
+            format="json",
+        )
+        self.assertEqual(silent_ext.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Silent hold extension without override_hold_rate or use_existing_hold_rate=True fails
+        silent_hold_ext = self.client.post(
+            self._period_costs_url(self.leo.id, sid, f"{artist_id}/extend/"),
+            {"additional_hold_days": "1.00"},
+            format="json",
+        )
+        self.assertEqual(silent_hold_ext.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Atomic batch rollback test: entry #1 valid (artist +1 shoot @ override 30,000),
+        # entry #2 invalid (retainer additional_days=1 without rate) -> whole batch rolls back
+        ext_day = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {"count": 1},
+            format="json",
+        ).data[0]
+
+        batch_fail = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/extension-impact/apply/"),
+            {
+                "triggered_by_shooting_day_id": ext_day["id"],
+                "extensions": [
+                    {
+                        "period_cost_id": artist_id,
+                        "additional_days": "1.00",
+                        "override_rate": "30000.00",
+                    },
+                    {
+                        "period_cost_id": retainer_pc["id"],
+                        "additional_days": "1.00",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(batch_fail.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Confirm entry #1 rolled back cleanly
+        artist_after_fail = self.client.get(
+            self._period_costs_url(self.leo.id, sid, f"{artist_id}/")
+        ).data
+        self.assertEqual(Decimal(str(artist_after_fail["estimated_amount"])), Decimal("115000.00"))
+        self.assertEqual(
+            ScheduleEstimateRevision.objects.filter(
+                period_cost_id=artist_id,
+                action_type=ScheduleEstimateRevision.ActionType.PERIOD_COST_EXTENDED,
+            ).count(),
+            0,
+        )
+
+        # Valid selective batch: extend artist (+1 shoot day at override 28,000 + 1 hold day via use_existing_hold_rate)
+        # while Stunt Coordinator Flat Buyout remains untouched at 50,000
+        batch_ok = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/extension-impact/apply/"),
+            {
+                "triggered_by_shooting_day_id": ext_day["id"],
+                "reason": "Weather hold + 1 extra shoot day",
+                "extensions": [
+                    {
+                        "period_cost_id": artist_id,
+                        "additional_days": "1.00",
+                        "override_rate": "28000.00",
+                        "additional_hold_days": "1.00",
+                        "use_existing_hold_rate": True,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(batch_ok.status_code, status.HTTP_200_OK)
+        updated_artist = batch_ok.data["updated_period_costs"][0]
+        # 115,000 + 28,000 + 10,000 = 153,000 revised; 115,000 original
+        self.assertEqual(Decimal(str(updated_artist["estimated_amount"])), Decimal("153000.00"))
+        self.assertEqual(Decimal(str(updated_artist["original_estimated_amount"])), Decimal("115000.00"))
+        self.assertEqual(Decimal(str(batch_ok.data["shooting_days_estimated_total"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(batch_ok.data["period_costs_total"])), Decimal("203000.00"))
+
+    def test_standalone_extension_only_cost_deletion_recovery_preserves_original_zero(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Standalone Ext Recovery", "planned_days_count": 1, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+
+        # Baseline period cost = 40,000
+        self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Base Rental",
+                "period_type": "DATE_RANGE_RENTAL",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "40000.00",
+            },
+            format="json",
+        )
+
+        ext_day_id = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/"),
+            {"count": 1},
+            format="json",
+        ).data[0]["id"]
+
+        # Standalone extension-only period cost = 5,000 (original must be 0.00)
+        ext_pc = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Extra Rain Protection Kit",
+                "period_type": "OTHER",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "5000.00",
+                "is_extension_cost": True,
+                "triggered_by_shooting_day_id": ext_day_id,
+            },
+            format="json",
+        )
+        self.assertEqual(ext_pc.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(ext_pc.data["original_estimated_amount"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(ext_pc.data["estimated_amount"])), Decimal("5000.00"))
+
+        # Standalone extension-only daily item = 2,000 (original must be 0.00)
+        dd_ext = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{ext_day_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        sub_ext = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{ext_day_id}/departments/{dd_ext['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{ext_day_id}/departments/{dd_ext['id']}/subcategories/{sub_ext['id']}/items/",
+            ),
+            {
+                "item_name": "Extension Day Crew",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "2000.00",
+                "is_extension_cost": True,
+            },
+            format="json",
+        )
+
+        # Delete the standalone extension period cost -> verify recovered Original stays 40,000 (NOT 45,000)
+        del_ext_pc = self.client.delete(
+            self._period_costs_url(self.leo.id, sid, f"{ext_pc.data['id']}/"),
+            {"reason": "No longer needed"},
+            format="json",
+        )
+        self.assertEqual(del_ext_pc.status_code, status.HTTP_204_NO_CONTENT)
+
+        summary = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertFalse(summary["summary"]["has_ambiguous_history"])
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_original_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_revised_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_original_estimate"])),
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_revised_estimate"])),
+            Decimal("2000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["original_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["revised_estimate"])),
+            Decimal("42000.00"),
+        )

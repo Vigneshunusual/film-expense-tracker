@@ -652,7 +652,12 @@ def _build_base_calculation_snapshot(obj, *, extra=None):
 
 def build_estimate_item_snapshot(item):
     """Capture full calculation inputs and components for immutable revision history."""
-    return _build_base_calculation_snapshot(item)
+    return _build_base_calculation_snapshot(
+        item,
+        extra={
+            "is_extension_cost": bool(item.is_extension_cost),
+        },
+    )
 
 
 def build_period_cost_snapshot(period_cost):
@@ -661,6 +666,13 @@ def build_period_cost_snapshot(period_cost):
         period_cost,
         extra={
             "period_type": period_cost.period_type,
+            "chargeable_day_rule": period_cost.chargeable_day_rule,
+            "is_manual_quantity_override": bool(period_cost.is_manual_quantity_override),
+            "outward_travel_date": (
+                period_cost.outward_travel_date.isoformat()
+                if period_cost.outward_travel_date is not None
+                else None
+            ),
             "period_start_date": (
                 period_cost.period_start_date.isoformat()
                 if period_cost.period_start_date is not None
@@ -671,6 +683,46 @@ def build_period_cost_snapshot(period_cost):
                 if period_cost.period_end_date is not None
                 else None
             ),
+            "return_travel_date": (
+                period_cost.return_travel_date.isoformat()
+                if period_cost.return_travel_date is not None
+                else None
+            ),
+            "outward_travel_days": (
+                str(period_cost.outward_travel_days)
+                if period_cost.outward_travel_days is not None
+                else None
+            ),
+            "return_travel_days": (
+                str(period_cost.return_travel_days)
+                if period_cost.return_travel_days is not None
+                else None
+            ),
+            "engagement_days": (
+                str(period_cost.engagement_days)
+                if period_cost.engagement_days is not None
+                else None
+            ),
+            "hold_days": (
+                str(period_cost.hold_days)
+                if period_cost.hold_days is not None
+                else None
+            ),
+            "hold_rate": (
+                str(period_cost.hold_rate)
+                if period_cost.hold_rate is not None
+                else None
+            ),
+            "hold_amount": str(period_cost.hold_amount),
+            "extension_unit_rate": (
+                str(period_cost.extension_unit_rate)
+                if period_cost.extension_unit_rate is not None
+                else None
+            ),
+            "extension_days_added": str(period_cost.extension_days_added),
+            "extension_amount": str(period_cost.extension_amount),
+            "is_extension_cost": bool(period_cost.is_extension_cost),
+            "triggered_by_shooting_day_id": period_cost.triggered_by_shooting_day_id,
         },
     )
 
@@ -2805,6 +2857,7 @@ def _create_item_and_revision(
             field="item_name",
         )
     calc = compute_estimate_item_amounts(item_payload)
+    is_extension_cost = bool(item_payload.get("is_extension_cost", False))
     item_obj = ScheduleEstimateItem.objects.create(
         subcategory=sub_obj,
         item_name=item_name,
@@ -2818,7 +2871,8 @@ def _create_item_and_revision(
         base_amount=calc["base_amount"],
         components_total=calc["components_total"],
         estimated_amount=calc["estimated_amount"],
-        original_estimated_amount=calc["estimated_amount"],
+        original_estimated_amount=(ZERO if is_extension_cost else calc["estimated_amount"]),
+        is_extension_cost=is_extension_cost,
         sort_order=sort_order,
         notes=(item_payload.get("notes") or "").strip(),
         created_by=user,
@@ -4786,17 +4840,383 @@ def delete_shared_cost(
 # PRODUCTION PERIOD & ONE-TIME COSTS (SCHEDULE-LEVEL)
 # ============================================================
 
-def _validate_period_dates(start_date, end_date):
+def _validate_period_chronology(
+    *,
+    outward_travel_date=None,
+    period_start_date=None,
+    period_end_date=None,
+    return_travel_date=None,
+):
     if (
-        start_date is not None
-        and end_date is not None
-        and end_date < start_date
+        outward_travel_date is not None
+        and period_start_date is not None
+        and outward_travel_date > period_start_date
+    ):
+        raise _validation_error(
+            "Outward travel date cannot be after period start date.",
+            code="INVALID_PERIOD_DATES",
+            field="outward_travel_date",
+        )
+    if (
+        period_start_date is not None
+        and period_end_date is not None
+        and period_end_date < period_start_date
     ):
         raise _validation_error(
             "Period end date cannot be earlier than period start date.",
             code="INVALID_PERIOD_DATES",
             field="period_end_date",
         )
+    if (
+        outward_travel_date is not None
+        and period_end_date is not None
+        and outward_travel_date > period_end_date
+    ):
+        raise _validation_error(
+            "Outward travel date cannot be after period end date.",
+            code="INVALID_PERIOD_DATES",
+            field="outward_travel_date",
+        )
+    if (
+        period_end_date is not None
+        and return_travel_date is not None
+        and return_travel_date < period_end_date
+    ):
+        raise _validation_error(
+            "Return travel date cannot be earlier than period end date.",
+            code="INVALID_PERIOD_DATES",
+            field="return_travel_date",
+        )
+    if (
+        period_start_date is not None
+        and return_travel_date is not None
+        and return_travel_date < period_start_date
+    ):
+        raise _validation_error(
+            "Return travel date cannot be earlier than period start date.",
+            code="INVALID_PERIOD_DATES",
+            field="return_travel_date",
+        )
+    if (
+        outward_travel_date is not None
+        and return_travel_date is not None
+        and return_travel_date < outward_travel_date
+    ):
+        raise _validation_error(
+            "Return travel date cannot be earlier than outward travel date.",
+            code="INVALID_PERIOD_DATES",
+            field="return_travel_date",
+        )
+
+
+def _effective_rate_mode(calculation_mode, base_mode):
+    if calculation_mode == ScheduleEstimateItem.CalculationMode.MULTI_COMPONENT:
+        return base_mode or ScheduleEstimateItem.BaseMode.FIXED
+    return calculation_mode
+
+
+def _resolve_travel_factors(rule, outward_raw, return_raw):
+    if rule == SchedulePeriodCost.ChargeableDayRule.HALF_TRAVEL_DAYS:
+        default_factor = Decimal("0.50")
+    elif rule == SchedulePeriodCost.ChargeableDayRule.FULL_TRAVEL_DAYS:
+        default_factor = Decimal("1.00")
+    elif rule == SchedulePeriodCost.ChargeableDayRule.CUSTOM_TRAVEL_DAYS:
+        default_factor = ZERO
+    else:
+        default_factor = None
+
+    if rule == SchedulePeriodCost.ChargeableDayRule.MANUAL:
+        outward = (
+            _to_non_negative_decimal(
+                outward_raw, field_name="outward_travel_days", allow_none=True, max_value=MAX_QUANTITY
+            )
+            if outward_raw is not None and outward_raw != ""
+            else None
+        )
+        ret = (
+            _to_non_negative_decimal(
+                return_raw, field_name="return_travel_days", allow_none=True, max_value=MAX_QUANTITY
+            )
+            if return_raw is not None and return_raw != ""
+            else None
+        )
+        return outward, ret
+
+    outward = (
+        _to_non_negative_decimal(
+            outward_raw, field_name="outward_travel_days", max_value=MAX_QUANTITY
+        )
+        if outward_raw is not None and outward_raw != ""
+        else default_factor
+    )
+    ret = (
+        _to_non_negative_decimal(
+            return_raw, field_name="return_travel_days", max_value=MAX_QUANTITY
+        )
+        if return_raw is not None and return_raw != ""
+        else default_factor
+    )
+    return outward, ret
+
+
+def _resolve_period_chargeable_and_hold(
+    payload,
+    *,
+    existing=None,
+    is_update=False,
+):
+    """
+    Resolve chargeable quantity (respecting manual overrides on create & PATCH),
+    optional travel-day rules (0.5 / 1.0 / custom), hold-day charges, and
+    authoritative Decimal totals built on compute_estimate_item_amounts().
+    """
+    rule = payload.get(
+        "chargeable_day_rule",
+        existing.chargeable_day_rule if existing is not None else SchedulePeriodCost.ChargeableDayRule.MANUAL,
+    )
+    valid_rules = {c[0] for c in SchedulePeriodCost.ChargeableDayRule.choices}
+    if rule not in valid_rules:
+        raise _validation_error(
+            f"Unsupported chargeable_day_rule: {rule}.",
+            code="INVALID_CHARGEABLE_DAY_RULE",
+            field="chargeable_day_rule",
+        )
+
+    calc_mode = payload.get(
+        "calculation_mode",
+        existing.calculation_mode if existing is not None else ScheduleEstimateItem.CalculationMode.FIXED,
+    )
+    base_mode = payload.get(
+        "base_mode",
+        existing.base_mode if existing is not None else None,
+    )
+    eff_mode = _effective_rate_mode(calc_mode, base_mode)
+    is_rate_mode = eff_mode in RATE_CALCULATION_MODES
+
+    recalculate_requested = bool(payload.get("recalculate_quantity", False))
+
+    outward_raw = (
+        payload["outward_travel_days"]
+        if "outward_travel_days" in payload
+        else (existing.outward_travel_days if existing is not None else None)
+    )
+    return_raw = (
+        payload["return_travel_days"]
+        if "return_travel_days" in payload
+        else (existing.return_travel_days if existing is not None else None)
+    )
+    outward_days, return_days = _resolve_travel_factors(rule, outward_raw, return_raw)
+
+    engagement_raw = (
+        payload["engagement_days"]
+        if "engagement_days" in payload
+        else (existing.engagement_days if existing is not None else None)
+    )
+    engagement_days = (
+        _to_non_negative_decimal(
+            engagement_raw, field_name="engagement_days", allow_none=True, max_value=MAX_QUANTITY
+        )
+        if engagement_raw is not None and engagement_raw != ""
+        else None
+    )
+
+    period_start_date = (
+        payload["period_start_date"]
+        if "period_start_date" in payload
+        else (existing.period_start_date if existing is not None else None)
+    )
+    period_end_date = (
+        payload["period_end_date"]
+        if "period_end_date" in payload
+        else (existing.period_end_date if existing is not None else None)
+    )
+
+    if recalculate_requested:
+        if not is_rate_mode:
+            raise _validation_error(
+                "Recalculation from travel rules requires a rate-based calculation mode.",
+                code="RECALCULATION_REQUIRES_RATE_MODE",
+                field="recalculate_quantity",
+            )
+        if rule == SchedulePeriodCost.ChargeableDayRule.MANUAL:
+            raise _validation_error(
+                "Select a travel-day rule (HALF_TRAVEL_DAYS, FULL_TRAVEL_DAYS, or "
+                "CUSTOM_TRAVEL_DAYS) before requesting recalculation.",
+                code="RECALCULATION_REQUIRES_TRAVEL_RULE",
+                field="recalculate_quantity",
+            )
+        if engagement_days is None:
+            if period_start_date is not None and period_end_date is not None:
+                engagement_days = Decimal((period_end_date - period_start_date).days + 1).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+            else:
+                raise _validation_error(
+                    "Provide engagement_days (or both period_start_date and period_end_date) "
+                    "to recalculate chargeable days.",
+                    code="ENGAGEMENT_DAYS_REQUIRED",
+                    field="engagement_days",
+                )
+        computed_qty = (
+            (outward_days or ZERO) + engagement_days + (return_days or ZERO)
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if computed_qty > MAX_QUANTITY:
+            raise _validation_error(
+                f"Calculated chargeable days cannot exceed {MAX_QUANTITY}.",
+                code="VALUE_TOO_LARGE",
+                field="quantity",
+            )
+        resolved_quantity = computed_qty
+        manual_override = False
+    elif not is_update:
+        explicit_qty_present = "quantity" in payload and payload.get("quantity") is not None and payload.get("quantity") != ""
+        manual_override = bool(payload.get("is_manual_quantity_override", False))
+
+        if (
+            not is_rate_mode
+            or rule == SchedulePeriodCost.ChargeableDayRule.MANUAL
+            or manual_override
+        ):
+            resolved_quantity = payload.get("quantity")
+        elif explicit_qty_present:
+            # Never overwrite an explicit caller quantity when manual override wasn't disabled
+            resolved_quantity = payload.get("quantity")
+            manual_override = True
+        else:
+            if engagement_days is None and period_start_date is not None and period_end_date is not None:
+                engagement_days = Decimal((period_end_date - period_start_date).days + 1).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+            if engagement_days is None:
+                raise _validation_error(
+                    "Provide engagement_days (or both period_start_date and period_end_date) "
+                    "or set an explicit manual quantity.",
+                    code="ENGAGEMENT_DAYS_REQUIRED",
+                    field="engagement_days",
+                )
+            resolved_quantity = (
+                (outward_days or ZERO) + engagement_days + (return_days or ZERO)
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if resolved_quantity > MAX_QUANTITY:
+                raise _validation_error(
+                    f"Calculated chargeable days cannot exceed {MAX_QUANTITY}.",
+                    code="VALUE_TOO_LARGE",
+                    field="quantity",
+                )
+    else:
+        # PATCH without recalculate_quantity=True
+        manual_override = (
+            bool(payload["is_manual_quantity_override"])
+            if "is_manual_quantity_override" in payload
+            else existing.is_manual_quantity_override
+        )
+        explicit_qty_present = "quantity" in payload and payload.get("quantity") is not None
+        if explicit_qty_present:
+            resolved_quantity = payload["quantity"]
+            if "is_manual_quantity_override" not in payload:
+                manual_override = True
+        elif manual_override or rule == SchedulePeriodCost.ChargeableDayRule.MANUAL or not is_rate_mode:
+            # Dates or travel rule changes NEVER overwrite a manually agreed quantity
+            resolved_quantity = existing.quantity
+        else:
+            travel_inputs_changed = any(
+                k in payload
+                for k in ("engagement_days", "outward_travel_days", "return_travel_days")
+            )
+            if travel_inputs_changed:
+                if engagement_days is None:
+                    raise _validation_error(
+                        "engagement_days cannot be empty when using automatic travel calculation "
+                        "unless recalculate_quantity=True with dates or manual quantity.",
+                        code="ENGAGEMENT_DAYS_REQUIRED",
+                        field="engagement_days",
+                    )
+                resolved_quantity = (
+                    (outward_days or ZERO) + engagement_days + (return_days or ZERO)
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if resolved_quantity > MAX_QUANTITY:
+                    raise _validation_error(
+                        f"Calculated chargeable days cannot exceed {MAX_QUANTITY}.",
+                        code="VALUE_TOO_LARGE",
+                        field="quantity",
+                    )
+            else:
+                # Date-only change on PATCH leaves quantity intact
+                resolved_quantity = existing.quantity
+
+    # Hold-day charge calculation
+    hold_days_raw = (
+        payload["hold_days"]
+        if "hold_days" in payload
+        else (existing.hold_days if existing is not None else None)
+    )
+    hold_rate_raw = (
+        payload["hold_rate"]
+        if "hold_rate" in payload
+        else (existing.hold_rate if existing is not None else None)
+    )
+    hold_days = (
+        _to_non_negative_decimal(
+            hold_days_raw, field_name="hold_days", allow_none=True, max_value=MAX_QUANTITY
+        )
+        if hold_days_raw is not None and hold_days_raw != ""
+        else None
+    )
+    hold_rate = (
+        _to_non_negative_decimal(
+            hold_rate_raw, field_name="hold_rate", allow_none=True, max_value=MAX_AMOUNT
+        )
+        if hold_rate_raw is not None and hold_rate_raw != ""
+        else None
+    )
+    if (hold_days is None) != (hold_rate is None):
+        missing_field = "hold_rate" if hold_days is not None else "hold_days"
+        raise _validation_error(
+            "Provide both hold_days and hold_rate together, or leave both blank.",
+            code="INCOMPLETE_HOLD_AGREEMENT",
+            field=missing_field,
+        )
+    if hold_days is not None and hold_rate is not None:
+        hold_amount = (hold_days * hold_rate).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if hold_amount > MAX_AMOUNT:
+            raise _validation_error(
+                f"Calculated hold amount cannot exceed {MAX_AMOUNT}.",
+                code="VALUE_TOO_LARGE",
+                field="hold_rate",
+            )
+    else:
+        hold_amount = ZERO
+
+    ext_unit_rate_raw = (
+        payload["extension_unit_rate"]
+        if "extension_unit_rate" in payload
+        else (existing.extension_unit_rate if existing is not None else None)
+    )
+    extension_unit_rate = (
+        _to_non_negative_decimal(
+            ext_unit_rate_raw,
+            field_name="extension_unit_rate",
+            allow_none=True,
+            max_value=MAX_AMOUNT,
+        )
+        if ext_unit_rate_raw is not None and ext_unit_rate_raw != ""
+        else None
+    )
+
+    return {
+        "chargeable_day_rule": rule,
+        "is_manual_quantity_override": manual_override,
+        "outward_travel_days": outward_days,
+        "return_travel_days": return_days,
+        "engagement_days": engagement_days,
+        "resolved_quantity": resolved_quantity,
+        "hold_days": hold_days,
+        "hold_rate": hold_rate,
+        "hold_amount": hold_amount,
+        "extension_unit_rate": extension_unit_rate,
+    }
 
 
 def _serialize_period_cost(period_cost):
@@ -4813,8 +5233,15 @@ def _serialize_period_cost(period_cost):
         "item_name": period_cost.item_name,
         "group_label": period_cost.group_label,
         "period_type": period_cost.period_type,
+        "chargeable_day_rule": period_cost.chargeable_day_rule,
+        "is_manual_quantity_override": period_cost.is_manual_quantity_override,
+        "outward_travel_date": period_cost.outward_travel_date,
         "period_start_date": period_cost.period_start_date,
         "period_end_date": period_cost.period_end_date,
+        "return_travel_date": period_cost.return_travel_date,
+        "outward_travel_days": period_cost.outward_travel_days,
+        "return_travel_days": period_cost.return_travel_days,
+        "engagement_days": period_cost.engagement_days,
         "production_department_id": prod_dept.id,
         "department_template_id": prod_dept.department_template_id,
         "is_custom_department": prod_dept.is_custom,
@@ -4830,6 +5257,14 @@ def _serialize_period_cost(period_cost):
         "unit": period_cost.unit,
         "rate": period_cost.rate,
         "fixed_amount": period_cost.fixed_amount,
+        "hold_days": period_cost.hold_days,
+        "hold_rate": period_cost.hold_rate,
+        "hold_amount": period_cost.hold_amount,
+        "extension_unit_rate": period_cost.extension_unit_rate,
+        "extension_days_added": period_cost.extension_days_added,
+        "extension_amount": period_cost.extension_amount,
+        "is_extension_cost": period_cost.is_extension_cost,
+        "triggered_by_shooting_day_id": period_cost.triggered_by_shooting_day_id,
         "base_amount": period_cost.base_amount,
         "components_total": period_cost.components_total,
         "estimated_amount": period_cost.estimated_amount,
@@ -4893,6 +5328,25 @@ def get_period_cost_detail(production_id, schedule_id, period_cost_id, organizat
     return _serialize_period_cost(period_cost)
 
 
+def _resolve_triggering_day(schedule, shooting_day_id, *, field="triggered_by_shooting_day_id"):
+    if shooting_day_id is None:
+        return None
+    day = ShootingDay.objects.filter(pk=shooting_day_id, schedule=schedule).first()
+    if day is None:
+        raise _validation_error(
+            "Triggering shooting day does not belong to this schedule.",
+            code="INVALID_SHOOTING_DAY",
+            field=field,
+        )
+    if day.status == ShootingDay.Status.CANCELLED:
+        raise _validation_error(
+            f"Cancelled Day {day.day_number} cannot trigger an extension cost.",
+            code="CANCELLED_DAY_FORBIDDEN",
+            field=field,
+        )
+    return day
+
+
 @transaction.atomic
 def create_period_cost(
     production_id,
@@ -4928,9 +5382,22 @@ def create_period_cost(
             field="period_type",
         )
 
+    outward_travel_date = payload.get("outward_travel_date")
     period_start_date = payload.get("period_start_date")
     period_end_date = payload.get("period_end_date")
-    _validate_period_dates(period_start_date, period_end_date)
+    return_travel_date = payload.get("return_travel_date")
+    _validate_period_chronology(
+        outward_travel_date=outward_travel_date,
+        period_start_date=period_start_date,
+        period_end_date=period_end_date,
+        return_travel_date=return_travel_date,
+    )
+
+    triggered_day = _resolve_triggering_day(
+        schedule,
+        payload.get("triggered_by_shooting_day_id"),
+    )
+    is_extension_cost = bool(payload.get("is_extension_cost", False))
 
     prod_dept, subcat_tmpl, custom_subcat = (
         _resolve_schedule_department_and_subcategory_targets(
@@ -4941,7 +5408,25 @@ def create_period_cost(
         )
     )
 
-    calc = compute_estimate_item_amounts(payload)
+    resolved = _resolve_period_chargeable_and_hold(
+        payload,
+        existing=None,
+        is_update=False,
+    )
+    calc_payload = dict(payload)
+    if resolved["resolved_quantity"] is not None:
+        calc_payload["quantity"] = resolved["resolved_quantity"]
+    calc = compute_estimate_item_amounts(calc_payload)
+
+    estimated_total = (calc["estimated_amount"] + resolved["hold_amount"]).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    if estimated_total > MAX_AMOUNT:
+        raise _validation_error(
+            f"Estimated amount cannot exceed {MAX_AMOUNT}.",
+            code="VALUE_TOO_LARGE",
+            field="estimated_amount",
+        )
 
     sort_order = payload.get("sort_order")
     if sort_order is None:
@@ -4961,18 +5446,33 @@ def create_period_cost(
         item_name=item_name,
         group_label=(payload.get("group_label") or "").strip(),
         period_type=period_type,
+        chargeable_day_rule=resolved["chargeable_day_rule"],
+        is_manual_quantity_override=resolved["is_manual_quantity_override"],
+        outward_travel_date=outward_travel_date,
         period_start_date=period_start_date,
         period_end_date=period_end_date,
+        return_travel_date=return_travel_date,
+        outward_travel_days=resolved["outward_travel_days"],
+        return_travel_days=resolved["return_travel_days"],
+        engagement_days=resolved["engagement_days"],
         calculation_mode=calc["calculation_mode"],
         base_mode=calc["base_mode"],
         quantity=calc["quantity"],
         unit=calc["unit"],
         rate=calc["rate"],
         fixed_amount=calc["fixed_amount"],
+        hold_days=resolved["hold_days"],
+        hold_rate=resolved["hold_rate"],
+        hold_amount=resolved["hold_amount"],
+        extension_unit_rate=resolved["extension_unit_rate"],
+        extension_days_added=ZERO,
+        extension_amount=ZERO,
+        is_extension_cost=is_extension_cost,
+        triggered_by_shooting_day=triggered_day,
         base_amount=calc["base_amount"],
         components_total=calc["components_total"],
-        estimated_amount=calc["estimated_amount"],
-        original_estimated_amount=calc["estimated_amount"],
+        estimated_amount=estimated_total,
+        original_estimated_amount=(ZERO if is_extension_cost else estimated_total),
         sort_order=sort_order,
         notes=(payload.get("notes") or "").strip(),
         created_by=user,
@@ -5075,6 +5575,11 @@ def update_period_cost(
             field="period_type",
         )
 
+    outward_travel_date = (
+        payload["outward_travel_date"]
+        if "outward_travel_date" in payload
+        else period_cost.outward_travel_date
+    )
     period_start_date = (
         payload["period_start_date"]
         if "period_start_date" in payload
@@ -5085,7 +5590,23 @@ def update_period_cost(
         if "period_end_date" in payload
         else period_cost.period_end_date
     )
-    _validate_period_dates(period_start_date, period_end_date)
+    return_travel_date = (
+        payload["return_travel_date"]
+        if "return_travel_date" in payload
+        else period_cost.return_travel_date
+    )
+    _validate_period_chronology(
+        outward_travel_date=outward_travel_date,
+        period_start_date=period_start_date,
+        period_end_date=period_end_date,
+        return_travel_date=return_travel_date,
+    )
+
+    triggered_day = (
+        _resolve_triggering_day(schedule, payload.get("triggered_by_shooting_day_id"))
+        if "triggered_by_shooting_day_id" in payload
+        else period_cost.triggered_by_shooting_day
+    )
 
     prod_dept, subcat_tmpl, custom_subcat = (
         _resolve_schedule_department_and_subcategory_targets(
@@ -5097,10 +5618,16 @@ def update_period_cost(
         )
     )
 
+    resolved = _resolve_period_chargeable_and_hold(
+        payload,
+        existing=period_cost,
+        is_update=True,
+    )
+
     merged_calc_payload = {
         "calculation_mode": period_cost.calculation_mode,
         "base_mode": period_cost.base_mode,
-        "quantity": period_cost.quantity,
+        "quantity": resolved["resolved_quantity"],
         "unit": period_cost.unit,
         "rate": period_cost.rate,
         "fixed_amount": period_cost.fixed_amount,
@@ -5117,7 +5644,6 @@ def update_period_cost(
     for key in (
         "calculation_mode",
         "base_mode",
-        "quantity",
         "unit",
         "rate",
         "fixed_amount",
@@ -5134,6 +5660,18 @@ def update_period_cost(
 
     calc = compute_estimate_item_amounts(merged_calc_payload)
 
+    estimated_total = (
+        calc["estimated_amount"]
+        + resolved["hold_amount"]
+        + period_cost.extension_amount
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if estimated_total > MAX_AMOUNT:
+        raise _validation_error(
+            f"Estimated amount cannot exceed {MAX_AMOUNT}.",
+            code="VALUE_TOO_LARGE",
+            field="estimated_amount",
+        )
+
     period_cost.production_department = prod_dept
     period_cost.subcategory_template = subcat_tmpl
     period_cost.custom_subcategory = custom_subcat
@@ -5141,17 +5679,30 @@ def update_period_cost(
     if "group_label" in payload:
         period_cost.group_label = (payload["group_label"] or "").strip()
     period_cost.period_type = period_type
+    period_cost.chargeable_day_rule = resolved["chargeable_day_rule"]
+    period_cost.is_manual_quantity_override = resolved["is_manual_quantity_override"]
+    period_cost.outward_travel_date = outward_travel_date
     period_cost.period_start_date = period_start_date
     period_cost.period_end_date = period_end_date
+    period_cost.return_travel_date = return_travel_date
+    period_cost.outward_travel_days = resolved["outward_travel_days"]
+    period_cost.return_travel_days = resolved["return_travel_days"]
+    period_cost.engagement_days = resolved["engagement_days"]
     period_cost.calculation_mode = calc["calculation_mode"]
     period_cost.base_mode = calc["base_mode"]
     period_cost.quantity = calc["quantity"]
     period_cost.unit = calc["unit"]
     period_cost.rate = calc["rate"]
     period_cost.fixed_amount = calc["fixed_amount"]
+    period_cost.hold_days = resolved["hold_days"]
+    period_cost.hold_rate = resolved["hold_rate"]
+    period_cost.hold_amount = resolved["hold_amount"]
+    period_cost.extension_unit_rate = resolved["extension_unit_rate"]
+    if "triggered_by_shooting_day_id" in payload:
+        period_cost.triggered_by_shooting_day = triggered_day
     period_cost.base_amount = calc["base_amount"]
     period_cost.components_total = calc["components_total"]
-    period_cost.estimated_amount = calc["estimated_amount"]
+    period_cost.estimated_amount = estimated_total
     if "sort_order" in payload and payload["sort_order"] is not None:
         period_cost.sort_order = payload["sort_order"]
     if "notes" in payload:
@@ -5202,6 +5753,319 @@ def update_period_cost(
         period_cost.id,
         organization,
     )
+
+
+def _resolve_extension_day_rate(period_cost, payload):
+    override_rate_raw = payload.get("override_rate")
+    if override_rate_raw is not None and override_rate_raw != "":
+        return _to_non_negative_decimal(
+            override_rate_raw, field_name="override_rate", max_value=MAX_AMOUNT
+        )
+    if period_cost.extension_unit_rate is not None:
+        return period_cost.extension_unit_rate
+
+    eff_mode = _effective_rate_mode(period_cost.calculation_mode, period_cost.base_mode)
+    if (
+        bool(payload.get("use_existing_rate", False))
+        and eff_mode in RATE_CALCULATION_MODES
+        and period_cost.rate is not None
+    ):
+        return period_cost.rate
+
+    raise _validation_error(
+        "Specify override_rate, configure extension_unit_rate on the period cost, "
+        "set use_existing_rate=true (for rate-based items), or supply additional_fixed_amount.",
+        code="EXTENSION_RATE_REQUIRED",
+        field="override_rate",
+    )
+
+
+def _resolve_extension_hold_rate(period_cost, payload):
+    override_hold_raw = payload.get("override_hold_rate")
+    if override_hold_raw is not None and override_hold_raw != "":
+        return _to_non_negative_decimal(
+            override_hold_raw, field_name="override_hold_rate", max_value=MAX_AMOUNT
+        )
+    if (
+        bool(payload.get("use_existing_hold_rate", False))
+        and period_cost.hold_rate is not None
+    ):
+        return period_cost.hold_rate
+
+    raise _validation_error(
+        "Specify override_hold_rate or set use_existing_hold_rate=true when extending hold days.",
+        code="HOLD_EXTENSION_RATE_REQUIRED",
+        field="override_hold_rate",
+    )
+
+
+def _apply_period_cost_extension_locked(
+    *,
+    production,
+    schedule,
+    period_cost,
+    payload,
+    default_triggered_day=None,
+    default_reason="",
+    user=None,
+):
+    _ensure_production_department_active_for_schedule_write(
+        period_cost.production_department
+    )
+    prev_amount = period_cost.estimated_amount
+    prev_state = build_period_cost_snapshot(period_cost)
+
+    add_days = _to_non_negative_decimal(
+        payload.get("additional_days", ZERO),
+        field_name="additional_days",
+        default_if_blank=ZERO,
+        max_value=MAX_QUANTITY,
+    )
+    add_hold_days = _to_non_negative_decimal(
+        payload.get("additional_hold_days", ZERO),
+        field_name="additional_hold_days",
+        default_if_blank=ZERO,
+        max_value=MAX_QUANTITY,
+    )
+    add_fixed = _to_non_negative_decimal(
+        payload.get("additional_fixed_amount", ZERO),
+        field_name="additional_fixed_amount",
+        default_if_blank=ZERO,
+        max_value=MAX_AMOUNT,
+    )
+
+    if add_days == ZERO and add_hold_days == ZERO and add_fixed == ZERO:
+        raise _validation_error(
+            "Provide a positive additional_days, additional_hold_days, or additional_fixed_amount.",
+            code="EXTENSION_DELTA_REQUIRED",
+            field="additional_days",
+        )
+
+    days_delta_amount = ZERO
+    if add_days > ZERO:
+        ext_rate = _resolve_extension_day_rate(period_cost, payload)
+        days_delta_amount = (add_days * ext_rate).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+    hold_delta_amount = ZERO
+    if add_hold_days > ZERO:
+        ext_hold_rate = _resolve_extension_hold_rate(period_cost, payload)
+        hold_delta_amount = (add_hold_days * ext_hold_rate).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+    total_delta = (days_delta_amount + hold_delta_amount + add_fixed).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    new_extension_days = (period_cost.extension_days_added + add_days + add_hold_days).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    new_extension_amount = (period_cost.extension_amount + total_delta).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    new_estimated_total = (
+        period_cost.base_amount
+        + period_cost.hold_amount
+        + period_cost.components_total
+        + new_extension_amount
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    if new_extension_days > MAX_QUANTITY or new_estimated_total > MAX_AMOUNT:
+        raise _validation_error(
+            f"Extended amount cannot exceed {MAX_AMOUNT}.",
+            code="VALUE_TOO_LARGE",
+            field="additional_days",
+        )
+
+    new_period_end_date = (
+        payload["new_period_end_date"]
+        if "new_period_end_date" in payload and payload["new_period_end_date"] is not None
+        else period_cost.period_end_date
+    )
+    new_return_travel_date = (
+        payload["new_return_travel_date"]
+        if "new_return_travel_date" in payload and payload["new_return_travel_date"] is not None
+        else period_cost.return_travel_date
+    )
+    _validate_period_chronology(
+        outward_travel_date=period_cost.outward_travel_date,
+        period_start_date=period_cost.period_start_date,
+        period_end_date=new_period_end_date,
+        return_travel_date=new_return_travel_date,
+    )
+
+    if "triggered_by_shooting_day_id" in payload:
+        triggered_day = _resolve_triggering_day(
+            schedule, payload.get("triggered_by_shooting_day_id")
+        )
+    else:
+        triggered_day = default_triggered_day or period_cost.triggered_by_shooting_day
+
+    period_cost.extension_days_added = new_extension_days
+    period_cost.extension_amount = new_extension_amount
+    period_cost.estimated_amount = new_estimated_total
+    period_cost.period_end_date = new_period_end_date
+    period_cost.return_travel_date = new_return_travel_date
+    period_cost.triggered_by_shooting_day = triggered_day
+    period_cost.updated_by = user
+    # NOTE: original_estimated_amount is NEVER altered during extension.
+    period_cost.save()
+
+    new_state = build_period_cost_snapshot(period_cost)
+    resolved_reason = (payload.get("reason") or default_reason or "").strip()
+    subcat_name = _period_cost_subcat_name(period_cost)
+    create_estimate_revision(
+        production=production,
+        schedule=schedule,
+        period_cost=period_cost,
+        department_name=period_cost.production_department.effective_name,
+        subcategory_name=subcat_name,
+        item_name=period_cost.item_name,
+        action_type=ScheduleEstimateRevision.ActionType.PERIOD_COST_EXTENDED,
+        previous_amount=prev_amount,
+        new_amount=period_cost.estimated_amount,
+        previous_state=prev_state,
+        new_state=new_state,
+        reason=resolved_reason,
+        changed_by=user,
+    )
+    return period_cost
+
+
+@transaction.atomic
+def extend_period_cost(
+    production_id,
+    schedule_id,
+    period_cost_id,
+    organization,
+    *,
+    payload,
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    period_cost = (
+        SchedulePeriodCost.objects.select_for_update(of=("self",))
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(pk=period_cost_id, schedule=schedule, is_active=True)
+        .first()
+    )
+    if period_cost is None:
+        raise NotFound("Period cost not found in this schedule.")
+
+    _apply_period_cost_extension_locked(
+        production=production,
+        schedule=schedule,
+        period_cost=period_cost,
+        payload=payload,
+        user=user,
+    )
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_period_cost_detail(
+        production.id,
+        schedule.id,
+        period_cost.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def apply_extension_impact(
+    production_id,
+    schedule_id,
+    organization,
+    *,
+    payload,
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    extensions = payload.get("extensions") or []
+    if not extensions:
+        raise _validation_error(
+            "Provide at least one extension entry to apply.",
+            code="EXTENSIONS_REQUIRED",
+            field="extensions",
+        )
+
+    ids = [row["period_cost_id"] for row in extensions]
+    if len(ids) != len(set(ids)):
+        raise _validation_error(
+            "Duplicate period_cost_id values are not allowed in a single batch.",
+            code="DUPLICATE_PERIOD_COST_IN_BATCH",
+            field="extensions",
+        )
+
+    default_triggered_day = _resolve_triggering_day(
+        schedule,
+        payload.get("triggered_by_shooting_day_id"),
+    )
+    default_reason = (payload.get("reason") or "").strip()
+
+    locked_map = {
+        pc.id: pc
+        for pc in SchedulePeriodCost.objects.select_for_update(of=("self",))
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(schedule=schedule, pk__in=ids, is_active=True)
+    }
+
+    updated_ids = []
+    for entry in extensions:
+        pc_id = entry["period_cost_id"]
+        pc = locked_map.get(pc_id)
+        if pc is None:
+            raise NotFound(f"Period cost #{pc_id} not found in this schedule.")
+        _apply_period_cost_extension_locked(
+            production=production,
+            schedule=schedule,
+            period_cost=pc,
+            payload=entry,
+            default_triggered_day=default_triggered_day,
+            default_reason=default_reason,
+            user=user,
+        )
+        updated_ids.append(pc.id)
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    refreshed = {
+        pc.id: _serialize_period_cost(pc)
+        for pc in SchedulePeriodCost.objects.select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(pk__in=updated_ids)
+    }
+    metrics = _compute_schedule_metrics(schedule)
+
+    return {
+        "updated_period_costs": [refreshed[pid] for pid in updated_ids],
+        "shooting_days_estimated_total": metrics["shooting_days_estimated_total"],
+        "period_costs_total": metrics["period_costs_total"],
+        "estimated_total": metrics["estimated_total"],
+    }
 
 
 @transaction.atomic
@@ -5355,6 +6219,7 @@ _REVISION_PERIOD_CREATE_ACTIONS = frozenset(
 _REVISION_PERIOD_UPDATE_ACTIONS = frozenset(
     {
         ScheduleEstimateRevision.ActionType.PERIOD_COST_UPDATED,
+        ScheduleEstimateRevision.ActionType.PERIOD_COST_EXTENDED,
     }
 )
 _REVISION_PERIOD_DELETE_ACTIONS = frozenset(
@@ -5402,9 +6267,24 @@ def _validate_revision_state_amount(state, expected_amount, *, expect_dict=True)
     ):
         parsed_base = _parse_quantized_decimal(state["base_amount"])
         parsed_comp = _parse_quantized_decimal(state["components_total"])
-        if parsed_base is None or parsed_comp is None:
+        parsed_hold = (
+            _parse_quantized_decimal(state["hold_amount"])
+            if state.get("hold_amount") is not None
+            else ZERO
+        )
+        parsed_ext = (
+            _parse_quantized_decimal(state["extension_amount"])
+            if state.get("extension_amount") is not None
+            else ZERO
+        )
+        if (
+            parsed_base is None
+            or parsed_comp is None
+            or parsed_hold is None
+            or parsed_ext is None
+        ):
             return False
-        if (parsed_base + parsed_comp).quantize(
+        if (parsed_base + parsed_hold + parsed_comp + parsed_ext).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         ) != parsed_est:
             return False
@@ -5645,6 +6525,10 @@ def _recover_deleted_items_from_revisions(schedule, active_item_ids):
 
         initial_rev = grp[0]
         final_rev = grp[-1]
+        is_ext_cost = bool(
+            isinstance(initial_rev.new_state, dict)
+            and initial_rev.new_state.get("is_extension_cost")
+        )
         recovered_items.append(
             {
                 "id": snap_id,
@@ -5662,7 +6546,7 @@ def _recover_deleted_items_from_revisions(schedule, active_item_ids):
                     final_rev.item_name_snapshot or initial_rev.item_name_snapshot
                 ),
                 "calculation_mode": _extract_revision_calc_mode(initial_rev, final_rev),
-                "original_estimate": initial_rev.new_amount,
+                "original_estimate": ZERO if is_ext_cost else initial_rev.new_amount,
             }
         )
 
@@ -5921,6 +6805,10 @@ def _recover_deleted_period_costs_from_revisions(schedule, active_period_cost_id
 
         initial_rev = grp[0]
         final_rev = grp[-1]
+        is_ext_cost = bool(
+            isinstance(initial_rev.new_state, dict)
+            and initial_rev.new_state.get("is_extension_cost")
+        )
         recovered.append(
             {
                 "id": snap_id,
@@ -5952,7 +6840,7 @@ def _recover_deleted_period_costs_from_revisions(schedule, active_period_cost_id
                     "period_end_date",
                     fallback_rev=final_rev,
                 ),
-                "original_estimate": initial_rev.new_amount,
+                "original_estimate": ZERO if is_ext_cost else initial_rev.new_amount,
             }
         )
 

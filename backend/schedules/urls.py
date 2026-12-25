@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    ApplyExtensionImpactView,
     AvailableScheduleDepartmentsView,
     DayDepartmentEstimateView,
     DayDepartmentSubcategoryDetailView,
@@ -8,6 +9,7 @@ from .views import (
     EstimateItemCreateView,
     EstimateItemDetailView,
     PeriodCostDetailView,
+    PeriodCostExtendView,
     PeriodCostListCreateView,
     ProductionCustomSubcategoryDetailView,
     ProductionCustomSubcategoryListCreateView,
@@ -131,6 +133,16 @@ urlpatterns = [
         "<int:schedule_id>/period-costs/<int:period_cost_id>/",
         PeriodCostDetailView.as_view(),
         name="period-cost-detail",
+    ),
+    path(
+        "<int:schedule_id>/period-costs/<int:period_cost_id>/extend/",
+        PeriodCostExtendView.as_view(),
+        name="period-cost-extend",
+    ),
+    path(
+        "<int:schedule_id>/extension-impact/apply/",
+        ApplyExtensionImpactView.as_view(),
+        name="schedule-extension-impact-apply",
     ),
     path(
         "<int:schedule_id>/revisions/",
