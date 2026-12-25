@@ -342,6 +342,21 @@ function RepeatEstimateItemModalInner({
 
     if (selectionMode === "specific") {
       payload.shooting_day_ids = selectedDayIds;
+    } else if (isWorkflowB) {
+      const startIdx = activeDays.findIndex(
+        (d) => Number(d.id) === Number(startingDayId)
+      );
+      const rangeTargetIds =
+        startIdx >= 0
+          ? activeDays
+              .slice(startIdx, startIdx + Number(repeatCount))
+              .map((d) => Number(d.id))
+          : [];
+      if (rangeTargetIds.length === 0) {
+        setError("No valid target shooting days available for that range.");
+        return;
+      }
+      payload.shooting_day_ids = rangeTargetIds;
     } else {
       payload.starting_day_id = Number(startingDayId);
       payload.repeat_count = Number(repeatCount);

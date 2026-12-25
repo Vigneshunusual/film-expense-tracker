@@ -187,6 +187,16 @@ const repeatModalSource = readFileSync(
 );
 assert.match(repeatModalSource, /source_estimate_item_id:\s*Number\(sourceItem\.id\)/);
 assert.match(repeatModalSource, /include_amounts:\s*Boolean\(includeAmounts\)/);
+assert.match(repeatModalSource, /else if \(isWorkflowB\)/);
+assert.match(repeatModalSource, /payload\.shooting_day_ids = rangeTargetIds;/);
+assert.match(repeatModalSource, /payload\.starting_day_id = Number\(startingDayId\);/);
+
+const periodCostsSectionSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/PeriodCostsSection.jsx"),
+  "utf8"
+);
+assert.doesNotMatch(periodCostsSectionSource, /setLastSignal/);
+assert.match(periodCostsSectionSource, /externalCreateOpen/);
 
 const periodModalSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/schedules/PeriodCostModal.jsx"),

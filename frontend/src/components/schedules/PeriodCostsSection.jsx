@@ -35,7 +35,8 @@ export default function PeriodCostsSection({
   isReadOnly = false,
   expanded = false,
   defaultDeptSummary = null,
-  externalCreateSignal = 0,
+  externalCreateOpen = false,
+  onCloseExternalCreate,
   onNotify,
 }) {
   const {
@@ -49,17 +50,9 @@ export default function PeriodCostsSection({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [modalState, setModalState] = useState(null);
-  const [lastSignal, setLastSignal] = useState(externalCreateSignal);
   const [extendTarget, setExtendTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [revisionsTarget, setRevisionsTarget] = useState(null);
-
-  if (externalCreateSignal !== lastSignal) {
-    setLastSignal(externalCreateSignal);
-    if (!isReadOnly && externalCreateSignal > 0) {
-      setModalState({ mode: "create", periodCost: null });
-    }
-  }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -399,7 +392,7 @@ export default function PeriodCostsSection({
 
       {/* Create / Edit Modal */}
       <PeriodCostModal
-        isOpen={Boolean(modalState)}
+        isOpen={Boolean(modalState) || (!isReadOnly && Boolean(externalCreateOpen))}
         productionId={productionId}
         scheduleId={scheduleId}
         dayId={dayId}
@@ -407,7 +400,10 @@ export default function PeriodCostsSection({
         periodCost={modalState?.periodCost || null}
         defaultDeptSummary={defaultDeptSummary}
         onNotify={onNotify}
-        onClose={() => setModalState(null)}
+        onClose={() => {
+          setModalState(null);
+          onCloseExternalCreate?.();
+        }}
       />
 
       {/* Extend Modal */}

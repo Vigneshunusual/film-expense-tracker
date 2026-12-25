@@ -83,7 +83,7 @@ function DepartmentEstimateEditorContent({
   const [isAddDeptOpen, setIsAddDeptOpen] = useState(false);
   const [isSharedCostsOpen, setIsSharedCostsOpen] = useState(false);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
-  const [periodCreateSignal, setPeriodCreateSignal] = useState(0);
+  const [isPeriodCreateOpen, setIsPeriodCreateOpen] = useState(false);
   const [periodDefaultDept, setPeriodDefaultDept] = useState(null);
   const [addItemSignal, setAddItemSignal] = useState(0);
 
@@ -815,7 +815,7 @@ function DepartmentEstimateEditorContent({
                 onOpenSharedCosts={() => setIsSharedCostsOpen(true)}
                 onOpenAddProductionEstimate={(deptSummary) => {
                   setPeriodDefaultDept(deptSummary);
-                  setPeriodCreateSignal((prev) => prev + 1);
+                  setIsPeriodCreateOpen(true);
                 }}
                 onNotify={(msg) => setToast(msg)}
                 onEstimateLoaded={handleEstimateLoaded}
@@ -832,7 +832,8 @@ function DepartmentEstimateEditorContent({
               periodCostsTotal={schedule?.period_costs_total}
               isReadOnly={isReadOnly}
               defaultDeptSummary={periodDefaultDept || activeDepartment}
-              externalCreateSignal={periodCreateSignal}
+              externalCreateOpen={isPeriodCreateOpen}
+              onCloseExternalCreate={() => setIsPeriodCreateOpen(false)}
               onNotify={(msg) => setToast(msg)}
             />
           </main>
@@ -972,7 +973,7 @@ function DepartmentEstimateEditorContent({
                       type="button"
                       onClick={() => {
                         setPeriodDefaultDept(activeDepartment);
-                        setPeriodCreateSignal((s) => s + 1);
+                        setIsPeriodCreateOpen(true);
                       }}
                       className="flex w-full items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
                     >
