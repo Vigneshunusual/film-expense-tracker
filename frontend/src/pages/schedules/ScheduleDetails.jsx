@@ -24,6 +24,7 @@ import ProductionToast from "../../components/productions/shared/ProductionToast
 import AddExtensionDaysModal from "../../components/schedules/AddExtensionDaysModal";
 import EditShootingDayModal from "../../components/schedules/EditShootingDayModal";
 import ScheduleFormModal from "../../components/schedules/ScheduleFormModal";
+import ScheduleRefreshButton from "../../components/schedules/ScheduleRefreshButton";
 import ScheduleSummaryTab from "../../components/schedules/ScheduleSummaryTab";
 import { useAuth } from "../../context/AuthContext";
 import {
@@ -355,18 +356,22 @@ function ScheduleDetailsContent({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2.5 sm:ml-auto">
-              <button
-                type="button"
-                onClick={() => refetch()}
-                disabled={isFetching}
-                aria-label="Refresh schedule details"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-accent disabled:opacity-50"
-              >
-                <RefreshCw
-                  size={15}
-                  className={isFetching ? "animate-spin" : ""}
-                />
-              </button>
+              <ScheduleRefreshButton
+                onRefresh={refetch}
+                isFetching={isFetching}
+                surface="background"
+                ariaLabel="Refresh schedule details"
+                onError={(err) =>
+                  setToast({
+                    type: "error",
+                    title: "Refresh failed",
+                    message: extractApiErrorMessage(
+                      err,
+                      "Unable to refresh schedule details."
+                    ),
+                  })
+                }
+              />
 
               {!isReadOnly && (
                 <>

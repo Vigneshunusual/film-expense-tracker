@@ -20,13 +20,13 @@ import {
   Lock,
   MapPin,
   Pencil,
-  RefreshCw,
   Users,
   Video,
 } from "lucide-react";
 
 import ProductionToast from "../../components/productions/shared/ProductionToast";
 import EditShootingDayModal from "../../components/schedules/EditShootingDayModal";
+import ScheduleRefreshButton from "../../components/schedules/ScheduleRefreshButton";
 import ScheduleRevisionsModal from "../../components/schedules/ScheduleRevisionsModal";
 import {
   ArtistsEditorModal,
@@ -394,18 +394,21 @@ function ShootingDayOverviewContent({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            aria-label="Refresh shooting day"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:bg-accent disabled:opacity-50"
-          >
-            <RefreshCw
-              size={15}
-              className={isFetching ? "animate-spin" : ""}
-            />
-          </button>
+          <ScheduleRefreshButton
+            onRefresh={refetch}
+            isFetching={isFetching}
+            ariaLabel="Refresh shooting day"
+            onError={(err) =>
+              setToast({
+                type: "error",
+                title: "Refresh failed",
+                message: extractApiErrorMessage(
+                  err,
+                  "Unable to refresh shooting day."
+                ),
+              })
+            }
+          />
 
           <button
             type="button"

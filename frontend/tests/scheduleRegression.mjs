@@ -73,4 +73,32 @@ const indexCssSource = readFileSync(
 );
 assert.match(indexCssSource, /color-scheme:\s*dark;/);
 
+// 7. ScheduleRefreshButton gives visible spin + checkmark feedback across screens 1-4
+const refreshBtnSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/ScheduleRefreshButton.jsx"),
+  "utf8"
+);
+assert.match(refreshBtnSource, /MIN_SPIN_MS/);
+assert.match(refreshBtnSource, /justRefreshed/);
+for (const relPath of [
+  "src/pages/schedules/ScheduleDashboard.jsx",
+  "src/pages/schedules/ScheduleDetails.jsx",
+  "src/pages/schedules/ShootingDayOverview.jsx",
+  "src/pages/schedules/DepartmentEstimateEditor.jsx",
+  "src/components/schedules/ScheduleRevisionsModal.jsx",
+]) {
+  const src = readFileSync(path.join(FRONTEND_ROOT, relPath), "utf8");
+  assert.match(src, /ScheduleRefreshButton/);
+}
+
+// 8. Screen 3 ShootingInfoModals disable Save when no changes are made
+const shootingInfoSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/ShootingInfoModals.jsx"),
+  "utf8"
+);
+assert.match(shootingInfoSource, /disabled=\{isSubmitting \|\| !hasChanges\}/);
+assert.equal((shootingInfoSource.match(/hasChanges=\{hasChanges\}/g) || []).length, 5);
+assert.equal((shootingInfoSource.match(/disabled=\{isSubmitting \|\| !canAddRow\}/g) || []).length, 4);
+assert.equal((shootingInfoSource.match(/<RemoveRowConfirmModal/g) || []).length, 4);
+
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

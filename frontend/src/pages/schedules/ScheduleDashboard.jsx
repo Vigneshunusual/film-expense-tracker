@@ -7,7 +7,6 @@ import {
   Clapperboard,
   Lock,
   Plus,
-  RefreshCw,
   Search,
 } from "lucide-react";
 
@@ -15,6 +14,7 @@ import ConfirmDialog from "../../components/productions/shared/ConfirmDialog";
 import ProductionToast from "../../components/productions/shared/ProductionToast";
 import ScheduleCard from "../../components/schedules/ScheduleCard";
 import ScheduleFormModal from "../../components/schedules/ScheduleFormModal";
+import ScheduleRefreshButton from "../../components/schedules/ScheduleRefreshButton";
 import ScheduleSummaryCards from "../../components/schedules/ScheduleSummaryCards";
 
 import { useAuth } from "../../context/AuthContext";
@@ -232,18 +232,21 @@ function ScheduleDashboardContent({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            aria-label="Refresh schedules"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-card text-foreground shadow-xs transition-colors hover:bg-accent disabled:opacity-50"
-          >
-            <RefreshCw
-              size={15}
-              className={isFetching ? "animate-spin" : ""}
-            />
-          </button>
+          <ScheduleRefreshButton
+            onRefresh={refetch}
+            isFetching={isFetching}
+            ariaLabel="Refresh schedules"
+            onError={(err) =>
+              setToast({
+                type: "error",
+                title: "Refresh failed",
+                message: extractApiErrorMessage(
+                  err,
+                  "Unable to refresh schedules."
+                ),
+              })
+            }
+          />
 
           {!isReadOnly && (
             <button

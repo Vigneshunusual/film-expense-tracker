@@ -1,6 +1,7 @@
 import { useEffect, useId } from "react";
-import { AlertCircle, History, RefreshCw, X } from "lucide-react";
+import { AlertCircle, History, X } from "lucide-react";
 
+import ScheduleRefreshButton from "./ScheduleRefreshButton";
 import { useScheduleRevisions } from "../../hooks/schedules/useSchedules";
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import { formatScheduleInr } from "../../utils/scheduleUtils";
@@ -83,18 +84,13 @@ function ScheduleRevisionsModalInner({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              aria-label="Refresh revisions"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              <RefreshCw
-                size={14}
-                className={isFetching ? "animate-spin" : ""}
-              />
-            </button>
+            <ScheduleRefreshButton
+              onRefresh={refetch}
+              isFetching={isFetching}
+              size="sm"
+              surface="background"
+              ariaLabel="Refresh revisions"
+            />
             <button
               type="button"
               onClick={onClose}

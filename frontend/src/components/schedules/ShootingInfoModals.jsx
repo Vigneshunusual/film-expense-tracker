@@ -31,11 +31,194 @@ const EQUIPMENT_TYPE_OPTIONS = [
   { value: "OTHER", label: "Other" },
 ];
 
+const normalizeCallSheet = (cs) => ({
+  call_time_label: (cs?.call_time_label || "").trim(),
+  special_makeup: (cs?.special_makeup || "").trim(),
+  juniors_note: (cs?.juniors_note || "").trim(),
+  rental_costumes_note: (cs?.rental_costumes_note || "").trim(),
+  special_props: (cs?.special_props || "").trim(),
+  action_vehicles: (cs?.action_vehicles || "").trim(),
+  passing_vehicles: (cs?.passing_vehicles || "").trim(),
+  stunt_requirements: (cs?.stunt_requirements || "").trim(),
+  remarks: (cs?.remarks || "").trim(),
+});
+
+const normalizeSceneRow = (sc) => ({
+  scene_number: (sc?.scene_number || "").trim(),
+  setup_label: (sc?.setup_label || "").trim(),
+  location_id: sc?.location_id ? String(sc.location_id) : "",
+  location_name: sc?.location_id ? "" : (sc?.location_name || "").trim(),
+  time_of_day: sc?.time_of_day || "DAY",
+  scene_status: sc?.scene_status || "PLANNED",
+  shoot_timing: (sc?.shoot_timing || "").trim(),
+  characters_text: (sc?.characters_text || "").trim(),
+  scene_description: (sc?.scene_description || "").trim(),
+});
+
+const normalizeArtistRow = (a) => ({
+  artist_name: (a?.artist_name || "").trim(),
+  artist_category: a?.artist_category || "PRIMARY",
+  character_name: (a?.character_name || "").trim(),
+  makeup_time: (a?.makeup_time || "").trim(),
+  on_set_time: (a?.on_set_time || "").trim(),
+});
+
+const normalizeLocationRow = (loc) => ({
+  location_name: (loc?.location_name || "").trim(),
+  address_or_notes: (loc?.address_or_notes || "").trim(),
+});
+
+const normalizeEquipmentRow = (eq) => ({
+  equipment_type: eq?.equipment_type || "CAMERA",
+  equipment_name: (eq?.equipment_name || "").trim(),
+  quantity: String(eq?.quantity ?? 1).trim(),
+  notes: (eq?.notes || "").trim(),
+});
+
+const hasSceneValue = (row) =>
+  Boolean(
+    row.scene_number.trim() ||
+      row.setup_label.trim() ||
+      row.location_id ||
+      row.location_name.trim() ||
+      row.shoot_timing.trim() ||
+      row.characters_text.trim() ||
+      row.scene_description.trim() ||
+      row.time_of_day !== "DAY" ||
+      row.scene_status !== "PLANNED"
+  );
+
+const hasArtistValue = (row) =>
+  Boolean(
+    row.artist_name.trim() ||
+      row.character_name.trim() ||
+      row.makeup_time.trim() ||
+      row.on_set_time.trim() ||
+      row.artist_category !== "PRIMARY"
+  );
+
+const hasLocationValue = (row) =>
+  Boolean(row.location_name.trim() || row.address_or_notes.trim());
+
+const hasEquipmentValue = (row) =>
+  Boolean(
+    row.equipment_name.trim() ||
+      row.notes.trim() ||
+      row.equipment_type !== "CAMERA" ||
+      String(row.quantity ?? "1").trim() !== "1"
+  );
+
+function RemoveRowConfirmModal({
+  isOpen,
+  title,
+  subtitle,
+  description,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}) {
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, onCancel]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 px-4 py-6 backdrop-blur-[2px]"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onCancel();
+        }
+      }}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400">
+              <Trash2 size={20} />
+            </div>
+
+            <div>
+              <h3 id={titleId} className="text-lg font-semibold text-foreground">
+                {title}
+              </h3>
+
+              {subtitle && (
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Close confirmation"
+            className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <p
+          id={descriptionId}
+          className="mt-5 text-sm leading-6 text-muted-foreground"
+        >
+          {description}
+        </p>
+
+        <div className="mt-6 flex justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+          >
+            Cancel
+          </button>
+
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-700"
+          >
+            <Trash2 size={14} />
+            <span>{confirmLabel}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ModalShell({
   title,
   subtitle,
   isSubmitting,
   isReadOnly,
+  hasChanges = true,
+  isOverlayOpen = false,
   error,
   onClose,
   onSave,
@@ -46,13 +229,13 @@ function ModalShell({
 
   useEffect(() => {
     const handleEsc = (e) => {
-      if (e.key === "Escape" && !isSubmitting) {
+      if (e.key === "Escape" && !isSubmitting && !isOverlayOpen) {
         onClose();
       }
     };
     document.addEventListener("keydown", handleEsc);
     return () => document.removeEventListener("keydown", handleEsc);
-  }, [isSubmitting, onClose]);
+  }, [isSubmitting, isOverlayOpen, onClose]);
 
   return (
     <div
@@ -111,8 +294,8 @@ function ModalShell({
             {!isReadOnly && (
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+                disabled={isSubmitting || !hasChanges}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isSubmitting && <Loader2 size={15} className="animate-spin" />}
                 <span>{saveLabel}</span>
@@ -130,6 +313,21 @@ const inputCls =
 
 const textareaCls =
   "mt-1 w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-60";
+
+function AddRowButton({ label, disabled, disabledTitle, onClick }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={disabled ? disabledTitle : label}
+      onClick={onClick}
+      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.06] px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-blue-500/[0.06] disabled:hover:text-blue-700 dark:text-blue-300 dark:disabled:hover:text-blue-300"
+    >
+      <Plus size={14} />
+      <span>{label}</span>
+    </button>
+  );
+}
 
 /* 1. CALL SHEET EDITOR */
 function CallSheetEditorInner({
@@ -153,13 +351,17 @@ function CallSheetEditorInner({
   });
   const [error, setError] = useState("");
 
+  const hasChanges =
+    JSON.stringify(normalizeCallSheet(form)) !==
+    JSON.stringify(normalizeCallSheet(initialCallSheet));
+
   const handleChange = (key, value) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isReadOnly || isSubmitting) return;
+    if (isReadOnly || isSubmitting || !hasChanges) return;
     setError("");
     try {
       await onSave({ call_sheet: form });
@@ -174,6 +376,7 @@ function CallSheetEditorInner({
       subtitle="Call times, special requirements, vehicles, and unit remarks."
       isSubmitting={isSubmitting}
       isReadOnly={isReadOnly}
+      hasChanges={hasChanges}
       error={error}
       onClose={onClose}
       onSave={handleSubmit}
@@ -324,8 +527,16 @@ function ScenesEditorInner({
     }))
   );
   const [error, setError] = useState("");
+  const [pendingRemoveIdx, setPendingRemoveIdx] = useState(null);
+
+  const hasChanges =
+    JSON.stringify(rows.map(normalizeSceneRow)) !==
+    JSON.stringify((initialScenes || []).map(normalizeSceneRow));
+
+  const canAddRow = rows.every((r) => r.scene_number.trim() !== "");
 
   const addRow = () => {
+    if (!canAddRow) return;
     setRows((prev) => [
       ...prev,
       {
@@ -349,12 +560,23 @@ function ScenesEditorInner({
   };
 
   const removeRow = (idx) => {
+    const targetRow = rows[idx];
+    if (targetRow && hasSceneValue(targetRow)) {
+      setPendingRemoveIdx(idx);
+      return;
+    }
     setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const confirmRemoveRow = () => {
+    if (pendingRemoveIdx === null) return;
+    setRows((prev) => prev.filter((_, i) => i !== pendingRemoveIdx));
+    setPendingRemoveIdx(null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isReadOnly || isSubmitting) return;
+    if (isReadOnly || isSubmitting || !hasChanges) return;
 
     for (let i = 0; i < rows.length; i += 1) {
       if (!rows[i].scene_number.trim()) {
@@ -384,17 +606,28 @@ function ScenesEditorInner({
     }
   };
 
+  const pendingScene =
+    pendingRemoveIdx !== null ? rows[pendingRemoveIdx] : null;
+  const pendingSceneLabel = pendingScene?.scene_number?.trim()
+    ? `Scene ${pendingScene.scene_number.trim()}`
+    : pendingRemoveIdx !== null
+      ? `Scene #${pendingRemoveIdx + 1}`
+      : "";
+
   return (
-    <ModalShell
-      title={`Scenes — Day ${dayNumber}`}
-      subtitle="Add and manage scenes planned for this shooting day."
-      isSubmitting={isSubmitting}
-      isReadOnly={isReadOnly}
-      error={error}
-      onClose={onClose}
-      onSave={handleSubmit}
-      saveLabel="Save Scenes"
-    >
+    <>
+      <ModalShell
+        title={`Scenes — Day ${dayNumber}`}
+        subtitle="Add and manage scenes planned for this shooting day."
+        isSubmitting={isSubmitting}
+        isReadOnly={isReadOnly}
+        hasChanges={hasChanges}
+        isOverlayOpen={pendingRemoveIdx !== null}
+        error={error}
+        onClose={onClose}
+        onSave={handleSubmit}
+        saveLabel="Save Scenes"
+      >
       {rows.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
           No scenes added yet.
@@ -585,16 +818,25 @@ function ScenesEditorInner({
       )}
 
       {!isReadOnly && (
-        <button
-          type="button"
+        <AddRowButton
+          label="Add Scene"
+          disabled={isSubmitting || !canAddRow}
+          disabledTitle="Enter a scene number before adding another scene"
           onClick={addRow}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.06] px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
-        >
-          <Plus size={14} />
-          <span>Add Scene</span>
-        </button>
+        />
       )}
     </ModalShell>
+
+      <RemoveRowConfirmModal
+        isOpen={pendingRemoveIdx !== null}
+        title={`Remove ${pendingSceneLabel}?`}
+        subtitle={`Remove from Day ${dayNumber}`}
+        description={`Are you sure you want to remove ${pendingSceneLabel}? Changes will apply when you click Save Scenes.`}
+        confirmLabel="Remove Scene"
+        onConfirm={confirmRemoveRow}
+        onCancel={() => setPendingRemoveIdx(null)}
+      />
+    </>
   );
 }
 
@@ -617,8 +859,16 @@ function ArtistsEditorInner({
     }))
   );
   const [error, setError] = useState("");
+  const [pendingRemoveIdx, setPendingRemoveIdx] = useState(null);
+
+  const hasChanges =
+    JSON.stringify(rows.map(normalizeArtistRow)) !==
+    JSON.stringify((initialArtists || []).map(normalizeArtistRow));
+
+  const canAddRow = rows.every((r) => r.artist_name.trim() !== "");
 
   const addRow = () => {
+    if (!canAddRow) return;
     setRows((prev) => [
       ...prev,
       {
@@ -638,12 +888,23 @@ function ArtistsEditorInner({
   };
 
   const removeRow = (idx) => {
+    const targetRow = rows[idx];
+    if (targetRow && hasArtistValue(targetRow)) {
+      setPendingRemoveIdx(idx);
+      return;
+    }
     setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const confirmRemoveRow = () => {
+    if (pendingRemoveIdx === null) return;
+    setRows((prev) => prev.filter((_, i) => i !== pendingRemoveIdx));
+    setPendingRemoveIdx(null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isReadOnly || isSubmitting) return;
+    if (isReadOnly || isSubmitting || !hasChanges) return;
 
     for (let i = 0; i < rows.length; i += 1) {
       if (!rows[i].artist_name.trim()) {
@@ -669,17 +930,26 @@ function ArtistsEditorInner({
     }
   };
 
+  const pendingArtist =
+    pendingRemoveIdx !== null ? rows[pendingRemoveIdx] : null;
+  const pendingArtistLabel =
+    pendingArtist?.artist_name?.trim() ||
+    (pendingRemoveIdx !== null ? `Artist #${pendingRemoveIdx + 1}` : "");
+
   return (
-    <ModalShell
-      title={`Artists — Day ${dayNumber}`}
-      subtitle="Manage artist call times, roles, and makeup reporting times."
-      isSubmitting={isSubmitting}
-      isReadOnly={isReadOnly}
-      error={error}
-      onClose={onClose}
-      onSave={handleSubmit}
-      saveLabel="Save Artists"
-    >
+    <>
+      <ModalShell
+        title={`Artists — Day ${dayNumber}`}
+        subtitle="Manage artist call times, roles, and makeup reporting times."
+        isSubmitting={isSubmitting}
+        isReadOnly={isReadOnly}
+        hasChanges={hasChanges}
+        isOverlayOpen={pendingRemoveIdx !== null}
+        error={error}
+        onClose={onClose}
+        onSave={handleSubmit}
+        saveLabel="Save Artists"
+      >
       {rows.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
           No artists assigned to this day yet.
@@ -799,16 +1069,25 @@ function ArtistsEditorInner({
       )}
 
       {!isReadOnly && (
-        <button
-          type="button"
+        <AddRowButton
+          label="Add Artist"
+          disabled={isSubmitting || !canAddRow}
+          disabledTitle="Enter an artist name before adding another artist"
           onClick={addRow}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.06] px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
-        >
-          <Plus size={14} />
-          <span>Add Artist</span>
-        </button>
+        />
       )}
     </ModalShell>
+
+      <RemoveRowConfirmModal
+        isOpen={pendingRemoveIdx !== null}
+        title={`Remove ${pendingArtistLabel}?`}
+        subtitle={`Remove from Day ${dayNumber}`}
+        description={`Are you sure you want to remove "${pendingArtistLabel}"? Changes will apply when you click Save Artists.`}
+        confirmLabel="Remove Artist"
+        onConfirm={confirmRemoveRow}
+        onCancel={() => setPendingRemoveIdx(null)}
+      />
+    </>
   );
 }
 
@@ -828,8 +1107,16 @@ function LocationsEditorInner({
     }))
   );
   const [error, setError] = useState("");
+  const [pendingRemoveIdx, setPendingRemoveIdx] = useState(null);
+
+  const hasChanges =
+    JSON.stringify(rows.map(normalizeLocationRow)) !==
+    JSON.stringify((initialLocations || []).map(normalizeLocationRow));
+
+  const canAddRow = rows.every((r) => r.location_name.trim() !== "");
 
   const addRow = () => {
+    if (!canAddRow) return;
     setRows((prev) => [...prev, { location_name: "", address_or_notes: "" }]);
   };
 
@@ -840,12 +1127,23 @@ function LocationsEditorInner({
   };
 
   const removeRow = (idx) => {
+    const targetRow = rows[idx];
+    if (targetRow && hasLocationValue(targetRow)) {
+      setPendingRemoveIdx(idx);
+      return;
+    }
     setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const confirmRemoveRow = () => {
+    if (pendingRemoveIdx === null) return;
+    setRows((prev) => prev.filter((_, i) => i !== pendingRemoveIdx));
+    setPendingRemoveIdx(null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isReadOnly || isSubmitting) return;
+    if (isReadOnly || isSubmitting || !hasChanges) return;
 
     for (let i = 0; i < rows.length; i += 1) {
       if (!rows[i].location_name.trim()) {
@@ -868,17 +1166,26 @@ function LocationsEditorInner({
     }
   };
 
+  const pendingLocation =
+    pendingRemoveIdx !== null ? rows[pendingRemoveIdx] : null;
+  const pendingLocationLabel =
+    pendingLocation?.location_name?.trim() ||
+    (pendingRemoveIdx !== null ? `Location #${pendingRemoveIdx + 1}` : "");
+
   return (
-    <ModalShell
-      title={`Locations — Day ${dayNumber}`}
-      subtitle="Manage shooting locations and address notes (first location is primary)."
-      isSubmitting={isSubmitting}
-      isReadOnly={isReadOnly}
-      error={error}
-      onClose={onClose}
-      onSave={handleSubmit}
-      saveLabel="Save Locations"
-    >
+    <>
+      <ModalShell
+        title={`Locations — Day ${dayNumber}`}
+        subtitle="Manage shooting locations and address notes (first location is primary)."
+        isSubmitting={isSubmitting}
+        isReadOnly={isReadOnly}
+        hasChanges={hasChanges}
+        isOverlayOpen={pendingRemoveIdx !== null}
+        error={error}
+        onClose={onClose}
+        onSave={handleSubmit}
+        saveLabel="Save Locations"
+      >
       {rows.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
           No locations added yet.
@@ -945,16 +1252,25 @@ function LocationsEditorInner({
       )}
 
       {!isReadOnly && (
-        <button
-          type="button"
+        <AddRowButton
+          label="Add Location"
+          disabled={isSubmitting || !canAddRow}
+          disabledTitle="Enter a location name before adding another location"
           onClick={addRow}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.06] px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
-        >
-          <Plus size={14} />
-          <span>Add Location</span>
-        </button>
+        />
       )}
     </ModalShell>
+
+      <RemoveRowConfirmModal
+        isOpen={pendingRemoveIdx !== null}
+        title={`Remove ${pendingLocationLabel}?`}
+        subtitle={`Remove from Day ${dayNumber}`}
+        description={`Are you sure you want to remove "${pendingLocationLabel}"? Changes will apply when you click Save Locations.`}
+        confirmLabel="Remove Location"
+        onConfirm={confirmRemoveRow}
+        onCancel={() => setPendingRemoveIdx(null)}
+      />
+    </>
   );
 }
 
@@ -976,8 +1292,16 @@ function EquipmentEditorInner({
     }))
   );
   const [error, setError] = useState("");
+  const [pendingRemoveIdx, setPendingRemoveIdx] = useState(null);
+
+  const hasChanges =
+    JSON.stringify(rows.map(normalizeEquipmentRow)) !==
+    JSON.stringify((initialEquipment || []).map(normalizeEquipmentRow));
+
+  const canAddRow = rows.every((r) => r.equipment_name.trim() !== "");
 
   const addRow = () => {
+    if (!canAddRow) return;
     setRows((prev) => [
       ...prev,
       { equipment_type: "CAMERA", equipment_name: "", quantity: "1", notes: "" },
@@ -991,12 +1315,23 @@ function EquipmentEditorInner({
   };
 
   const removeRow = (idx) => {
+    const targetRow = rows[idx];
+    if (targetRow && hasEquipmentValue(targetRow)) {
+      setPendingRemoveIdx(idx);
+      return;
+    }
     setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const confirmRemoveRow = () => {
+    if (pendingRemoveIdx === null) return;
+    setRows((prev) => prev.filter((_, i) => i !== pendingRemoveIdx));
+    setPendingRemoveIdx(null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isReadOnly || isSubmitting) return;
+    if (isReadOnly || isSubmitting || !hasChanges) return;
 
     for (let i = 0; i < rows.length; i += 1) {
       if (!rows[i].equipment_name.trim()) {
@@ -1026,17 +1361,26 @@ function EquipmentEditorInner({
     }
   };
 
+  const pendingEquipment =
+    pendingRemoveIdx !== null ? rows[pendingRemoveIdx] : null;
+  const pendingEquipmentLabel =
+    pendingEquipment?.equipment_name?.trim() ||
+    (pendingRemoveIdx !== null ? `Item #${pendingRemoveIdx + 1}` : "");
+
   return (
-    <ModalShell
-      title={`Equipment Requirements — Day ${dayNumber}`}
-      subtitle="Manage camera, lens, lighting, sound, and special gear requirements."
-      isSubmitting={isSubmitting}
-      isReadOnly={isReadOnly}
-      error={error}
-      onClose={onClose}
-      onSave={handleSubmit}
-      saveLabel="Save Equipment"
-    >
+    <>
+      <ModalShell
+        title={`Equipment Requirements — Day ${dayNumber}`}
+        subtitle="Manage camera, lens, lighting, sound, and special gear requirements."
+        isSubmitting={isSubmitting}
+        isReadOnly={isReadOnly}
+        hasChanges={hasChanges}
+        isOverlayOpen={pendingRemoveIdx !== null}
+        error={error}
+        onClose={onClose}
+        onSave={handleSubmit}
+        saveLabel="Save Equipment"
+      >
       {rows.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
           No equipment requirements added yet.
@@ -1136,16 +1480,25 @@ function EquipmentEditorInner({
       )}
 
       {!isReadOnly && (
-        <button
-          type="button"
+        <AddRowButton
+          label="Add Equipment"
+          disabled={isSubmitting || !canAddRow}
+          disabledTitle="Enter an equipment name before adding another item"
           onClick={addRow}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.06] px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
-        >
-          <Plus size={14} />
-          <span>Add Equipment</span>
-        </button>
+        />
       )}
     </ModalShell>
+
+      <RemoveRowConfirmModal
+        isOpen={pendingRemoveIdx !== null}
+        title={`Remove ${pendingEquipmentLabel}?`}
+        subtitle={`Remove from Day ${dayNumber}`}
+        description={`Are you sure you want to remove "${pendingEquipmentLabel}"? Changes will apply when you click Save Equipment.`}
+        confirmLabel="Remove Item"
+        onConfirm={confirmRemoveRow}
+        onCancel={() => setPendingRemoveIdx(null)}
+      />
+    </>
   );
 }
 
