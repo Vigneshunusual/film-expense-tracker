@@ -8,22 +8,29 @@ import {
   addDayDepartment,
   addDayDepartmentSubcategory,
   addExtensionShootingDays,
+  applyExtensionImpact,
+  bulkRepeatEstimateItem,
   createEstimateItem,
+  createPeriodCost,
   createProductionCustomSubcategory,
   createSchedule,
   createScheduleCustomDepartment,
   createSharedCost,
   deleteDayDepartmentSubcategory,
   deleteEstimateItem,
+  deletePeriodCost,
   deleteSchedule,
   deleteSharedCost,
   deleteShootingDay,
+  extendPeriodCost,
   getDayDepartmentEstimate,
+  getPeriodCostDetail,
   getScheduleDetail,
   getScheduleEstimateSummary,
   getScheduleLibrary,
   getShootingDayDetail,
   listAvailableScheduleDepartments,
+  listPeriodCosts,
   listProductionCustomSubcategories,
   listProductionSchedules,
   listScheduleRevisions,
@@ -32,6 +39,7 @@ import {
   saveDayDepartmentEstimate,
   scheduleKeys,
   updateEstimateItem,
+  updatePeriodCost,
   updateSchedule,
   updateSharedCost,
   updateShootingDay,
@@ -63,6 +71,10 @@ async function invalidateScheduleTotals(
 
     queryClient.invalidateQueries({
       queryKey: scheduleKeys.revisions(productionId, scheduleId),
+    }),
+
+    queryClient.invalidateQueries({
+      queryKey: scheduleKeys.periodCosts(productionId, scheduleId),
     }),
   ];
 
@@ -369,6 +381,7 @@ export function useScheduleRevisions(
     shootingDayId,
     dayDepartmentId,
     estimateItemId,
+    periodCostId,
     enabled = true,
   } = {}
 ) {
@@ -389,6 +402,11 @@ export function useScheduleRevisions(
     estimateItemId:
       estimateItemId != null
         ? Number(estimateItemId)
+        : undefined,
+
+    periodCostId:
+      periodCostId != null
+        ? Number(periodCostId)
         : undefined,
   };
 
@@ -1157,6 +1175,274 @@ export function useDeleteSharedCost(
           did
         ),
       ]);
+    },
+  });
+}
+
+// =========================================
+// BULK REPEAT ESTIMATE ITEM (WORKFLOW A & B)
+// =========================================
+
+export function useBulkRepeatEstimateItem(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: (payload) =>
+      bulkRepeatEstimateItem(pid, sid, payload),
+
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["schedules", "day-detail", pid, sid],
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: [
+            "schedules",
+            "day-department-estimate",
+            pid,
+            sid,
+          ],
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+// =========================================
+// PRODUCTION PERIOD & ONE-TIME COSTS
+// =========================================
+
+export function usePeriodCosts(
+  productionId,
+  scheduleId,
+  { enabled = true } = {}
+) {
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+
+  return useQuery({
+    queryKey: scheduleKeys.periodCosts(pid, sid),
+
+    queryFn: ({ signal }) =>
+      listPeriodCosts(pid, sid, { signal }),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0,
+  });
+}
+
+export function usePeriodCostDetail(
+  productionId,
+  scheduleId,
+  periodCostId,
+  { enabled = true } = {}
+) {
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const pcId = Number(periodCostId);
+
+  return useQuery({
+    queryKey: scheduleKeys.periodCostDetail(pid, sid, pcId),
+
+    queryFn: ({ signal }) =>
+      getPeriodCostDetail(pid, sid, pcId, { signal }),
+
+    enabled:
+      Boolean(enabled) &&
+      Number.isFinite(pid) &&
+      pid > 0 &&
+      Number.isFinite(sid) &&
+      sid > 0 &&
+      Number.isFinite(pcId) &&
+      pcId > 0,
+  });
+}
+
+export function useCreatePeriodCost(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: (payload) =>
+      createPeriodCost(pid, sid, payload),
+
+    onSuccess: async () => {
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
+    },
+  });
+}
+
+export function useUpdatePeriodCost(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: ({ periodCostId, payload }) =>
+      updatePeriodCost(
+        pid,
+        sid,
+        Number(periodCostId),
+        payload
+      ),
+
+    onSuccess: async (_, variables) => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.periodCostDetail(
+            pid,
+            sid,
+            Number(variables.periodCostId)
+          ),
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+export function useDeletePeriodCost(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: ({ periodCostId, reason = "" }) =>
+      deletePeriodCost(
+        pid,
+        sid,
+        Number(periodCostId),
+        { reason }
+      ),
+
+    onSuccess: async (_, variables) => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.periodCostDetail(
+            pid,
+            sid,
+            Number(variables.periodCostId)
+          ),
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+export function useExtendPeriodCost(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: ({ periodCostId, payload }) =>
+      extendPeriodCost(
+        pid,
+        sid,
+        Number(periodCostId),
+        payload
+      ),
+
+    onSuccess: async (_, variables) => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: scheduleKeys.periodCostDetail(
+            pid,
+            sid,
+            Number(variables.periodCostId)
+          ),
+        }),
+
+        invalidateScheduleTotals(
+          queryClient,
+          pid,
+          sid,
+          did
+        ),
+      ]);
+    },
+  });
+}
+
+export function useApplyExtensionImpact(
+  productionId,
+  scheduleId,
+  dayId = null
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = dayId != null ? Number(dayId) : null;
+
+  return useMutation({
+    mutationFn: (payload) =>
+      applyExtensionImpact(pid, sid, payload),
+
+    onSuccess: async () => {
+      await invalidateScheduleTotals(
+        queryClient,
+        pid,
+        sid,
+        did
+      );
     },
   });
 }
