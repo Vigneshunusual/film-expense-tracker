@@ -4885,3 +4885,314 @@ class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
             Decimal(str(summary_after_day_del["summary"]["revised_estimate"])),
             Decimal("40000.00"),
         )
+
+
+class Phase2BulkRepeatEstimateTests(ScheduleModuleAPITestBase):
+    """
+    Phase 2 regression tests verifying atomic bulk creation of independent
+    day-level ScheduleEstimateItem rows across multiple shooting days
+    (explicit shooting_day_ids or starting_day_id + repeat_count).
+    """
+
+    def _bulk_repeat_url(self, prod_id, sched_id):
+        return self._schedules_url(prod_id, f"{sched_id}/items/bulk-repeat/")
+
+    def test_bulk_repeat_explicit_days_creates_independent_editable_items(self):
+        self.client.force_authenticate(user=self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Bulk Explicit Sked", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        d3_id = sched["days"][2]["id"]
+
+        budget_count_before = DepartmentBudget.objects.filter(
+            production=self.leo
+        ).count()
+
+        res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Sony FX6 Camera",
+                "calculation_mode": "DAYS_RATE",
+                "quantity": "1.00",
+                "unit": "day",
+                "rate": "5000.00",
+                "shooting_day_ids": [d1_id, d3_id],
+                "reason": "Camera needed on Day 1 and Day 3",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["created_count"], 2)
+        self.assertEqual(
+            Decimal(str(res.data["per_day_estimated_amount"])), Decimal("5000.00")
+        )
+        self.assertEqual(
+            Decimal(str(res.data["total_created_amount"])), Decimal("10000.00")
+        )
+        self.assertEqual(
+            Decimal(str(res.data["shooting_days_estimated_total"])), Decimal("10000.00")
+        )
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.leo).count(),
+            budget_count_before,
+        )
+        self.assertEqual(ScheduleSharedCost.objects.filter(schedule_id=sid).count(), 0)
+
+        # Day 2 stays empty
+        detail = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(Decimal(str(detail["days"][1]["estimated_total"])), Decimal("0.00"))
+
+        d1_item = res.data["created_items"][0]
+        d3_item = res.data["created_items"][1]
+
+        # Independently edit Day 3 item without touching Day 1
+        upd_d3 = self.client.patch(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d3_id}/departments/{d3_item['day_department_id']}/items/{d3_item['id']}/",
+            ),
+            {"rate": "6500.00", "reason": "Extra lens package on Day 3"},
+            format="json",
+        )
+        self.assertEqual(upd_d3.status_code, status.HTTP_200_OK)
+
+        # Independently delete Day 1 item -> original recovery retains 5,000 + Day 3 orig 5,000
+        del_d1 = self.client.delete(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{d1_item['day_department_id']}/items/{d1_item['id']}/",
+            ),
+            {"reason": "Cancelled Day 1 rental"},
+            format="json",
+        )
+        self.assertEqual(del_d1.status_code, status.HTTP_200_OK)
+
+        summary = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertFalse(summary["summary"]["has_ambiguous_history"])
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_original_estimate"])),
+            Decimal("10000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_revised_estimate"])),
+            Decimal("6500.00"),
+        )
+
+    def test_bulk_repeat_range_skips_cancelled_days_and_supports_multicomponent_and_zero(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Range Repeat Sked", "planned_days_count": 4, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        d3_id = sched["days"][2]["id"]
+
+        # Cancel Day 2 so Day 1 + repeat_count=2 selects [Day 1, Day 3]
+        self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d2_id}/"),
+            {"status": "CANCELLED"},
+            format="json",
+        )
+
+        # Repeat MULTI_COMPONENT using unmaterialized built-in dept + custom subcategory name
+        res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "department_template_id": self.unmat_tmpl.id,
+                "custom_subcategory_name": "Daily Rigging Crew",
+                "item_name": "Head Rigger",
+                "calculation_mode": "MULTI_COMPONENT",
+                "base_mode": "DAYS_RATE",
+                "quantity": "1.00",
+                "rate": "3000.00",
+                "components": [
+                    {"component_type": "BATTA", "label": "Daily Batta", "amount": "500.00"},
+                ],
+                "starting_day_id": d1_id,
+                "repeat_count": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["created_count"], 2)
+        self.assertEqual(
+            [row["shooting_day_id"] for row in res.data["created_items"]],
+            [d1_id, d3_id],
+        )
+        self.assertEqual(
+            Decimal(str(res.data["per_day_estimated_amount"])), Decimal("3500.00")
+        )
+        self.assertEqual(
+            Decimal(str(res.data["total_created_amount"])), Decimal("7000.00")
+        )
+
+        # Confirm revisions & components were created on every repeated day
+        for row in res.data["created_items"]:
+            rev = ScheduleEstimateRevision.objects.get(
+                estimate_item_id=row["id"],
+                action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            )
+            self.assertEqual(rev.new_amount, Decimal("3500.00"))
+            self.assertEqual(len(rev.new_state["components"]), 1)
+
+        # Zero-value repeat also creates ITEM_CREATED revisions cleanly
+        zero_res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Zero Placeholder Item",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "0.00",
+                "shooting_day_ids": [d1_id, d3_id],
+            },
+            format="json",
+        )
+        self.assertEqual(zero_res.status_code, status.HTTP_201_CREATED)
+        for row in zero_res.data["created_items"]:
+            self.assertEqual(
+                ScheduleEstimateRevision.objects.filter(
+                    estimate_item_id=row["id"],
+                    action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+                ).count(),
+                1,
+            )
+
+    def test_bulk_repeat_validation_atomicity_and_permissions(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Bulk Guard Sked", "planned_days_count": 2, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+
+        # Cancel Day 2 -> explicit selection containing cancelled day rolls back / rejects
+        self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d2_id}/"),
+            {"status": "CANCELLED"},
+            format="json",
+        )
+        cancelled_res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Bad Cancelled Repeat",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "1000.00",
+                "shooting_day_ids": [d1_id, d2_id],
+            },
+            format="json",
+        )
+        self.assertEqual(cancelled_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            ScheduleDayDepartment.objects.filter(shooting_day__schedule_id=sid).count(),
+            0,
+        )
+
+        # Insufficient active days in range rejected
+        short_res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Too Many Days",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "1000.00",
+                "starting_day_id": d1_id,
+                "repeat_count": 3,
+            },
+            format="json",
+        )
+        self.assertEqual(short_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Missing rate rolls back atomically (no partial day departments created)
+        bad_calc = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Missing Rate",
+                "calculation_mode": "DAYS_RATE",
+                "quantity": "1.00",
+                "shooting_day_ids": [d1_id],
+            },
+            format="json",
+        )
+        self.assertEqual(bad_calc.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            ScheduleDayDepartment.objects.filter(shooting_day__schedule_id=sid).count(),
+            0,
+        )
+
+        # Accountant blocked (403), Outsider blocked (404), COMPLETED schedule blocked (400)
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "production_department_id": self.leo_camera_dept.id,
+                    "subcategory_template_id": self.cam_hire_tmpl.id,
+                    "item_name": "Acct",
+                    "calculation_mode": "FIXED",
+                    "fixed_amount": "100.00",
+                    "shooting_day_ids": [d1_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.client.force_authenticate(user=self.outsider)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "production_department_id": self.leo_camera_dept.id,
+                    "subcategory_template_id": self.cam_hire_tmpl.id,
+                    "item_name": "Outsider",
+                    "calculation_mode": "FIXED",
+                    "fixed_amount": "100.00",
+                    "shooting_day_ids": [d1_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+        self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"status": "COMPLETED"},
+            format="json",
+        )
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "production_department_id": self.leo_camera_dept.id,
+                    "subcategory_template_id": self.cam_hire_tmpl.id,
+                    "item_name": "Completed Locked",
+                    "calculation_mode": "FIXED",
+                    "fixed_amount": "100.00",
+                    "shooting_day_ids": [d1_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )

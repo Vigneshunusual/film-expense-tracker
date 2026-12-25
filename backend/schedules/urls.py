@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     ApplyExtensionImpactView,
     AvailableScheduleDepartmentsView,
+    BulkRepeatEstimateItemView,
     DayDepartmentEstimateView,
     DayDepartmentSubcategoryDetailView,
     DayDepartmentSubcategoryListCreateView,
@@ -113,6 +114,11 @@ urlpatterns = [
         "<int:schedule_id>/days/<int:day_id>/departments/<int:day_dept_id>/items/<int:item_id>/",
         EstimateItemDetailView.as_view(),
         name="estimate-item-detail",
+    ),
+    path(
+        "<int:schedule_id>/items/bulk-repeat/",
+        BulkRepeatEstimateItemView.as_view(),
+        name="estimate-item-bulk-repeat",
     ),
     path(
         "<int:schedule_id>/shared-costs/",

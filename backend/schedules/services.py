@@ -4002,6 +4002,219 @@ def delete_estimate_item(
     )
 
 
+def _resolve_repeat_target_days(schedule, payload):
+    """
+    Resolve active (non-cancelled) ShootingDays for bulk repeat from either:
+    - explicit shooting_day_ids, OR
+    - starting_day_id + repeat_count (next N active days from starting_day inclusive).
+    """
+    raw_day_ids = payload.get("shooting_day_ids")
+    starting_day_id = payload.get("starting_day_id")
+    repeat_count = payload.get("repeat_count")
+
+    has_explicit_ids = raw_day_ids is not None
+    has_range_inputs = starting_day_id is not None or repeat_count is not None
+
+    if has_explicit_ids and has_range_inputs:
+        raise _validation_error(
+            "Provide either shooting_day_ids or (starting_day_id and repeat_count), not both.",
+            code="AMBIGUOUS_DAY_SELECTION",
+            field="shooting_day_ids",
+        )
+
+    if not has_explicit_ids and not has_range_inputs:
+        raise _validation_error(
+            "Select shooting_day_ids or provide starting_day_id and repeat_count.",
+            code="SHOOTING_DAYS_REQUIRED",
+            field="shooting_day_ids",
+        )
+
+    if has_explicit_ids:
+        day_ids = list(raw_day_ids or [])
+        if not day_ids:
+            raise _validation_error(
+                "Select at least one shooting day.",
+                code="SHOOTING_DAYS_REQUIRED",
+                field="shooting_day_ids",
+            )
+        if len(day_ids) != len(set(day_ids)):
+            raise _validation_error(
+                "Duplicate shooting days are not allowed.",
+                code="DUPLICATE_SHOOTING_DAY",
+                field="shooting_day_ids",
+            )
+        days = list(
+            ShootingDay.objects.select_for_update()
+            .filter(schedule=schedule, pk__in=day_ids)
+            .order_by("day_number", "id")
+        )
+        if len(days) != len(day_ids):
+            raise _validation_error(
+                "One or more selected shooting days do not belong to this schedule.",
+                code="INVALID_SHOOTING_DAY",
+                field="shooting_day_ids",
+            )
+        for day in days:
+            _ensure_day_writable(day)
+        return days
+
+    if starting_day_id is None or repeat_count is None:
+        raise _validation_error(
+            "Provide both starting_day_id and repeat_count together.",
+            code="INCOMPLETE_DAY_RANGE",
+            field="starting_day_id" if starting_day_id is None else "repeat_count",
+        )
+
+    start_day = (
+        ShootingDay.objects.select_for_update()
+        .filter(schedule=schedule, pk=starting_day_id)
+        .first()
+    )
+    if start_day is None:
+        raise _validation_error(
+            "Starting shooting day does not belong to this schedule.",
+            code="INVALID_SHOOTING_DAY",
+            field="starting_day_id",
+        )
+    _ensure_day_writable(start_day)
+
+    days = list(
+        ShootingDay.objects.select_for_update()
+        .filter(
+            schedule=schedule,
+            day_number__gte=start_day.day_number,
+        )
+        .exclude(status=ShootingDay.Status.CANCELLED)
+        .order_by("day_number", "id")[:repeat_count]
+    )
+    if len(days) < repeat_count:
+        raise _validation_error(
+            f"Only {len(days)} active shooting day(s) available starting from "
+            f"Day {start_day.day_number}, requested {repeat_count}.",
+            code="INSUFFICIENT_ACTIVE_DAYS",
+            field="repeat_count",
+        )
+    return days
+
+
+@transaction.atomic
+def bulk_repeat_estimate_item(
+    production_id,
+    schedule_id,
+    organization,
+    *,
+    payload,
+    reason="",
+    user=None,
+):
+    """
+    Create independent daily ScheduleEstimateItem records across multiple
+    active shooting days using the same department, subcategory, calculation
+    mode, and rate/amount inputs (creating separate ITEM_CREATED revisions per day).
+
+    Distinct from ScheduleSharedCost: each created day item is independent and
+    can be edited or deleted individually without affecting sibling days.
+    """
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    days = _resolve_repeat_target_days(schedule, payload)
+    prod_dept, subcat_tmpl, custom_subcat = (
+        _resolve_schedule_department_and_subcategory_targets(
+            production,
+            schedule,
+            payload,
+            user=user,
+        )
+    )
+
+    explicit_sort_order = payload.get("sort_order")
+    created_items = []
+    per_day_estimated_amount = ZERO
+    total_created_amount = ZERO
+
+    for day in days:
+        day_dept, _ = _get_or_create_day_department(
+            day,
+            production_department=prod_dept,
+        )
+        sub_obj = _get_or_create_day_subcategory(
+            day_dept,
+            subcategory_template=subcat_tmpl,
+            custom_subcategory=custom_subcat,
+        )
+        if explicit_sort_order is not None:
+            sort_order = explicit_sort_order
+        else:
+            max_sort = (
+                ScheduleEstimateItem.objects.filter(subcategory=sub_obj).aggregate(
+                    m=Max("sort_order")
+                )["m"]
+                or 0
+            )
+            sort_order = max_sort + 10
+
+        item_obj = _create_item_and_revision(
+            production=production,
+            schedule=schedule,
+            day=day,
+            day_dept=day_dept,
+            sub_obj=sub_obj,
+            item_payload=payload,
+            sort_order=sort_order,
+            reason=reason or "Repeated across multiple shooting days",
+            user=user,
+        )
+        per_day_estimated_amount = item_obj.estimated_amount
+        total_created_amount = (total_created_amount + item_obj.estimated_amount).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+        created_items.append(
+            {
+                "id": item_obj.id,
+                "shooting_day_id": day.id,
+                "day_number": day.day_number,
+                "shoot_date": day.shoot_date,
+                "day_department_id": day_dept.id,
+                "subcategory_id": sub_obj.id,
+                "item_name": item_obj.item_name,
+                "calculation_mode": item_obj.calculation_mode,
+                "base_mode": item_obj.base_mode,
+                "quantity": item_obj.quantity,
+                "unit": item_obj.unit,
+                "rate": item_obj.rate,
+                "fixed_amount": item_obj.fixed_amount,
+                "base_amount": item_obj.base_amount,
+                "components_total": item_obj.components_total,
+                "estimated_amount": item_obj.estimated_amount,
+                "original_estimated_amount": item_obj.original_estimated_amount,
+                "is_extension_cost": item_obj.is_extension_cost,
+            }
+        )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+    metrics = _compute_schedule_metrics(schedule)
+
+    return {
+        "created_count": len(created_items),
+        "production_department_id": prod_dept.id,
+        "department_name": prod_dept.effective_name,
+        "subcategory_name": (
+            subcat_tmpl.name if subcat_tmpl is not None else custom_subcat.name
+        ),
+        "per_day_estimated_amount": per_day_estimated_amount,
+        "total_created_amount": total_created_amount,
+        "created_items": created_items,
+        "shooting_days_estimated_total": metrics["shooting_days_estimated_total"],
+        "period_costs_total": metrics["period_costs_total"],
+        "estimated_total": metrics["estimated_total"],
+    }
+
+
 # ============================================================
 # SHARED COSTS & ALLOCATION SYNC (ANTI-DOUBLE-COUNTING)
 # ============================================================
@@ -4241,25 +4454,29 @@ def _compute_equal_split_allocations(total_amount, days):
     return allocations
 
 
-def _get_or_create_day_subcategory_for_shared_cost(day_dept, shared_cost):
-    if shared_cost.subcategory_template_id is not None:
+def _get_or_create_day_subcategory(
+    day_dept,
+    *,
+    subcategory_template=None,
+    custom_subcategory=None,
+):
+    if subcategory_template is not None:
         sub = ScheduleSubcategory.objects.filter(
             day_department=day_dept,
-            subcategory_template_id=shared_cost.subcategory_template_id,
+            subcategory_template=subcategory_template,
         ).first()
         if sub is not None:
             return sub
-        tmpl = shared_cost.subcategory_template
         return ScheduleSubcategory.objects.create(
             day_department=day_dept,
-            subcategory_template=tmpl,
+            subcategory_template=subcategory_template,
             custom_subcategory=None,
-            name=tmpl.name,
-            code=tmpl.code,
-            sort_order=tmpl.sort_order,
+            name=subcategory_template.name,
+            code=subcategory_template.code,
+            sort_order=subcategory_template.sort_order,
         )
 
-    csub = shared_cost.custom_subcategory
+    csub = custom_subcategory
     sub = ScheduleSubcategory.objects.filter(
         day_department=day_dept,
         custom_subcategory=csub,
@@ -4290,6 +4507,14 @@ def _get_or_create_day_subcategory_for_shared_cost(day_dept, shared_cost):
         name=csub.name,
         code="",
         sort_order=max(csub.sort_order, max_order + 10),
+    )
+
+
+def _get_or_create_day_subcategory_for_shared_cost(day_dept, shared_cost):
+    return _get_or_create_day_subcategory(
+        day_dept,
+        subcategory_template=shared_cost.subcategory_template,
+        custom_subcategory=shared_cost.custom_subcategory,
     )
 
 

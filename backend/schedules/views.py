@@ -12,6 +12,8 @@ from .serializers import (
     ApplyExtensionImpactOutputSerializer,
     ApplyExtensionImpactSerializer,
     AvailableScheduleDepartmentSerializer,
+    BulkRepeatEstimateItemOutputSerializer,
+    BulkRepeatEstimateItemSerializer,
     DayDepartmentEstimateOutputSerializer,
     DayDepartmentSubcategoryListOutputSerializer,
     DaySubcategoryCreateSerializer,
@@ -48,6 +50,7 @@ from .services import (
     add_subcategory_to_day_department,
     apply_extension_impact,
     archive_schedule,
+    bulk_repeat_estimate_item,
     create_estimate_item,
     create_period_cost,
     create_production_custom_subcategory,
@@ -739,6 +742,33 @@ class EstimateItemDetailView(APIView):
         )
         out = DayDepartmentEstimateOutputSerializer(data)
         return Response(out.data, status=status.HTTP_200_OK)
+
+
+class BulkRepeatEstimateItemView(APIView):
+    """
+    POST: Create independent daily ScheduleEstimateItem records across multiple
+    active shooting days (explicit shooting_day_ids or starting_day_id + repeat_count).
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def post(self, request, production_id, schedule_id):
+        organization = _get_request_organization(request)
+        serializer = BulkRepeatEstimateItemSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        payload = dict(serializer.validated_data)
+        reason = payload.pop("reason", "")
+        data = bulk_repeat_estimate_item(
+            production_id,
+            schedule_id,
+            organization,
+            payload=payload,
+            reason=reason,
+            user=request.user,
+        )
+        out = BulkRepeatEstimateItemOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_201_CREATED)
 
 
 # ============================================================

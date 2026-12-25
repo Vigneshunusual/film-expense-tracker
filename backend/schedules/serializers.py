@@ -617,6 +617,124 @@ class SingleEstimateItemCreateSerializer(EstimateItemInputSerializer):
     )
 
 
+class BulkRepeatEstimateItemSerializer(
+    _DepartmentTargetValidationMixin,
+    SingleEstimateItemCreateSerializer,
+):
+    """
+    Create independent daily estimate items across multiple shooting days
+    using either explicit shooting_day_ids or (starting_day_id + repeat_count).
+    """
+
+    require_department_target = True
+
+    production_department_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    department_template_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    subcategory_template_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    shooting_day_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    starting_day_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    repeat_count = serializers.IntegerField(
+        min_value=1,
+        max_value=100,
+        required=False,
+        allow_null=True,
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        has_ids = "shooting_day_ids" in attrs and attrs.get("shooting_day_ids") is not None
+        has_start = attrs.get("starting_day_id") is not None
+        has_count = attrs.get("repeat_count") is not None
+        has_range = has_start or has_count
+
+        if has_ids and has_range:
+            raise serializers.ValidationError(
+                {
+                    "shooting_day_ids": [
+                        "Provide either shooting_day_ids or (starting_day_id and repeat_count), not both."
+                    ]
+                },
+                code="AMBIGUOUS_DAY_SELECTION",
+            )
+        if not has_ids and not has_range:
+            raise serializers.ValidationError(
+                {
+                    "shooting_day_ids": [
+                        "Select shooting_day_ids or provide starting_day_id and repeat_count."
+                    ]
+                },
+                code="SHOOTING_DAYS_REQUIRED",
+            )
+        if has_ids and not attrs.get("shooting_day_ids"):
+            raise serializers.ValidationError(
+                {"shooting_day_ids": ["Select at least one shooting day."]},
+                code="SHOOTING_DAYS_REQUIRED",
+            )
+        if has_range and not (has_start and has_count):
+            missing = "starting_day_id" if not has_start else "repeat_count"
+            raise serializers.ValidationError(
+                {missing: ["Provide both starting_day_id and repeat_count together."]},
+                code="INCOMPLETE_DAY_RANGE",
+            )
+        return attrs
+
+
+class BulkRepeatCreatedItemOutputSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    shooting_day_id = serializers.IntegerField()
+    day_number = serializers.IntegerField()
+    shoot_date = serializers.DateField(allow_null=True)
+    day_department_id = serializers.IntegerField()
+    subcategory_id = serializers.IntegerField()
+    item_name = serializers.CharField()
+    calculation_mode = serializers.CharField()
+    base_mode = serializers.CharField(allow_null=True)
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+    unit = serializers.CharField(allow_blank=True)
+    rate = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    fixed_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    base_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    components_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    original_estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    is_extension_cost = serializers.BooleanField()
+
+
+class BulkRepeatEstimateItemOutputSerializer(serializers.Serializer):
+    created_count = serializers.IntegerField()
+    production_department_id = serializers.IntegerField()
+    department_name = serializers.CharField()
+    subcategory_name = serializers.CharField()
+    per_day_estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    total_created_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    created_items = BulkRepeatCreatedItemOutputSerializer(many=True)
+    shooting_days_estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+
+
 class SingleEstimateItemUpdateSerializer(serializers.Serializer):
     subcategory_id = serializers.IntegerField(required=False, allow_null=True)
     group_label = serializers.CharField(max_length=100, required=False, allow_blank=True)
