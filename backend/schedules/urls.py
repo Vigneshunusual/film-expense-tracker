@@ -7,6 +7,8 @@ from .views import (
     DayDepartmentSubcategoryListCreateView,
     EstimateItemCreateView,
     EstimateItemDetailView,
+    PeriodCostDetailView,
+    PeriodCostListCreateView,
     ProductionCustomSubcategoryDetailView,
     ProductionCustomSubcategoryListCreateView,
     ProductionScheduleListCreateView,
@@ -119,6 +121,16 @@ urlpatterns = [
         "<int:schedule_id>/shared-costs/<int:shared_cost_id>/",
         SharedCostDetailView.as_view(),
         name="shared-cost-detail",
+    ),
+    path(
+        "<int:schedule_id>/period-costs/",
+        PeriodCostListCreateView.as_view(),
+        name="period-cost-list-create",
+    ),
+    path(
+        "<int:schedule_id>/period-costs/<int:period_cost_id>/",
+        PeriodCostDetailView.as_view(),
+        name="period-cost-detail",
     ),
     path(
         "<int:schedule_id>/revisions/",

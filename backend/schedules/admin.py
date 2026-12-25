@@ -7,6 +7,8 @@ from .models import (
     ScheduleEstimateItem,
     ScheduleEstimateItemComponent,
     ScheduleEstimateRevision,
+    SchedulePeriodCost,
+    SchedulePeriodCostComponent,
     ScheduleSharedCost,
     ScheduleSharedCostAllocation,
     ScheduleSubcategory,
@@ -272,6 +274,46 @@ class ScheduleSharedCostAllocationAdmin(admin.ModelAdmin):
     ordering = ("shared_cost", "shooting_day__day_number", "id")
 
 
+@admin.register(SchedulePeriodCost)
+class SchedulePeriodCostAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "schedule",
+        "production_department",
+        "item_name",
+        "period_type",
+        "calculation_mode",
+        "estimated_amount",
+        "original_estimated_amount",
+        "is_active",
+    )
+    list_filter = ("period_type", "calculation_mode", "is_active")
+    search_fields = (
+        "item_name",
+        "group_label",
+        "notes",
+        "production_department__name",
+        "production_department__department_template__name",
+    )
+    ordering = ("schedule", "sort_order", "id")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(SchedulePeriodCostComponent)
+class SchedulePeriodCostComponentAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "period_cost",
+        "component_type",
+        "label",
+        "amount",
+        "sort_order",
+    )
+    list_filter = ("component_type",)
+    search_fields = ("label",)
+    ordering = ("period_cost", "sort_order", "id")
+
+
 @admin.register(ScheduleEstimateRevision)
 class ScheduleEstimateRevisionAdmin(admin.ModelAdmin):
     list_display = (
@@ -302,6 +344,8 @@ class ScheduleEstimateRevisionAdmin(admin.ModelAdmin):
         "day_department",
         "estimate_item",
         "estimate_item_id_snapshot",
+        "period_cost",
+        "period_cost_id_snapshot",
         "department_name_snapshot",
         "subcategory_name_snapshot",
         "item_name_snapshot",

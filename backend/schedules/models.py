@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models        #Used to create Django database models.
-from django.db.models import Q    #Creates database conditions.
+from django.db.models import F, Q  #Creates database conditions.
 from django.db.models.functions import Lower, Trim
 
 from budgets.models import build_unique_budget_code
@@ -1361,6 +1361,304 @@ class ScheduleEstimateItemComponent(models.Model):
         return f"{self.estimate_item_id} - {self.label}: {self.amount}"
 
 
+class SchedulePeriodCost(models.Model):
+    """
+    Schedule-level production period or one-time estimate cost not tied to a
+    specific ShootingDay (e.g., software subscriptions, licences, office rent,
+    calendar-range equipment rentals, or negotiated vendor packages).
+
+    Uses Option A ProductionCustomDepartment identity without DepartmentBudget
+    dependency and shares the authoritative 6-mode calculation structure.
+    """
+
+    class PeriodType(models.TextChoices):
+        FIXED_SUBSCRIPTION = "FIXED_SUBSCRIPTION", "Fixed Subscription"
+        MONTHLY_SUBSCRIPTION = "MONTHLY_SUBSCRIPTION", "Monthly Subscription"
+        ANNUAL_SUBSCRIPTION = "ANNUAL_SUBSCRIPTION", "Annual Subscription"
+        ONE_TIME_LICENCE = "ONE_TIME_LICENCE", "One-Time Licence"
+        DATE_RANGE_RENTAL = "DATE_RANGE_RENTAL", "Date-Range Rental"
+        NEGOTIATED_PACKAGE = "NEGOTIATED_PACKAGE", "Negotiated Package"
+        OTHER = "OTHER", "Other Production Cost"
+
+    schedule = models.ForeignKey(
+        Schedule,
+        on_delete=models.CASCADE,
+        related_name="period_costs",
+    )
+    production_department = models.ForeignKey(
+        "budgets.ProductionCustomDepartment",
+        on_delete=models.PROTECT,
+        related_name="schedule_period_costs",
+    )
+    subcategory_template = models.ForeignKey(
+        ScheduleSubcategoryTemplate,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="schedule_period_costs",
+    )
+    custom_subcategory = models.ForeignKey(
+        ScheduleCustomSubcategory,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="schedule_period_costs",
+    )
+    item_name = models.CharField(max_length=200)
+    group_label = models.CharField(max_length=100, blank=True, default="")
+    period_type = models.CharField(
+        max_length=30,
+        choices=PeriodType.choices,
+        default=PeriodType.ONE_TIME_LICENCE,
+    )
+    period_start_date = models.DateField(null=True, blank=True)
+    period_end_date = models.DateField(null=True, blank=True)
+    calculation_mode = models.CharField(
+        max_length=25,
+        choices=ScheduleEstimateItem.CalculationMode.choices,
+        default=ScheduleEstimateItem.CalculationMode.FIXED,
+    )
+    base_mode = models.CharField(
+        max_length=25,
+        choices=ScheduleEstimateItem.BaseMode.choices,
+        null=True,
+        blank=True,
+    )
+    quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    unit = models.CharField(max_length=40, blank=True, default="")
+    rate = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    fixed_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    base_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    components_total = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    estimated_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    original_estimated_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    notes = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_schedule_period_costs",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_schedule_period_costs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        subcategory_template__isnull=False,
+                        custom_subcategory__isnull=True,
+                    )
+                    | Q(
+                        subcategory_template__isnull=True,
+                        custom_subcategory__isnull=False,
+                    )
+                ),
+                name="sched_period_cost_single_subcat",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(period_start_date__isnull=True)
+                    | Q(period_end_date__isnull=True)
+                    | Q(period_end_date__gte=F("period_start_date"))
+                ),
+                name="sched_period_cost_valid_dates",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity__isnull=True) | Q(quantity__gte=0),
+                name="sched_period_qty_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(rate__isnull=True) | Q(rate__gte=0),
+                name="sched_period_rate_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(fixed_amount__isnull=True) | Q(fixed_amount__gte=0),
+                name="sched_period_fixed_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(base_amount__gte=0),
+                name="sched_period_base_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(components_total__gte=0),
+                name="sched_period_comps_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(estimated_amount__gte=0),
+                name="sched_period_est_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(original_estimated_amount__gte=0),
+                name="sched_period_orig_est_non_negative",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        self.item_name = (self.item_name or "").strip()
+        _require_text(self.item_name, "item_name", "Period cost item name")
+
+        if not self.schedule_id:
+            raise ValidationError({"schedule": "A schedule is required."})
+
+        if not self.production_department_id:
+            raise ValidationError({
+                "production_department": "A production department is required."
+            })
+
+        if (
+            self.production_department.production_id
+            != self.schedule.production_id
+        ):
+            raise ValidationError({
+                "production_department": (
+                    "Selected department does not belong to this schedule's production."
+                )
+            })
+
+        has_template = self.subcategory_template_id is not None
+        has_custom = self.custom_subcategory_id is not None
+
+        if has_template == has_custom:
+            raise ValidationError(
+                "Provide either subcategory_template or custom_subcategory, not both."
+            )
+
+        if has_template:
+            if (
+                self.production_department.department_template_id is None
+                or self.subcategory_template.department_template_id
+                != self.production_department.department_template_id
+            ):
+                raise ValidationError({
+                    "subcategory_template": (
+                        "Selected subcategory template does not belong "
+                        "to this department."
+                    )
+                })
+        else:
+            if (
+                self.custom_subcategory.production_department_id
+                != self.production_department_id
+                or self.custom_subcategory.production_id
+                != self.schedule.production_id
+            ):
+                raise ValidationError({
+                    "custom_subcategory": (
+                        "Selected custom subcategory does not belong "
+                        "to this department and production."
+                    )
+                })
+
+        if (
+            self.period_start_date is not None
+            and self.period_end_date is not None
+            and self.period_end_date < self.period_start_date
+        ):
+            raise ValidationError({
+                "period_end_date": (
+                    "Period end date cannot be earlier than period start date."
+                )
+            })
+
+    def save(self, *args, **kwargs):
+        self.item_name = (self.item_name or "").strip()
+        self.group_label = (self.group_label or "").strip()
+        self.unit = (self.unit or "").strip()
+        self.notes = (self.notes or "").strip()
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Schedule {self.schedule_id} - {self.item_name}: {self.estimated_amount}"
+
+
+class SchedulePeriodCostComponent(models.Model):
+    """
+    Structured additive component for MULTI_COMPONENT SchedulePeriodCost items.
+    """
+
+    period_cost = models.ForeignKey(
+        SchedulePeriodCost,
+        on_delete=models.CASCADE,
+        related_name="components",
+    )
+    component_type = models.CharField(
+        max_length=25,
+        choices=ScheduleEstimateItemComponent.ComponentType.choices,
+        default=ScheduleEstimateItemComponent.ComponentType.OTHER,
+    )
+    label = models.CharField(max_length=100)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gte=0),
+                name="sched_period_comp_non_negative",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        self.label = (self.label or "").strip()
+        _require_text(self.label, "label", "Component label")
+
+    def save(self, *args, **kwargs):
+        self.label = (self.label or "").strip()
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.period_cost_id} - {self.label}: {self.amount}"
+
+
 class ScheduleEstimateRevision(models.Model):
     """
     Append-only immutable audit history preserving full before/after calculation
@@ -1377,6 +1675,9 @@ class ScheduleEstimateRevision(models.Model):
         SHARED_COST_ALLOCATED = "SHARED_COST_ALLOCATED", "Shared Cost Allocated"
         SHARED_COST_UPDATED = "SHARED_COST_UPDATED", "Shared Cost Updated"
         SHARED_COST_REMOVED = "SHARED_COST_REMOVED", "Shared Cost Removed"
+        PERIOD_COST_CREATED = "PERIOD_COST_CREATED", "Period Cost Created"
+        PERIOD_COST_UPDATED = "PERIOD_COST_UPDATED", "Period Cost Updated"
+        PERIOD_COST_DELETED = "PERIOD_COST_DELETED", "Period Cost Deleted"
 
     production = models.ForeignKey(
         "productions.Production",
@@ -1410,9 +1711,21 @@ class ScheduleEstimateRevision(models.Model):
         related_name="revisions",
     )
     estimate_item_id_snapshot = models.PositiveBigIntegerField(
-    null=True,
-    blank=True,
-    db_index=True,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+    period_cost = models.ForeignKey(
+        SchedulePeriodCost,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="revisions",
+    )
+    period_cost_id_snapshot = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
     )
     department_name_snapshot = models.CharField(max_length=150, blank=True, default="")
     subcategory_name_snapshot = models.CharField(max_length=150, blank=True, default="")
@@ -1454,12 +1767,28 @@ class ScheduleEstimateRevision(models.Model):
                 fields=["estimate_item", "revision_number"],
                 name="sched_rev_item_num_idx",
             ),
+            models.Index(
+                fields=["period_cost", "revision_number"],
+                name="sched_rev_period_num_idx",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(
                 fields=["estimate_item", "revision_number"],
                 condition=Q(estimate_item__isnull=False),
                 name="unique_sched_item_revision_num",
+            ),
+            models.UniqueConstraint(
+                fields=["period_cost", "revision_number"],
+                condition=Q(period_cost__isnull=False),
+                name="unique_sched_period_revision_num",
+            ),
+            models.CheckConstraint(
+                condition=~(
+                    Q(estimate_item__isnull=False)
+                    & Q(period_cost__isnull=False)
+                ),
+                name="sched_rev_single_target_item",
             ),
         ]
 
@@ -1471,6 +1800,10 @@ class ScheduleEstimateRevision(models.Model):
             raise ValidationError({
                 "schedule": "Revision schedule must belong to the selected production."
             })
+        if self.estimate_item_id and self.period_cost_id:
+            raise ValidationError(
+                "A revision cannot reference both an estimate_item and a period_cost."
+            )
         if self.shooting_day_id and self.shooting_day.schedule_id != self.schedule_id:
             raise ValidationError({
                 "shooting_day": "Revision shooting day must belong to the selected schedule."
@@ -1503,6 +1836,15 @@ class ScheduleEstimateRevision(models.Model):
             ):
                 raise ValidationError({
                     "estimate_item": "Revision estimate item must belong to the selected department."
+                })
+        if self.period_cost_id:
+            if self.period_cost.schedule_id != self.schedule_id:
+                raise ValidationError({
+                    "period_cost": "Revision period cost must belong to the selected schedule."
+                })
+            if self.shooting_day_id or self.day_department_id:
+                raise ValidationError({
+                    "period_cost": "Period-cost revisions cannot be linked to a shooting day."
                 })
 
     def save(self, *args, **kwargs):

@@ -22,6 +22,8 @@ from .models import (
     ScheduleDayDepartment,
     ScheduleEstimateItem,
     ScheduleEstimateRevision,
+    SchedulePeriodCost,
+    SchedulePeriodCostComponent,
     ScheduleSharedCost,
     ScheduleSharedCostAllocation,
     ScheduleSubcategory,
@@ -3801,7 +3803,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0009_remove_scheduleestimaterevision_unique_sched_schedule_revision_num"),
+        ("schedules", "0011_scheduleperiodcostcomponent_and_more"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
@@ -3926,3 +3928,399 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
         finally:
             executor.loader.build_graph()
             executor.migrate(self._LATEST)
+
+
+class PeriodCostBackendPhase1Tests(ScheduleModuleAPITestBase):
+    """
+    Phase 1 Backend verification for SchedulePeriodCost, SchedulePeriodCostComponent,
+    Option A identity, calculation engine reuse, immutable revisions, deleted
+    period-cost recovery, 3-level totals separation, and read-only / permission guards.
+    """
+
+    def _period_costs_url(self, prod_id, sched_id, suffix=""):
+        return self._schedules_url(prod_id, f"{sched_id}/period-costs/{suffix}")
+
+    def test_period_cost_types_optional_dates_and_rental_vs_shooting_days(self):
+        self.client.force_authenticate(user=self.manager)
+
+        sched_res = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Phase1 Sked", "planned_days_count": 2, "status": "ACTIVE"},
+            format="json",
+        )
+        self.assertEqual(sched_res.status_code, status.HTTP_201_CREATED)
+        sid = sched_res.data["id"]
+
+        # 1. One-time software licence — NO dates required, uses unmaterialized built-in dept
+        budget_count_before = DepartmentBudget.objects.filter(
+            production=self.leo
+        ).count()
+
+        lic_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "department_template_id": self.unmat_tmpl.id,
+                "custom_subcategory_name": "Software Licences",
+                "item_name": "DaVinci Resolve Studio",
+                "period_type": "ONE_TIME_LICENCE",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "25000.00",
+                "reason": "Initial permanent licence",
+            },
+            format="json",
+        )
+        self.assertEqual(lic_res.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(lic_res.data["period_start_date"])
+        self.assertIsNone(lic_res.data["period_end_date"])
+        self.assertEqual(Decimal(str(lic_res.data["estimated_amount"])), Decimal("25000.00"))
+        self.assertEqual(
+            DepartmentBudget.objects.filter(production=self.leo).count(),
+            budget_count_before,
+        )
+
+        # 2. Monthly subscription (3 months x 2000 = 6000) reusing same dept/custom subcat
+        sub_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "department_template_id": self.unmat_tmpl.id,
+                "custom_subcategory_name": "software licences",
+                "item_name": "Adobe Premiere Pro",
+                "period_type": "MONTHLY_SUBSCRIPTION",
+                "calculation_mode": "QUANTITY_RATE",
+                "quantity": "3.00",
+                "unit": "months",
+                "rate": "2000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(sub_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            sub_res.data["custom_subcategory_id"],
+            lic_res.data["custom_subcategory_id"],
+        )
+        self.assertEqual(Decimal(str(sub_res.data["estimated_amount"])), Decimal("6000.00"))
+
+        # 3. Date-range rental: 6 calendar days while schedule only has 2 shooting days
+        rental_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Hyderabad Camera Kit Rental",
+                "period_type": "DATE_RANGE_RENTAL",
+                "period_start_date": "2026-01-10",
+                "period_end_date": "2026-01-15",
+                "calculation_mode": "DAYS_RATE",
+                "quantity": "6.00",
+                "unit": "calendar days",
+                "rate": "1000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(rental_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(rental_res.data["estimated_amount"])), Decimal("6000.00"))
+
+        # Verify shooting days were NOT auto-created or inflated
+        detail = self.client.get(self._schedules_url(self.leo.id, f"{sid}/")).data
+        self.assertEqual(detail["shooting_days_count"], 2)
+        self.assertTrue(
+            all(Decimal(str(d["estimated_total"])) == Decimal("0.00") for d in detail["days"])
+        )
+        self.assertEqual(
+            Decimal(str(detail["shooting_days_estimated_total"])),
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            Decimal(str(detail["period_costs_total"])),
+            Decimal("37000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(detail["estimated_total"])),
+            Decimal("37000.00"),
+        )
+
+        # Invalid date order rejected
+        bad_date_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Invalid Date Rental",
+                "period_type": "DATE_RANGE_RENTAL",
+                "period_start_date": "2026-01-15",
+                "period_end_date": "2026-01-10",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "1000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_date_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_zero_value_components_revision_snapshots_and_deleted_recovery(self):
+        self.client.force_authenticate(user=self.owner)
+
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Recovery Sked", "planned_days_count": 2, "status": "PLANNED"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        self.assertTrue(sched["can_delete"])
+
+        # Add a zero-value period cost -> immediately blocks schedule deletion & records creation rev
+        zero_pc = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Zero Placeholder Licence",
+                "period_type": "FIXED_SUBSCRIPTION",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "0.00",
+            },
+            format="json",
+        )
+        self.assertEqual(zero_pc.status_code, status.HTTP_201_CREATED)
+        zero_id = zero_pc.data["id"]
+
+        sched_after_zero = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/")
+        ).data
+        self.assertFalse(sched_after_zero["can_delete"])
+        del_sched_res = self.client.delete(
+            self._schedules_url(self.leo.id, f"{sid}/")
+        )
+        self.assertEqual(del_sched_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Create MULTI_COMPONENT period cost -> update component -> delete -> verify recovery
+        comp_res = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Negotiated Drone Package",
+                "period_type": "NEGOTIATED_PACKAGE",
+                "calculation_mode": "MULTI_COMPONENT",
+                "base_mode": "FIXED",
+                "fixed_amount": "10000.00",
+                "components": [
+                    {"component_type": "CONVEYANCE", "label": "Transport", "amount": "1500.00"},
+                    {"component_type": "OTHER", "label": "Battery Pack", "amount": "500.00"},
+                ],
+                "reason": "Initial package",
+            },
+            format="json",
+        )
+        self.assertEqual(comp_res.status_code, status.HTTP_201_CREATED)
+        comp_id = comp_res.data["id"]
+        self.assertEqual(Decimal(str(comp_res.data["base_amount"])), Decimal("10000.00"))
+        self.assertEqual(Decimal(str(comp_res.data["components_total"])), Decimal("2000.00"))
+        self.assertEqual(Decimal(str(comp_res.data["estimated_amount"])), Decimal("12000.00"))
+
+        # Update components (add + remove) and verify snapshot captures exact components
+        upd_res = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{comp_id}/"),
+            {
+                "components": [
+                    {"component_type": "CONVEYANCE", "label": "Transport", "amount": "2500.00"},
+                ],
+                "reason": "Adjusted transport",
+            },
+            format="json",
+        )
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(upd_res.data["estimated_amount"])), Decimal("12500.00"))
+        self.assertEqual(Decimal(str(upd_res.data["original_estimated_amount"])), Decimal("12000.00"))
+
+        revs = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/revisions/?period_cost_id={comp_id}")
+        ).data
+        self.assertEqual(len(revs), 2)
+        self.assertEqual(revs[0]["action_type"], "PERIOD_COST_UPDATED")
+        self.assertEqual(len(revs[0]["previous_state"]["components"]), 2)
+        self.assertEqual(len(revs[0]["new_state"]["components"]), 1)
+        self.assertEqual(revs[0]["new_state"]["components"][0]["label"], "Transport")
+        self.assertEqual(revs[1]["action_type"], "PERIOD_COST_CREATED")
+
+        # Delete the MULTI_COMPONENT period cost
+        del_pc = self.client.delete(
+            self._period_costs_url(self.leo.id, sid, f"{comp_id}/"),
+            {"reason": "Cancelled vendor package"},
+            format="json",
+        )
+        self.assertEqual(del_pc.status_code, status.HTTP_204_NO_CONTENT)
+
+        # Verify revision filter via snapshot ID still finds all 3 revisions (CREATED, UPDATED, DELETED)
+        revs_after = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/revisions/?period_cost_id={comp_id}")
+        ).data
+        self.assertEqual(len(revs_after), 3)
+        self.assertEqual(revs_after[0]["action_type"], "PERIOD_COST_DELETED")
+        self.assertIsNone(revs_after[0]["period_cost_id"])
+        self.assertEqual(revs_after[0]["period_cost_id_snapshot"], comp_id)
+
+        # Now update zero placeholder to 5000 (original remains 0) + add day item + shared cost
+        self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{zero_id}/"),
+            {"fixed_amount": "5000.00"},
+            format="json",
+        )
+        sched_full = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/")
+        ).data
+        day1_id = sched_full["days"][0]["id"]
+        day2_id = sched_full["days"][1]["id"]
+
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        sub1 = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{dd1['id']}/subcategories/",
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{day1_id}/departments/{dd1['id']}/subcategories/{sub1['id']}/items/",
+            ),
+            {
+                "item_name": "Day 1 Camera Body",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "4000.00",
+            },
+            format="json",
+        )
+        sc_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Shared Generator",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "total_amount": "6000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": [day1_id, day2_id],
+            },
+            format="json",
+        )
+        self.assertEqual(sc_res.status_code, status.HTTP_201_CREATED)
+
+        # Verify 3-level totals without double-counting shared cost or inflating day totals
+        summary = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_original_estimate"])),
+            Decimal("10000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["shooting_days_revised_estimate"])),
+            Decimal("10000.00"),
+        )
+        # Deleted Negotiated Drone Package (orig=12000) + zero_id (orig=0) -> 12000 original
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_original_estimate"])),
+            Decimal("12000.00"),
+        )
+        # Only active zero_id (revised=5000) remains
+        self.assertEqual(
+            Decimal(str(summary["summary"]["period_costs_revised_estimate"])),
+            Decimal("5000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["original_estimate"])),
+            Decimal("22000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary["summary"]["revised_estimate"])),
+            Decimal("15000.00"),
+        )
+
+        detail_final = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/")
+        ).data
+        self.assertEqual(
+            Decimal(str(detail_final["shooting_days_estimated_total"])),
+            Decimal("10000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(detail_final["period_costs_total"])),
+            Decimal("5000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(detail_final["estimated_total"])),
+            Decimal("15000.00"),
+        )
+
+    def test_period_cost_permissions_isolation_and_completed_readonly(self):
+        self.client.force_authenticate(user=self.owner)
+        sched_res = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Lock Test Sked", "planned_days_count": 1, "status": "ACTIVE"},
+            format="json",
+        )
+        sid = sched_res.data["id"]
+
+        pc = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "VFX Annual Plan",
+                "period_type": "ANNUAL_SUBSCRIPTION",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "12000.00",
+            },
+            format="json",
+        ).data
+
+        # Accountant can read, cannot write
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.get(self._period_costs_url(self.leo.id, sid)).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.post(
+                self._period_costs_url(self.leo.id, sid),
+                {
+                    "production_department_id": self.leo_camera_dept.id,
+                    "subcategory_template_id": self.cam_hire_tmpl.id,
+                    "item_name": "Unauthorized",
+                    "calculation_mode": "FIXED",
+                    "fixed_amount": "100.00",
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Outsider blocked
+        self.client.force_authenticate(user=self.outsider)
+        self.assertEqual(
+            self.client.get(self._period_costs_url(self.leo.id, sid)).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # Mark schedule COMPLETED -> writes blocked
+        self.client.force_authenticate(user=self.owner)
+        self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"status": "COMPLETED"},
+            format="json",
+        )
+        patch_locked = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc['id']}/"),
+            {"fixed_amount": "15000.00"},
+            format="json",
+        )
+        self.assertEqual(patch_locked.status_code, status.HTTP_400_BAD_REQUEST)
+        del_locked = self.client.delete(
+            self._period_costs_url(self.leo.id, sid, f"{pc['id']}/")
+        )
+        self.assertEqual(del_locked.status_code, status.HTTP_400_BAD_REQUEST)

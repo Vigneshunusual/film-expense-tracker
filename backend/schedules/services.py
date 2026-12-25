@@ -37,6 +37,8 @@ from .models import (
     ScheduleEstimateItem,
     ScheduleEstimateItemComponent,
     ScheduleEstimateRevision,
+    SchedulePeriodCost,
+    SchedulePeriodCostComponent,
     ScheduleSharedCost,
     ScheduleSharedCostAllocation,
     ScheduleSubcategory,
@@ -617,7 +619,7 @@ def compute_estimate_item_amounts(payload):
     }
 
 
-def build_estimate_item_snapshot(item):
+def _build_base_calculation_snapshot(obj, *, extra=None):
     """Capture full calculation inputs and components for immutable revision history."""
     components = [
         {
@@ -626,29 +628,63 @@ def build_estimate_item_snapshot(item):
             "amount": str(comp.amount),
             "sort_order": comp.sort_order,
         }
-        for comp in item.components.order_by("sort_order", "id")
+        for comp in obj.components.order_by("sort_order", "id")
     ]
-    return {
-        "item_name": item.item_name,
-        "group_label": item.group_label,
-        "calculation_mode": item.calculation_mode,
-        "base_mode": item.base_mode,
-        "quantity": str(item.quantity) if item.quantity is not None else None,
-        "unit": item.unit,
-        "rate": str(item.rate) if item.rate is not None else None,
-        "fixed_amount": str(item.fixed_amount) if item.fixed_amount is not None else None,
-        "base_amount": str(item.base_amount),
+    snapshot = {
+        "item_name": obj.item_name,
+        "group_label": obj.group_label,
+        "calculation_mode": obj.calculation_mode,
+        "base_mode": obj.base_mode,
+        "quantity": str(obj.quantity) if obj.quantity is not None else None,
+        "unit": obj.unit,
+        "rate": str(obj.rate) if obj.rate is not None else None,
+        "fixed_amount": str(obj.fixed_amount) if obj.fixed_amount is not None else None,
+        "base_amount": str(obj.base_amount),
         "components": components,
-        "components_total": str(item.components_total),
-        "estimated_amount": str(item.estimated_amount),
-        "notes": item.notes,
+        "components_total": str(obj.components_total),
+        "estimated_amount": str(obj.estimated_amount),
+        "notes": obj.notes,
     }
+    if extra:
+        snapshot.update(extra)
+    return snapshot
 
 
-def _next_revision_number(*, estimate_item=None, schedule=None):
+def build_estimate_item_snapshot(item):
+    """Capture full calculation inputs and components for immutable revision history."""
+    return _build_base_calculation_snapshot(item)
+
+
+def build_period_cost_snapshot(period_cost):
+    """Capture full period-cost agreement and calculation state for revision history."""
+    return _build_base_calculation_snapshot(
+        period_cost,
+        extra={
+            "period_type": period_cost.period_type,
+            "period_start_date": (
+                period_cost.period_start_date.isoformat()
+                if period_cost.period_start_date is not None
+                else None
+            ),
+            "period_end_date": (
+                period_cost.period_end_date.isoformat()
+                if period_cost.period_end_date is not None
+                else None
+            ),
+        },
+    )
+
+
+def _next_revision_number(*, estimate_item=None, period_cost=None, schedule=None):
     if estimate_item is not None:
         current = ScheduleEstimateRevision.objects.filter(
             estimate_item=estimate_item
+        ).aggregate(max_rev=Max("revision_number"))["max_rev"]
+        return (current or 0) + 1
+
+    if period_cost is not None:
+        current = ScheduleEstimateRevision.objects.filter(
+            period_cost=period_cost
         ).aggregate(max_rev=Max("revision_number"))["max_rev"]
         return (current or 0) + 1
 
@@ -656,6 +692,7 @@ def _next_revision_number(*, estimate_item=None, schedule=None):
         current = ScheduleEstimateRevision.objects.filter(
             schedule=schedule,
             estimate_item__isnull=True,
+            period_cost__isnull=True,
         ).aggregate(max_rev=Max("revision_number"))["max_rev"]
         return (current or 0) + 1
 
@@ -669,6 +706,7 @@ def create_estimate_revision(
     shooting_day=None,
     day_department=None,
     estimate_item=None,
+    period_cost=None,
     department_name="",
     subcategory_name="",
     item_name="",
@@ -682,6 +720,7 @@ def create_estimate_revision(
 ):
     rev_num = _next_revision_number(
         estimate_item=estimate_item,
+        period_cost=period_cost,
         schedule=schedule,
     )
     return ScheduleEstimateRevision.objects.create(
@@ -691,6 +730,8 @@ def create_estimate_revision(
         day_department=day_department,
         estimate_item=estimate_item,
         estimate_item_id_snapshot=(estimate_item.pk if estimate_item is not None else None),
+        period_cost=period_cost,
+        period_cost_id_snapshot=(period_cost.pk if period_cost is not None else None),
         department_name_snapshot=department_name,
         subcategory_name_snapshot=subcategory_name,
         item_name_snapshot=item_name,
@@ -1250,10 +1291,13 @@ def _compute_schedule_metrics(schedule):
                         "name": day_dept.name,
                         "code": day_dept.code,
                         "sort_order": day_dept.sort_order,
+                        "shooting_days_estimated_total": ZERO,
+                        "period_costs_total": ZERO,
                         "estimated_total": ZERO,
                         "day_count": 0,
                     },
                 )
+                entry["shooting_days_estimated_total"] += dept_total
                 entry["estimated_total"] += dept_total
                 entry["day_count"] += 1
 
@@ -1279,6 +1323,38 @@ def _compute_schedule_metrics(schedule):
             }
         )
 
+    period_costs = list(
+        SchedulePeriodCost.objects.filter(
+            schedule=schedule,
+            is_active=True,
+        )
+        .select_related("production_department__department_template")
+        .order_by("sort_order", "id")
+    )
+    period_costs_total = ZERO
+    for period_cost in period_costs:
+        period_costs_total += period_cost.estimated_amount
+        prod_dept = period_cost.production_department
+        dept_key = _department_key_for_prod_dept(prod_dept)
+        entry = dept_rollup.setdefault(
+            dept_key,
+            {
+                "department_key": dept_key,
+                "production_department_id": prod_dept.id,
+                "department_template_id": prod_dept.department_template_id,
+                "is_custom": prod_dept.is_custom,
+                "name": prod_dept.effective_name,
+                "code": prod_dept.effective_code,
+                "sort_order": prod_dept.sort_order,
+                "shooting_days_estimated_total": ZERO,
+                "period_costs_total": ZERO,
+                "estimated_total": ZERO,
+                "day_count": 0,
+            },
+        )
+        entry["period_costs_total"] += period_cost.estimated_amount
+        entry["estimated_total"] += period_cost.estimated_amount
+
     dept_summary_list = sorted(
         dept_rollup.values(),
         key=lambda d: (d["sort_order"], d["name"].lower()),
@@ -1290,7 +1366,10 @@ def _compute_schedule_metrics(schedule):
         "scheduled_dates_count": len(assigned_dates),
         "date_range_start": min(assigned_dates) if assigned_dates else None,
         "date_range_end": max(assigned_dates) if assigned_dates else None,
-        "estimated_total": active_total,
+        "shooting_days_estimated_total": active_total,
+        "period_costs_total": period_costs_total,
+        "period_costs_count": len(period_costs),
+        "estimated_total": active_total + period_costs_total,
         "cancelled_historical_total": cancelled_total,
         "days": day_summaries,
         "summary_by_department": dept_summary_list,
@@ -1299,7 +1378,7 @@ def _compute_schedule_metrics(schedule):
 def _schedule_has_financial_history(schedule):
     """
     Return True when a schedule contains estimate items,
-    shared costs, or estimate revision history.
+    shared costs, period costs, or estimate revision history.
 
     Even zero-value estimate items count as financial history.
     """
@@ -1309,14 +1388,16 @@ def _schedule_has_financial_history(schedule):
 
     has_shared_costs = schedule.shared_costs.exists()
 
+    has_period_costs = schedule.period_costs.exists()
+
     has_revision_history = schedule.estimate_revisions.exists()
 
     return (
         has_estimate_items
         or has_shared_costs
+        or has_period_costs
         or has_revision_history
     )
-
 
 
 def _serialize_schedule_summary(schedule, metrics):
@@ -1341,6 +1422,9 @@ def _serialize_schedule_summary(schedule, metrics):
         "scheduled_dates_count": metrics["scheduled_dates_count"],
         "date_range_start": metrics["date_range_start"],
         "date_range_end": metrics["date_range_end"],
+        "shooting_days_estimated_total": metrics["shooting_days_estimated_total"],
+        "period_costs_total": metrics["period_costs_total"],
+        "period_costs_count": metrics["period_costs_count"],
         "estimated_total": metrics["estimated_total"],
         "cancelled_historical_total": metrics["cancelled_historical_total"],
         "created_at": schedule.created_at,
@@ -3948,7 +4032,7 @@ def get_shared_cost_detail(production_id, schedule_id, shared_cost_id, organizat
     return _serialize_shared_cost(sc)
 
 
-def _resolve_shared_cost_targets(
+def _resolve_schedule_department_and_subcategory_targets(
     production,
     schedule,
     payload,
@@ -3956,6 +4040,11 @@ def _resolve_shared_cost_targets(
     existing=None,
     user=None,
 ):
+    """
+    Resolve Option A department identity (ProductionCustomDepartment) and
+    subcategory identity (ScheduleSubcategoryTemplate or ScheduleCustomSubcategory)
+    shared consistently across ScheduleSharedCost and SchedulePeriodCost.
+    """
     has_prod_dept_input = (
         "production_department_id" in payload
         and payload.get("production_department_id") is not None
@@ -4069,6 +4158,23 @@ def _resolve_shared_cost_targets(
         )
 
     return prod_dept, subcat_tmpl, custom_subcat
+
+
+def _resolve_shared_cost_targets(
+    production,
+    schedule,
+    payload,
+    *,
+    existing=None,
+    user=None,
+):
+    return _resolve_schedule_department_and_subcategory_targets(
+        production,
+        schedule,
+        payload,
+        existing=existing,
+        user=user,
+    )
 
 
 def _compute_equal_split_allocations(total_amount, days):
@@ -4677,6 +4783,482 @@ def delete_shared_cost(
 
 
 # ============================================================
+# PRODUCTION PERIOD & ONE-TIME COSTS (SCHEDULE-LEVEL)
+# ============================================================
+
+def _validate_period_dates(start_date, end_date):
+    if (
+        start_date is not None
+        and end_date is not None
+        and end_date < start_date
+    ):
+        raise _validation_error(
+            "Period end date cannot be earlier than period start date.",
+            code="INVALID_PERIOD_DATES",
+            field="period_end_date",
+        )
+
+
+def _serialize_period_cost(period_cost):
+    prod_dept = period_cost.production_department
+    csub = period_cost.custom_subcategory
+    subcat_name = (
+        period_cost.subcategory_template.name
+        if period_cost.subcategory_template
+        else (csub.name if csub else "")
+    )
+    return {
+        "id": period_cost.id,
+        "schedule_id": period_cost.schedule_id,
+        "item_name": period_cost.item_name,
+        "group_label": period_cost.group_label,
+        "period_type": period_cost.period_type,
+        "period_start_date": period_cost.period_start_date,
+        "period_end_date": period_cost.period_end_date,
+        "production_department_id": prod_dept.id,
+        "department_template_id": prod_dept.department_template_id,
+        "is_custom_department": prod_dept.is_custom,
+        "department_name": prod_dept.effective_name,
+        "department_code": prod_dept.effective_code,
+        "subcategory_template_id": period_cost.subcategory_template_id,
+        "custom_subcategory_id": period_cost.custom_subcategory_id,
+        "custom_subcategory_name": csub.name if csub else "",
+        "subcategory_name": subcat_name,
+        "calculation_mode": period_cost.calculation_mode,
+        "base_mode": period_cost.base_mode,
+        "quantity": period_cost.quantity,
+        "unit": period_cost.unit,
+        "rate": period_cost.rate,
+        "fixed_amount": period_cost.fixed_amount,
+        "base_amount": period_cost.base_amount,
+        "components_total": period_cost.components_total,
+        "estimated_amount": period_cost.estimated_amount,
+        "original_estimated_amount": period_cost.original_estimated_amount,
+        "sort_order": period_cost.sort_order,
+        "notes": period_cost.notes,
+        "components": [
+            {
+                "id": comp.id,
+                "component_type": comp.component_type,
+                "label": comp.label,
+                "amount": comp.amount,
+                "sort_order": comp.sort_order,
+            }
+            for comp in period_cost.components.order_by("sort_order", "id")
+        ],
+        "created_at": period_cost.created_at,
+        "updated_at": period_cost.updated_at,
+    }
+
+
+def _period_cost_subcat_name(period_cost):
+    if period_cost.subcategory_template is not None:
+        return period_cost.subcategory_template.name
+    if period_cost.custom_subcategory is not None:
+        return period_cost.custom_subcategory.name
+    return ""
+
+
+def list_period_costs(production_id, schedule_id, organization):
+    production = _get_production_or_404(production_id, organization)
+    schedule = _get_schedule_or_404(production, schedule_id)
+    period_costs = (
+        SchedulePeriodCost.objects.filter(schedule=schedule, is_active=True)
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .order_by("sort_order", "id")
+    )
+    return [_serialize_period_cost(pc) for pc in period_costs]
+
+
+def get_period_cost_detail(production_id, schedule_id, period_cost_id, organization):
+    production = _get_production_or_404(production_id, organization)
+    schedule = _get_schedule_or_404(production, schedule_id)
+    period_cost = (
+        SchedulePeriodCost.objects.select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(pk=period_cost_id, schedule=schedule, is_active=True)
+        .first()
+    )
+    if period_cost is None:
+        raise NotFound("Period cost not found in this schedule.")
+    return _serialize_period_cost(period_cost)
+
+
+@transaction.atomic
+def create_period_cost(
+    production_id,
+    schedule_id,
+    organization,
+    *,
+    payload,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    item_name = (payload.get("item_name") or "").strip()
+    if not item_name:
+        raise _validation_error(
+            "Period cost item name is required.",
+            code="ITEM_NAME_REQUIRED",
+            field="item_name",
+        )
+
+    period_type = payload.get(
+        "period_type",
+        SchedulePeriodCost.PeriodType.ONE_TIME_LICENCE,
+    )
+    valid_period_types = {c[0] for c in SchedulePeriodCost.PeriodType.choices}
+    if period_type not in valid_period_types:
+        raise _validation_error(
+            f"Unsupported period_type: {period_type}.",
+            code="INVALID_PERIOD_TYPE",
+            field="period_type",
+        )
+
+    period_start_date = payload.get("period_start_date")
+    period_end_date = payload.get("period_end_date")
+    _validate_period_dates(period_start_date, period_end_date)
+
+    prod_dept, subcat_tmpl, custom_subcat = (
+        _resolve_schedule_department_and_subcategory_targets(
+            production,
+            schedule,
+            payload,
+            user=user,
+        )
+    )
+
+    calc = compute_estimate_item_amounts(payload)
+
+    sort_order = payload.get("sort_order")
+    if sort_order is None:
+        max_sort = (
+            SchedulePeriodCost.objects.filter(schedule=schedule).aggregate(
+                m=Max("sort_order")
+            )["m"]
+            or 0
+        )
+        sort_order = max_sort + 10
+
+    period_cost = SchedulePeriodCost.objects.create(
+        schedule=schedule,
+        production_department=prod_dept,
+        subcategory_template=subcat_tmpl,
+        custom_subcategory=custom_subcat,
+        item_name=item_name,
+        group_label=(payload.get("group_label") or "").strip(),
+        period_type=period_type,
+        period_start_date=period_start_date,
+        period_end_date=period_end_date,
+        calculation_mode=calc["calculation_mode"],
+        base_mode=calc["base_mode"],
+        quantity=calc["quantity"],
+        unit=calc["unit"],
+        rate=calc["rate"],
+        fixed_amount=calc["fixed_amount"],
+        base_amount=calc["base_amount"],
+        components_total=calc["components_total"],
+        estimated_amount=calc["estimated_amount"],
+        original_estimated_amount=calc["estimated_amount"],
+        sort_order=sort_order,
+        notes=(payload.get("notes") or "").strip(),
+        created_by=user,
+        updated_by=user,
+    )
+
+    if calc["components"]:
+        SchedulePeriodCostComponent.objects.bulk_create(
+            [
+                SchedulePeriodCostComponent(
+                    period_cost=period_cost,
+                    component_type=c["component_type"],
+                    label=c["label"],
+                    amount=c["amount"],
+                    sort_order=c["sort_order"],
+                )
+                for c in calc["components"]
+            ]
+        )
+
+    subcat_name = _period_cost_subcat_name(period_cost)
+    create_estimate_revision(
+        production=production,
+        schedule=schedule,
+        period_cost=period_cost,
+        department_name=prod_dept.effective_name,
+        subcategory_name=subcat_name,
+        item_name=period_cost.item_name,
+        action_type=ScheduleEstimateRevision.ActionType.PERIOD_COST_CREATED,
+        previous_amount=None,
+        new_amount=period_cost.estimated_amount,
+        previous_state=None,
+        new_state=build_period_cost_snapshot(period_cost),
+        reason=reason,
+        changed_by=user,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_period_cost_detail(
+        production.id,
+        schedule.id,
+        period_cost.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def update_period_cost(
+    production_id,
+    schedule_id,
+    period_cost_id,
+    organization,
+    *,
+    payload,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    period_cost = (
+        SchedulePeriodCost.objects.select_for_update(of=("self",))
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(pk=period_cost_id, schedule=schedule, is_active=True)
+        .first()
+    )
+    if period_cost is None:
+        raise NotFound("Period cost not found in this schedule.")
+
+    prev_amount = period_cost.estimated_amount
+    prev_state = build_period_cost_snapshot(period_cost)
+
+    item_name = (
+        payload["item_name"].strip()
+        if "item_name" in payload
+        else period_cost.item_name
+    )
+    if not item_name:
+        raise _validation_error(
+            "Period cost item name is required.",
+            code="ITEM_NAME_REQUIRED",
+            field="item_name",
+        )
+
+    period_type = payload.get("period_type", period_cost.period_type)
+    valid_period_types = {c[0] for c in SchedulePeriodCost.PeriodType.choices}
+    if period_type not in valid_period_types:
+        raise _validation_error(
+            f"Unsupported period_type: {period_type}.",
+            code="INVALID_PERIOD_TYPE",
+            field="period_type",
+        )
+
+    period_start_date = (
+        payload["period_start_date"]
+        if "period_start_date" in payload
+        else period_cost.period_start_date
+    )
+    period_end_date = (
+        payload["period_end_date"]
+        if "period_end_date" in payload
+        else period_cost.period_end_date
+    )
+    _validate_period_dates(period_start_date, period_end_date)
+
+    prod_dept, subcat_tmpl, custom_subcat = (
+        _resolve_schedule_department_and_subcategory_targets(
+            production,
+            schedule,
+            payload,
+            existing=period_cost,
+            user=user,
+        )
+    )
+
+    merged_calc_payload = {
+        "calculation_mode": period_cost.calculation_mode,
+        "base_mode": period_cost.base_mode,
+        "quantity": period_cost.quantity,
+        "unit": period_cost.unit,
+        "rate": period_cost.rate,
+        "fixed_amount": period_cost.fixed_amount,
+        "components": [
+            {
+                "component_type": comp.component_type,
+                "label": comp.label,
+                "amount": comp.amount,
+                "sort_order": comp.sort_order,
+            }
+            for comp in period_cost.components.order_by("sort_order", "id")
+        ],
+    }
+    for key in (
+        "calculation_mode",
+        "base_mode",
+        "quantity",
+        "unit",
+        "rate",
+        "fixed_amount",
+    ):
+        if key in payload:
+            merged_calc_payload[key] = payload[key]
+    if "components" in payload:
+        merged_calc_payload["components"] = payload["components"]
+    elif (
+        merged_calc_payload["calculation_mode"]
+        != ScheduleEstimateItem.CalculationMode.MULTI_COMPONENT
+    ):
+        merged_calc_payload["components"] = []
+
+    calc = compute_estimate_item_amounts(merged_calc_payload)
+
+    period_cost.production_department = prod_dept
+    period_cost.subcategory_template = subcat_tmpl
+    period_cost.custom_subcategory = custom_subcat
+    period_cost.item_name = item_name
+    if "group_label" in payload:
+        period_cost.group_label = (payload["group_label"] or "").strip()
+    period_cost.period_type = period_type
+    period_cost.period_start_date = period_start_date
+    period_cost.period_end_date = period_end_date
+    period_cost.calculation_mode = calc["calculation_mode"]
+    period_cost.base_mode = calc["base_mode"]
+    period_cost.quantity = calc["quantity"]
+    period_cost.unit = calc["unit"]
+    period_cost.rate = calc["rate"]
+    period_cost.fixed_amount = calc["fixed_amount"]
+    period_cost.base_amount = calc["base_amount"]
+    period_cost.components_total = calc["components_total"]
+    period_cost.estimated_amount = calc["estimated_amount"]
+    if "sort_order" in payload and payload["sort_order"] is not None:
+        period_cost.sort_order = payload["sort_order"]
+    if "notes" in payload:
+        period_cost.notes = (payload["notes"] or "").strip()
+    period_cost.updated_by = user
+    period_cost.save()
+
+    period_cost.components.all().delete()
+    if calc["components"]:
+        SchedulePeriodCostComponent.objects.bulk_create(
+            [
+                SchedulePeriodCostComponent(
+                    period_cost=period_cost,
+                    component_type=c["component_type"],
+                    label=c["label"],
+                    amount=c["amount"],
+                    sort_order=c["sort_order"],
+                )
+                for c in calc["components"]
+            ]
+        )
+
+    new_state = build_period_cost_snapshot(period_cost)
+    if new_state != prev_state:
+        subcat_name = _period_cost_subcat_name(period_cost)
+        create_estimate_revision(
+            production=production,
+            schedule=schedule,
+            period_cost=period_cost,
+            department_name=prod_dept.effective_name,
+            subcategory_name=subcat_name,
+            item_name=period_cost.item_name,
+            action_type=ScheduleEstimateRevision.ActionType.PERIOD_COST_UPDATED,
+            previous_amount=prev_amount,
+            new_amount=period_cost.estimated_amount,
+            previous_state=prev_state,
+            new_state=new_state,
+            reason=reason,
+            changed_by=user,
+        )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_period_cost_detail(
+        production.id,
+        schedule.id,
+        period_cost.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def delete_period_cost(
+    production_id,
+    schedule_id,
+    period_cost_id,
+    organization,
+    *,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    period_cost = (
+        SchedulePeriodCost.objects.select_for_update(of=("self",))
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related("components")
+        .filter(pk=period_cost_id, schedule=schedule, is_active=True)
+        .first()
+    )
+    if period_cost is None:
+        raise NotFound("Period cost not found in this schedule.")
+
+    prev_amount = period_cost.estimated_amount
+    prev_state = build_period_cost_snapshot(period_cost)
+    subcat_name = _period_cost_subcat_name(period_cost)
+
+    create_estimate_revision(
+        production=production,
+        schedule=schedule,
+        period_cost=period_cost,
+        department_name=period_cost.production_department.effective_name,
+        subcategory_name=subcat_name,
+        item_name=period_cost.item_name,
+        action_type=ScheduleEstimateRevision.ActionType.PERIOD_COST_DELETED,
+        previous_amount=prev_amount,
+        new_amount=None,
+        previous_state=prev_state,
+        new_state=None,
+        reason=reason,
+        changed_by=user,
+    )
+    period_cost.delete()
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+
+# ============================================================
 # REVISION HISTORY & VALIDATED ESTIMATE BASELINE RECOVERY
 # ============================================================
 
@@ -4688,6 +5270,7 @@ def list_schedule_revisions(
     shooting_day_id=None,
     day_department_id=None,
     estimate_item_id=None,
+    period_cost_id=None,
 ):
     production = _get_production_or_404(production_id, organization)
     schedule = _get_schedule_or_404(production, schedule_id)
@@ -4705,6 +5288,11 @@ def list_schedule_revisions(
             Q(estimate_item_id=estimate_item_id)
             | Q(estimate_item_id_snapshot=estimate_item_id)
         )
+    if period_cost_id is not None:
+        qs = qs.filter(
+            Q(period_cost_id=period_cost_id)
+            | Q(period_cost_id_snapshot=period_cost_id)
+        )
 
     return [
         {
@@ -4715,6 +5303,8 @@ def list_schedule_revisions(
             "day_department_id": rev.day_department_id,
             "estimate_item_id": rev.estimate_item_id,
             "estimate_item_id_snapshot": rev.estimate_item_id_snapshot,
+            "period_cost_id": rev.period_cost_id,
+            "period_cost_id_snapshot": rev.period_cost_id_snapshot,
             "department_name": rev.department_name_snapshot,
             "subcategory_name": rev.subcategory_name_snapshot,
             "item_name": rev.item_name_snapshot,
@@ -4755,6 +5345,27 @@ _REVISION_ITEM_ACTIONS = (
     _REVISION_CREATE_ACTIONS
     | _REVISION_UPDATE_ACTIONS
     | _REVISION_DELETE_ACTIONS
+)
+
+_REVISION_PERIOD_CREATE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.PERIOD_COST_CREATED,
+    }
+)
+_REVISION_PERIOD_UPDATE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.PERIOD_COST_UPDATED,
+    }
+)
+_REVISION_PERIOD_DELETE_ACTIONS = frozenset(
+    {
+        ScheduleEstimateRevision.ActionType.PERIOD_COST_DELETED,
+    }
+)
+_REVISION_PERIOD_ACTIONS = (
+    _REVISION_PERIOD_CREATE_ACTIONS
+    | _REVISION_PERIOD_UPDATE_ACTIONS
+    | _REVISION_PERIOD_DELETE_ACTIONS
 )
 
 
@@ -4814,7 +5425,13 @@ def _validate_creation_revision(rev):
     return True, ""
 
 
-def _validate_transition_revision(prev_rev, rev):
+def _validate_transition_revision(
+    prev_rev,
+    rev,
+    *,
+    update_actions=_REVISION_UPDATE_ACTIONS,
+    delete_actions=_REVISION_DELETE_ACTIONS,
+):
     if rev.revision_number is None or rev.revision_number < 1:
         return False, "Invalid revision number in item history."
     if rev.revision_number != prev_rev.revision_number + 1:
@@ -4849,14 +5466,14 @@ def _validate_transition_revision(prev_rev, rev):
     ):
         return False, "Revision previous_amount is inconsistent with previous_state."
 
-    if rev.action_type in _REVISION_UPDATE_ACTIONS:
+    if rev.action_type in update_actions:
         if rev.new_amount is None or rev.new_amount < ZERO:
             return False, "Update revision has missing or negative new_amount."
         if not _validate_revision_state_amount(
             rev.new_state, rev.new_amount, expect_dict=True
         ):
             return False, "Update revision new_amount is inconsistent with new_state."
-    elif rev.action_type in _REVISION_DELETE_ACTIONS:
+    elif rev.action_type in delete_actions:
         if rev.new_amount is not None or rev.new_state is not None:
             return False, "Deletion revision must not contain new_amount or new_state."
     else:
@@ -4865,7 +5482,13 @@ def _validate_transition_revision(prev_rev, rev):
     return True, ""
 
 
-def _validate_snapshot_revision_chain(grp):
+def _validate_snapshot_revision_chain(
+    grp,
+    *,
+    create_actions=_REVISION_CREATE_ACTIONS,
+    update_actions=_REVISION_UPDATE_ACTIONS,
+    delete_actions=_REVISION_DELETE_ACTIONS,
+):
     """
     Validate the complete snapshot-ID revision chain for a deleted item:
     creation/update/deletion counts, chronology, per-item revision_number +1
@@ -4874,8 +5497,8 @@ def _validate_snapshot_revision_chain(grp):
     if not grp:
         return False, "Empty revision history."
 
-    create_revs = [r for r in grp if r.action_type in _REVISION_CREATE_ACTIONS]
-    delete_revs = [r for r in grp if r.action_type in _REVISION_DELETE_ACTIONS]
+    create_revs = [r for r in grp if r.action_type in create_actions]
+    delete_revs = [r for r in grp if r.action_type in delete_actions]
 
     if not create_revs:
         return False, "Missing creation revision for snapshot item."
@@ -4886,19 +5509,19 @@ def _validate_snapshot_revision_chain(grp):
     if len(delete_revs) > 1:
         return False, "Duplicate deletion revisions found in snapshot history."
 
-    if grp[0].action_type not in _REVISION_CREATE_ACTIONS:
+    if grp[0].action_type not in create_actions:
         return (
             False,
             "Incorrect revision chronology: creation must be the first revision.",
         )
-    if grp[-1].action_type not in _REVISION_DELETE_ACTIONS:
+    if grp[-1].action_type not in delete_actions:
         return (
             False,
             "Incorrect revision chronology or revision recorded after deletion.",
         )
 
     for mid_rev in grp[1:-1]:
-        if mid_rev.action_type not in _REVISION_UPDATE_ACTIONS:
+        if mid_rev.action_type not in update_actions:
             return False, "Unexpected non-update revision inside snapshot history."
 
     non_null_day_ids = {
@@ -4921,21 +5544,35 @@ def _validate_snapshot_revision_chain(grp):
         return False, reason
 
     for idx in range(1, len(grp)):
-        valid_step, reason = _validate_transition_revision(grp[idx - 1], grp[idx])
+        valid_step, reason = _validate_transition_revision(
+            grp[idx - 1],
+            grp[idx],
+            update_actions=update_actions,
+            delete_actions=delete_actions,
+        )
         if not valid_step:
             return False, reason
 
     return True, ""
 
 
-def _extract_revision_calc_mode(rev, fallback_rev=None):
+def _extract_revision_state_field(rev, field_name, fallback_rev=None, default=None):
     for candidate in (rev, fallback_rev):
         if candidate is None:
             continue
         for state in (candidate.new_state, candidate.previous_state):
-            if isinstance(state, dict) and state.get("calculation_mode"):
-                return state["calculation_mode"]
-    return ScheduleEstimateItem.CalculationMode.FIXED
+            if isinstance(state, dict) and state.get(field_name) is not None:
+                return state[field_name]
+    return default
+
+
+def _extract_revision_calc_mode(rev, fallback_rev=None):
+    return _extract_revision_state_field(
+        rev,
+        "calculation_mode",
+        fallback_rev=fallback_rev,
+        default=ScheduleEstimateItem.CalculationMode.FIXED,
+    )
 
 
 def _same_legacy_department_scope(track, rev):
@@ -5217,15 +5854,169 @@ def _recover_deleted_items_from_revisions(schedule, active_item_ids):
     return recovered_items, ambiguous_histories
 
 
+def _recover_deleted_period_costs_from_revisions(schedule, active_period_cost_ids):
+    """
+    Reconstruct deleted SchedulePeriodCost estimates from immutable
+    ScheduleEstimateRevision history using period_cost_id_snapshot without
+    double-counting active period costs or recovering malformed chains.
+    """
+    revs = list(
+        ScheduleEstimateRevision.objects.filter(
+            schedule=schedule,
+            action_type__in=_REVISION_PERIOD_ACTIONS,
+        ).order_by("created_at", "id")
+    )
+
+    candidate_revs = [
+        rev
+        for rev in revs
+        if (
+            rev.period_cost_id not in active_period_cost_ids
+            and rev.period_cost_id_snapshot not in active_period_cost_ids
+        )
+    ]
+
+    snapshot_groups = {}
+    orphan_revs = []
+    for rev in candidate_revs:
+        snap_id = rev.period_cost_id_snapshot
+        if snap_id is None:
+            orphan_revs.append(rev)
+            continue
+        snapshot_groups.setdefault(snap_id, []).append(rev)
+
+    recovered = []
+    ambiguous = [
+        {
+            "shooting_day_id": None,
+            "department_name": rev.department_name_snapshot,
+            "subcategory_name": rev.subcategory_name_snapshot,
+            "item_name": rev.item_name_snapshot,
+            "revision_ids": [rev.id],
+            "reason": "Period-cost revision missing period_cost_id_snapshot.",
+        }
+        for rev in orphan_revs
+    ]
+
+    for snap_id in sorted(snapshot_groups):
+        grp = snapshot_groups[snap_id]
+        is_valid, invalid_reason = _validate_snapshot_revision_chain(
+            grp,
+            create_actions=_REVISION_PERIOD_CREATE_ACTIONS,
+            update_actions=_REVISION_PERIOD_UPDATE_ACTIONS,
+            delete_actions=_REVISION_PERIOD_DELETE_ACTIONS,
+        )
+        if not is_valid:
+            ambiguous.append(
+                {
+                    "shooting_day_id": None,
+                    "department_name": grp[0].department_name_snapshot,
+                    "subcategory_name": grp[0].subcategory_name_snapshot,
+                    "item_name": grp[-1].item_name_snapshot or grp[0].item_name_snapshot,
+                    "revision_ids": [r.id for r in grp],
+                    "reason": invalid_reason,
+                }
+            )
+            continue
+
+        initial_rev = grp[0]
+        final_rev = grp[-1]
+        recovered.append(
+            {
+                "id": snap_id,
+                "department_name": (
+                    final_rev.department_name_snapshot
+                    or initial_rev.department_name_snapshot
+                ),
+                "subcategory_name": (
+                    final_rev.subcategory_name_snapshot
+                    or initial_rev.subcategory_name_snapshot
+                ),
+                "item_name": (
+                    final_rev.item_name_snapshot or initial_rev.item_name_snapshot
+                ),
+                "calculation_mode": _extract_revision_calc_mode(initial_rev, final_rev),
+                "period_type": _extract_revision_state_field(
+                    initial_rev,
+                    "period_type",
+                    fallback_rev=final_rev,
+                    default=SchedulePeriodCost.PeriodType.ONE_TIME_LICENCE,
+                ),
+                "period_start_date": _extract_revision_state_field(
+                    initial_rev,
+                    "period_start_date",
+                    fallback_rev=final_rev,
+                ),
+                "period_end_date": _extract_revision_state_field(
+                    initial_rev,
+                    "period_end_date",
+                    fallback_rev=final_rev,
+                ),
+                "original_estimate": initial_rev.new_amount,
+            }
+        )
+
+    return recovered, ambiguous
+
+
+def _get_or_init_summary_dept_entry_by_name(
+    dept_map,
+    production,
+    dept_name,
+    prod_depts_cache,
+):
+    if prod_depts_cache["data"] is None:
+        prod_depts_cache["data"] = {
+            _normalized_name(pd.effective_name): pd
+            for pd in ProductionCustomDepartment.objects.filter(
+                production=production
+            ).select_related("department_template")
+        }
+
+    resolved_name = dept_name or "Deleted Department"
+    matched_pd = prod_depts_cache["data"].get(_normalized_name(resolved_name))
+    if matched_pd is not None:
+        dept_key = _department_key_for_prod_dept(matched_pd)
+        resolved_name = matched_pd.effective_name
+        dept_code = matched_pd.effective_code
+        dept_sort = matched_pd.sort_order
+        prod_dept_id = matched_pd.id
+        dept_tmpl_id = matched_pd.department_template_id
+        is_custom = matched_pd.is_custom
+    else:
+        dept_key = f"DEL:{_normalized_name(resolved_name)}"
+        dept_code = ""
+        dept_sort = 9999
+        prod_dept_id = None
+        dept_tmpl_id = None
+        is_custom = True
+
+    return dept_map.setdefault(
+        dept_key,
+        {
+            "department_key": dept_key,
+            "production_department_id": prod_dept_id,
+            "department_template_id": dept_tmpl_id,
+            "is_custom": is_custom,
+            "name": resolved_name,
+            "code": dept_code,
+            "sort_order": dept_sort,
+            "original_estimate": ZERO,
+            "revised_estimate": ZERO,
+            "subcategories": {},
+        },
+    )
+
+
 def get_schedule_estimate_summary(production_id, schedule_id, organization):
     """
     Build an estimate-only schedule breakdown (Department -> Subcategory ->
-    Estimate Item hierarchy + Day-level totals) for Schedule summaries and future
-    Expense Module integration.
+    Estimate Item hierarchy + Day-level totals + Period-cost totals) for
+    Schedule summaries and future Expense Module integration.
 
-    Preserves deleted line items in Original Estimate (via ScheduleEstimateRevision)
-    while Revised Estimate reflects active line items only. Contains zero actual
-    expense, variance, or recording-status state.
+    Preserves deleted line items and deleted period costs in Original Estimate
+    (via ScheduleEstimateRevision) while Revised Estimate reflects active items
+    only. Contains zero actual expense, variance, or recording-status state.
     """
     production = _get_production_or_404(production_id, organization)
     schedule = _get_schedule_or_404(production, schedule_id)
@@ -5234,8 +6025,8 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
     dept_map = {}
     day_stats = {}
     active_item_ids = set()
-    sched_original = ZERO
-    sched_revised = ZERO
+    days_original = ZERO
+    days_revised = ZERO
 
     for day in days:
         if day.status == ShootingDay.Status.CANCELLED:
@@ -5284,11 +6075,15 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
                     sub_entry["items"].append(
                         {
                             "id": item.id,
+                            "scope": "DAY_ITEM",
                             "shooting_day_id": day.id,
                             "day_number": day.day_number,
                             "shoot_date": day.shoot_date,
                             "item_name": item.item_name,
                             "calculation_mode": item.calculation_mode,
+                            "period_type": None,
+                            "period_start_date": None,
+                            "period_end_date": None,
                             "original_estimate": orig,
                             "revised_estimate": rev,
                         }
@@ -5300,8 +6095,8 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
                     dept_entry["revised_estimate"] += rev
                     day_original += orig
                     day_revised += rev
-                    sched_original += orig
-                    sched_revised += rev
+                    days_original += orig
+                    days_revised += rev
 
         day_stats[day.id] = {
             "day": day,
@@ -5314,7 +6109,7 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
         active_item_ids,
     )
 
-    prod_depts_by_name = None
+    prod_depts_cache = {"data": None}
     for del_item in recovered_deleted:
         day_id = del_item["shooting_day_id"]
         if day_id not in day_stats:
@@ -5325,53 +6120,28 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
         if dd is not None:
             prod_dept = dd.production_department
             dept_key = _department_key_for_prod_dept(prod_dept)
-            dept_name = dd.name
-            dept_code = dd.code
-            dept_sort = dd.sort_order
-            prod_dept_id = prod_dept.id
-            dept_tmpl_id = prod_dept.department_template_id
-            is_custom = prod_dept.is_custom
+            dept_entry = dept_map.setdefault(
+                dept_key,
+                {
+                    "department_key": dept_key,
+                    "production_department_id": prod_dept.id,
+                    "department_template_id": prod_dept.department_template_id,
+                    "is_custom": prod_dept.is_custom,
+                    "name": dd.name,
+                    "code": dd.code,
+                    "sort_order": dd.sort_order,
+                    "original_estimate": ZERO,
+                    "revised_estimate": ZERO,
+                    "subcategories": {},
+                },
+            )
         else:
-            if prod_depts_by_name is None:
-                prod_depts_by_name = {
-                    _normalized_name(pd.effective_name): pd
-                    for pd in ProductionCustomDepartment.objects.filter(
-                        production=production
-                    ).select_related("department_template")
-                }
-            dept_name = del_item["department_name"] or "Deleted Department"
-            matched_pd = prod_depts_by_name.get(_normalized_name(dept_name))
-            if matched_pd is not None:
-                dept_key = _department_key_for_prod_dept(matched_pd)
-                dept_name = matched_pd.effective_name
-                dept_code = matched_pd.effective_code
-                dept_sort = matched_pd.sort_order
-                prod_dept_id = matched_pd.id
-                dept_tmpl_id = matched_pd.department_template_id
-                is_custom = matched_pd.is_custom
-            else:
-                dept_key = f"DEL:{_normalized_name(dept_name)}"
-                dept_code = ""
-                dept_sort = 9999
-                prod_dept_id = None
-                dept_tmpl_id = None
-                is_custom = True
-
-        dept_entry = dept_map.setdefault(
-            dept_key,
-            {
-                "department_key": dept_key,
-                "production_department_id": prod_dept_id,
-                "department_template_id": dept_tmpl_id,
-                "is_custom": is_custom,
-                "name": dept_name,
-                "code": dept_code,
-                "sort_order": dept_sort,
-                "original_estimate": ZERO,
-                "revised_estimate": ZERO,
-                "subcategories": {},
-            },
-        )
+            dept_entry = _get_or_init_summary_dept_entry_by_name(
+                dept_map,
+                production,
+                del_item["department_name"],
+                prod_depts_cache,
+            )
 
         sub_name = del_item["subcategory_name"] or "General"
         sub_key = _normalized_name(sub_name)
@@ -5390,11 +6160,15 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
         sub_entry["items"].append(
             {
                 "id": del_item["id"],
+                "scope": "DAY_ITEM",
                 "shooting_day_id": day_obj.id,
                 "day_number": day_obj.day_number,
                 "shoot_date": day_obj.shoot_date,
                 "item_name": del_item["item_name"],
                 "calculation_mode": del_item["calculation_mode"],
+                "period_type": None,
+                "period_start_date": None,
+                "period_end_date": None,
                 "is_deleted": True,
                 "original_estimate": orig,
                 "revised_estimate": ZERO,
@@ -5405,7 +6179,149 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
         sub_entry["original_estimate"] += orig
         dept_entry["original_estimate"] += orig
         day_stats[day_id]["original_estimate"] += orig
-        sched_original += orig
+        days_original += orig
+
+    # Production Period & One-Time Costs (Schedule-level)
+    active_period_costs = list(
+        SchedulePeriodCost.objects.filter(schedule=schedule, is_active=True)
+        .select_related(
+            "production_department__department_template",
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .order_by("sort_order", "id")
+    )
+    active_period_cost_ids = set()
+    period_original = ZERO
+    period_revised = ZERO
+    period_cost_rows = []
+
+    for pc in active_period_costs:
+        active_period_cost_ids.add(pc.id)
+        prod_dept = pc.production_department
+        dept_key = _department_key_for_prod_dept(prod_dept)
+        dept_entry = dept_map.setdefault(
+            dept_key,
+            {
+                "department_key": dept_key,
+                "production_department_id": prod_dept.id,
+                "department_template_id": prod_dept.department_template_id,
+                "is_custom": prod_dept.is_custom,
+                "name": prod_dept.effective_name,
+                "code": prod_dept.effective_code,
+                "sort_order": prod_dept.sort_order,
+                "original_estimate": ZERO,
+                "revised_estimate": ZERO,
+                "subcategories": {},
+            },
+        )
+        sub_name = _period_cost_subcat_name(pc) or "General"
+        sub_sort = (
+            pc.subcategory_template.sort_order
+            if pc.subcategory_template is not None
+            else (pc.custom_subcategory.sort_order if pc.custom_subcategory is not None else 9999)
+        )
+        sub_key = _normalized_name(sub_name)
+        sub_entry = dept_entry["subcategories"].setdefault(
+            sub_key,
+            {
+                "name": sub_name,
+                "sort_order": sub_sort,
+                "original_estimate": ZERO,
+                "revised_estimate": ZERO,
+                "items": [],
+            },
+        )
+
+        orig = pc.original_estimated_amount
+        rev = pc.estimated_amount
+        item_row = {
+            "id": pc.id,
+            "scope": "PERIOD_COST",
+            "shooting_day_id": None,
+            "day_number": None,
+            "shoot_date": None,
+            "item_name": pc.item_name,
+            "calculation_mode": pc.calculation_mode,
+            "period_type": pc.period_type,
+            "period_start_date": pc.period_start_date,
+            "period_end_date": pc.period_end_date,
+            "original_estimate": orig,
+            "revised_estimate": rev,
+        }
+        sub_entry["items"].append(item_row)
+        period_cost_rows.append(
+            {
+                **item_row,
+                "department_name": dept_entry["name"],
+                "subcategory_name": sub_name,
+                "is_deleted": False,
+            }
+        )
+
+        sub_entry["original_estimate"] += orig
+        sub_entry["revised_estimate"] += rev
+        dept_entry["original_estimate"] += orig
+        dept_entry["revised_estimate"] += rev
+        period_original += orig
+        period_revised += rev
+
+    recovered_period_costs, period_ambiguous = (
+        _recover_deleted_period_costs_from_revisions(
+            schedule,
+            active_period_cost_ids,
+        )
+    )
+    ambiguous_histories.extend(period_ambiguous)
+
+    for del_pc in recovered_period_costs:
+        dept_entry = _get_or_init_summary_dept_entry_by_name(
+            dept_map,
+            production,
+            del_pc["department_name"],
+            prod_depts_cache,
+        )
+        sub_name = del_pc["subcategory_name"] or "General"
+        sub_key = _normalized_name(sub_name)
+        sub_entry = dept_entry["subcategories"].setdefault(
+            sub_key,
+            {
+                "name": sub_name,
+                "sort_order": 9999,
+                "original_estimate": ZERO,
+                "revised_estimate": ZERO,
+                "items": [],
+            },
+        )
+        orig = del_pc["original_estimate"]
+        del_row = {
+            "id": del_pc["id"],
+            "scope": "PERIOD_COST",
+            "shooting_day_id": None,
+            "day_number": None,
+            "shoot_date": None,
+            "item_name": del_pc["item_name"],
+            "calculation_mode": del_pc["calculation_mode"],
+            "period_type": del_pc["period_type"],
+            "period_start_date": del_pc["period_start_date"],
+            "period_end_date": del_pc["period_end_date"],
+            "is_deleted": True,
+            "original_estimate": orig,
+            "revised_estimate": ZERO,
+        }
+        sub_entry["items"].append(del_row)
+        period_cost_rows.append(
+            {
+                **del_row,
+                "department_name": dept_entry["name"],
+                "subcategory_name": sub_name,
+            }
+        )
+
+        # Deleted period costs contribute to Original Estimate only
+        sub_entry["original_estimate"] += orig
+        dept_entry["original_estimate"] += orig
+        period_original += orig
 
     day_rows = [
         {
@@ -5451,12 +6367,19 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
             }
         )
 
+    sched_original = days_original + period_original
+    sched_revised = days_revised + period_revised
+
     return {
         "schedule_id": schedule.id,
         "schedule_name": schedule.name,
         "production_id": production.id,
         "production_name": production.name,
         "summary": {
+            "shooting_days_original_estimate": days_original,
+            "shooting_days_revised_estimate": days_revised,
+            "period_costs_original_estimate": period_original,
+            "period_costs_revised_estimate": period_revised,
             "original_estimate": sched_original,
             "revised_estimate": sched_revised,
             "has_ambiguous_history": bool(ambiguous_histories),
@@ -5464,4 +6387,5 @@ def get_schedule_estimate_summary(production_id, schedule_id, organization):
         },
         "departments": departments_out,
         "shooting_days": day_rows,
+        "period_costs": period_cost_rows,
     }

@@ -15,6 +15,9 @@ from .serializers import (
     DaySubcategoryCreateSerializer,
     DaySubcategoryUpdateSerializer,
     ExtensionShootingDaysCreateSerializer,
+    PeriodCostCreateSerializer,
+    PeriodCostOutputSerializer,
+    PeriodCostUpdateSerializer,
     SaveDayDepartmentEstimateSerializer,
     ScheduleCreateSerializer,
     ScheduleCustomDepartmentCreateSerializer,
@@ -42,17 +45,20 @@ from .services import (
     add_subcategory_to_day_department,
     archive_schedule,
     create_estimate_item,
+    create_period_cost,
     create_production_custom_subcategory,
     create_schedule,
     create_schedule_custom_department,
     create_shared_cost,
     delete_day_department_subcategory,
     delete_estimate_item,
+    delete_period_cost,
     delete_production_custom_subcategory,
     delete_schedule,
     delete_shooting_day,
     delete_shared_cost,
     get_day_department_estimate,
+    get_period_cost_detail,
     get_schedule_detail,
     get_schedule_estimate_summary,
     get_schedule_library,
@@ -60,6 +66,7 @@ from .services import (
     get_shooting_day_detail,
     list_available_schedule_departments,
     list_day_department_subcategories,
+    list_period_costs,
     list_production_custom_subcategories,
     list_production_schedules,
     list_schedule_revisions,
@@ -69,6 +76,7 @@ from .services import (
     save_day_department_estimate,
     update_day_department_subcategory,
     update_estimate_item,
+    update_period_cost,
     update_production_custom_subcategory,
     update_schedule,
     update_shared_cost,
@@ -803,6 +811,88 @@ class SharedCostDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class PeriodCostListCreateView(APIView):
+    """
+    GET/POST schedule-level production period & one-time estimate costs
+    (software subscriptions, licences, pickup-to-return rentals, negotiated packages).
+    """
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def get(self, request, production_id, schedule_id):
+        organization = _get_request_organization(request)
+        items = list_period_costs(production_id, schedule_id, organization)
+        serializer = PeriodCostOutputSerializer(items, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self, request, production_id, schedule_id):
+        organization = _get_request_organization(request)
+        serializer = PeriodCostCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        payload = dict(serializer.validated_data)
+        reason = payload.pop("reason", "")
+        data = create_period_cost(
+            production_id,
+            schedule_id,
+            organization,
+            payload=payload,
+            reason=reason,
+            user=request.user,
+        )
+        out = PeriodCostOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_201_CREATED)
+
+
+class PeriodCostDetailView(APIView):
+    """GET/PATCH/DELETE a single SchedulePeriodCost."""
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def get(self, request, production_id, schedule_id, period_cost_id):
+        organization = _get_request_organization(request)
+        data = get_period_cost_detail(
+            production_id,
+            schedule_id,
+            period_cost_id,
+            organization,
+        )
+        serializer = PeriodCostOutputSerializer(data)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request, production_id, schedule_id, period_cost_id):
+        organization = _get_request_organization(request)
+        serializer = PeriodCostUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        payload = dict(serializer.validated_data)
+        reason = payload.pop("reason", "")
+        data = update_period_cost(
+            production_id,
+            schedule_id,
+            period_cost_id,
+            organization,
+            payload=payload,
+            reason=reason,
+            user=request.user,
+        )
+        out = PeriodCostOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, production_id, schedule_id, period_cost_id):
+        organization = _get_request_organization(request)
+        reason = request.data.get("reason", "") if isinstance(request.data, dict) else ""
+        delete_period_cost(
+            production_id,
+            schedule_id,
+            period_cost_id,
+            organization,
+            reason=reason,
+            user=request.user,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class ScheduleRevisionListView(APIView):
     """GET: Read-only immutable estimate revision audit log."""
 
@@ -822,6 +912,10 @@ class ScheduleRevisionListView(APIView):
             request.query_params.get("estimate_item_id"),
             "estimate_item_id",
         )
+        period_cost_id = _parse_optional_int(
+            request.query_params.get("period_cost_id"),
+            "period_cost_id",
+        )
         revisions = list_schedule_revisions(
             production_id,
             schedule_id,
@@ -829,6 +923,7 @@ class ScheduleRevisionListView(APIView):
             shooting_day_id=shooting_day_id,
             day_department_id=day_department_id,
             estimate_item_id=estimate_item_id,
+            period_cost_id=period_cost_id,
         )
         serializer = ScheduleEstimateRevisionOutputSerializer(revisions, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)

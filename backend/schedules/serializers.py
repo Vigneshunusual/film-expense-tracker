@@ -8,6 +8,7 @@ from .models import (
     Schedule,
     ScheduleEstimateItem,
     ScheduleEstimateItemComponent,
+    SchedulePeriodCost,
     ScheduleSharedCost,
     ShootingDay,
     ShootingDayArtist,
@@ -217,6 +218,9 @@ class ScheduleSummaryOutputSerializer(serializers.Serializer):
     scheduled_dates_count = serializers.IntegerField()
     date_range_start = serializers.DateField(allow_null=True)
     date_range_end = serializers.DateField(allow_null=True)
+    shooting_days_estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_count = serializers.IntegerField()
     estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     cancelled_historical_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     created_at = serializers.DateTimeField()
@@ -324,6 +328,8 @@ class ScheduleDepartmentBreakdownSerializer(serializers.Serializer):
     name = serializers.CharField()
     code = serializers.CharField(allow_blank=True)
     sort_order = serializers.IntegerField()
+    shooting_days_estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     estimated_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     day_count = serializers.IntegerField()
 
@@ -824,6 +830,233 @@ class SharedCostOutputSerializer(serializers.Serializer):
 
 
 # ============================================================
+# PRODUCTION PERIOD & ONE-TIME COST SERIALIZERS
+# ============================================================
+
+class _PeriodCostDateValidationMixin:
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        start_date = attrs.get("period_start_date")
+        end_date = attrs.get("period_end_date")
+        if (
+            start_date is not None
+            and end_date is not None
+            and end_date < start_date
+        ):
+            raise serializers.ValidationError(
+                {
+                    "period_end_date": [
+                        "Period end date cannot be earlier than period start date."
+                    ]
+                },
+                code="INVALID_PERIOD_DATES",
+            )
+        return attrs
+
+
+class PeriodCostCreateSerializer(
+    _PeriodCostDateValidationMixin,
+    _DepartmentTargetValidationMixin,
+    serializers.Serializer,
+):
+    require_department_target = True
+
+    production_department_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    department_template_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    subcategory_template_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    item_name = serializers.CharField(max_length=200, trim_whitespace=True)
+    group_label = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    period_type = serializers.ChoiceField(
+        choices=SchedulePeriodCost.PeriodType.choices,
+        default=SchedulePeriodCost.PeriodType.ONE_TIME_LICENCE,
+        required=False,
+    )
+    period_start_date = serializers.DateField(required=False, allow_null=True)
+    period_end_date = serializers.DateField(required=False, allow_null=True)
+    calculation_mode = serializers.ChoiceField(
+        choices=ScheduleEstimateItem.CalculationMode.choices,
+    )
+    base_mode = serializers.ChoiceField(
+        choices=ScheduleEstimateItem.BaseMode.choices,
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    unit = serializers.CharField(
+        max_length=40,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    fixed_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    components = EstimateItemComponentInputSerializer(many=True, required=False)
+    reason = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+
+
+class PeriodCostUpdateSerializer(
+    _PeriodCostDateValidationMixin,
+    _DepartmentTargetValidationMixin,
+    serializers.Serializer,
+):
+    require_department_target = False
+
+    production_department_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    department_template_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+    subcategory_template_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
+    custom_subcategory_name = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    item_name = serializers.CharField(max_length=200, trim_whitespace=True, required=False)
+    group_label = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    period_type = serializers.ChoiceField(
+        choices=SchedulePeriodCost.PeriodType.choices,
+        required=False,
+    )
+    period_start_date = serializers.DateField(required=False, allow_null=True)
+    period_end_date = serializers.DateField(required=False, allow_null=True)
+    calculation_mode = serializers.ChoiceField(
+        choices=ScheduleEstimateItem.CalculationMode.choices,
+        required=False,
+    )
+    base_mode = serializers.ChoiceField(
+        choices=ScheduleEstimateItem.BaseMode.choices,
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    unit = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    rate = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    fixed_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    notes = serializers.CharField(required=False, allow_blank=True)
+    sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    components = EstimateItemComponentInputSerializer(many=True, required=False)
+    reason = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+
+
+class PeriodCostComponentOutputSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    component_type = serializers.CharField()
+    label = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    sort_order = serializers.IntegerField()
+
+
+class PeriodCostOutputSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    schedule_id = serializers.IntegerField()
+    item_name = serializers.CharField()
+    group_label = serializers.CharField(allow_blank=True)
+    period_type = serializers.CharField()
+    period_start_date = serializers.DateField(allow_null=True)
+    period_end_date = serializers.DateField(allow_null=True)
+    production_department_id = serializers.IntegerField()
+    department_template_id = serializers.IntegerField(allow_null=True)
+    is_custom_department = serializers.BooleanField()
+    department_name = serializers.CharField()
+    department_code = serializers.CharField(allow_blank=True)
+    subcategory_template_id = serializers.IntegerField(allow_null=True)
+    custom_subcategory_id = serializers.IntegerField(allow_null=True)
+    custom_subcategory_name = serializers.CharField(allow_blank=True)
+    subcategory_name = serializers.CharField()
+    calculation_mode = serializers.CharField()
+    base_mode = serializers.CharField(allow_null=True)
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
+    unit = serializers.CharField(allow_blank=True)
+    rate = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    fixed_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    base_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    components_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    original_estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    sort_order = serializers.IntegerField()
+    notes = serializers.CharField(allow_blank=True)
+    components = PeriodCostComponentOutputSerializer(many=True)
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+
+
+# ============================================================
 # REVISION HISTORY & ESTIMATE-ONLY SUMMARY SERIALIZERS
 # ============================================================
 
@@ -835,6 +1068,8 @@ class ScheduleEstimateRevisionOutputSerializer(serializers.Serializer):
     day_department_id = serializers.IntegerField(allow_null=True)
     estimate_item_id = serializers.IntegerField(allow_null=True)
     estimate_item_id_snapshot = serializers.IntegerField(allow_null=True)
+    period_cost_id = serializers.IntegerField(allow_null=True)
+    period_cost_id_snapshot = serializers.IntegerField(allow_null=True)
     department_name = serializers.CharField(allow_blank=True)
     subcategory_name = serializers.CharField(allow_blank=True)
     item_name = serializers.CharField(allow_blank=True)
@@ -867,6 +1102,10 @@ class ScheduleEstimateAmbiguousHistorySerializer(serializers.Serializer):
 
 
 class ScheduleEstimateSummaryHeaderSerializer(serializers.Serializer):
+    shooting_days_original_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
+    shooting_days_revised_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_original_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
+    period_costs_revised_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
     original_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
     revised_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
     has_ambiguous_history = serializers.BooleanField()
@@ -875,14 +1114,23 @@ class ScheduleEstimateSummaryHeaderSerializer(serializers.Serializer):
 
 class ScheduleEstimateSummaryItemSerializer(serializers.Serializer):
     id = serializers.IntegerField(allow_null=True)
-    shooting_day_id = serializers.IntegerField()
-    day_number = serializers.IntegerField()
+    scope = serializers.CharField(required=False)
+    shooting_day_id = serializers.IntegerField(allow_null=True)
+    day_number = serializers.IntegerField(allow_null=True)
     shoot_date = serializers.DateField(allow_null=True)
     item_name = serializers.CharField()
     calculation_mode = serializers.CharField()
+    period_type = serializers.CharField(allow_null=True, required=False)
+    period_start_date = serializers.DateField(allow_null=True, required=False)
+    period_end_date = serializers.DateField(allow_null=True, required=False)
     is_deleted = serializers.BooleanField(required=False)
     original_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
     revised_estimate = serializers.DecimalField(max_digits=18, decimal_places=2)
+
+
+class ScheduleEstimateSummaryPeriodCostRowSerializer(ScheduleEstimateSummaryItemSerializer):
+    department_name = serializers.CharField(allow_blank=True)
+    subcategory_name = serializers.CharField(allow_blank=True)
 
 
 class ScheduleEstimateSummarySubcategorySerializer(serializers.Serializer):
@@ -926,3 +1174,4 @@ class ScheduleEstimateSummaryOutputSerializer(serializers.Serializer):
     summary = ScheduleEstimateSummaryHeaderSerializer()
     departments = ScheduleEstimateSummaryDepartmentSerializer(many=True)
     shooting_days = ScheduleEstimateSummaryDaySerializer(many=True)
+    period_costs = ScheduleEstimateSummaryPeriodCostRowSerializer(many=True)
