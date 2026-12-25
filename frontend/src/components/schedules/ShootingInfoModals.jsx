@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Loader2, Plus, Trash2, X } from "lucide-react";
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
+import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
 
 const TIME_OF_DAY_OPTIONS = [
   { value: "DAY", label: "Day" },
@@ -107,110 +108,6 @@ const hasEquipmentValue = (row) =>
       row.equipment_type !== "CAMERA" ||
       String(row.quantity ?? "1").trim() !== "1"
   );
-
-function RemoveRowConfirmModal({
-  isOpen,
-  title,
-  subtitle,
-  description,
-  confirmLabel,
-  onConfirm,
-  onCancel,
-}) {
-  const titleId = useId();
-  const descriptionId = useId();
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => document.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, onCancel]);
-
-  if (!isOpen) return null;
-
-  return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 px-4 py-6 backdrop-blur-[2px]"
-      role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onCancel();
-        }
-      }}
-    >
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-2xl"
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400">
-              <Trash2 size={20} />
-            </div>
-
-            <div>
-              <h3 id={titleId} className="text-lg font-semibold text-foreground">
-                {title}
-              </h3>
-
-              {subtitle && (
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {subtitle}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onCancel}
-            aria-label="Close confirmation"
-            className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <p
-          id={descriptionId}
-          className="mt-5 text-sm leading-6 text-muted-foreground"
-        >
-          {description}
-        </p>
-
-        <div className="mt-6 flex justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent"
-          >
-            Cancel
-          </button>
-
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-red-700"
-          >
-            <Trash2 size={14} />
-            <span>{confirmLabel}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function ModalShell({
   title,
@@ -827,7 +724,7 @@ function ScenesEditorInner({
       )}
     </ModalShell>
 
-      <RemoveRowConfirmModal
+      <ScheduleDeleteConfirmModal
         isOpen={pendingRemoveIdx !== null}
         title={`Remove ${pendingSceneLabel}?`}
         subtitle={`Remove from Day ${dayNumber}`}
@@ -1078,7 +975,7 @@ function ArtistsEditorInner({
       )}
     </ModalShell>
 
-      <RemoveRowConfirmModal
+      <ScheduleDeleteConfirmModal
         isOpen={pendingRemoveIdx !== null}
         title={`Remove ${pendingArtistLabel}?`}
         subtitle={`Remove from Day ${dayNumber}`}
@@ -1261,7 +1158,7 @@ function LocationsEditorInner({
       )}
     </ModalShell>
 
-      <RemoveRowConfirmModal
+      <ScheduleDeleteConfirmModal
         isOpen={pendingRemoveIdx !== null}
         title={`Remove ${pendingLocationLabel}?`}
         subtitle={`Remove from Day ${dayNumber}`}
@@ -1489,7 +1386,7 @@ function EquipmentEditorInner({
       )}
     </ModalShell>
 
-      <RemoveRowConfirmModal
+      <ScheduleDeleteConfirmModal
         isOpen={pendingRemoveIdx !== null}
         title={`Remove ${pendingEquipmentLabel}?`}
         subtitle={`Remove from Day ${dayNumber}`}

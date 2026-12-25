@@ -99,6 +99,45 @@ const shootingInfoSource = readFileSync(
 assert.match(shootingInfoSource, /disabled=\{isSubmitting \|\| !hasChanges\}/);
 assert.equal((shootingInfoSource.match(/hasChanges=\{hasChanges\}/g) || []).length, 5);
 assert.equal((shootingInfoSource.match(/disabled=\{isSubmitting \|\| !canAddRow\}/g) || []).length, 4);
-assert.equal((shootingInfoSource.match(/<RemoveRowConfirmModal/g) || []).length, 4);
+assert.equal((shootingInfoSource.match(/<ScheduleDeleteConfirmModal/g) || []).length, 4);
+
+// 9. Screen 4 Department Notes Save button disables when no changes are made
+const editorSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/pages/schedules/DepartmentEstimateEditor.jsx"),
+  "utf8"
+);
+assert.match(editorSource, /hasNotesChanges/);
+assert.match(editorSource, /!hasNotesChanges/);
+assert.match(editorSource, /filteredDepartments/);
+assert.match(editorSource, /No matching departments, subcategories, or items/);
+
+// 10. Screen 4 uses ScheduleDeleteConfirmModal across all delete actions (no window.confirm)
+const deptCardSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/DayDepartmentEstimateCard.jsx"),
+  "utf8"
+);
+assert.match(deptCardSource, /<ScheduleDeleteConfirmModal/);
+assert.doesNotMatch(deptCardSource, /window\.confirm/);
+assert.match(deptCardSource, /disabled=\{removeDeptMutation\.isPending \|\| hasActiveItems\}/);
+assert.match(deptCardSource, /hasSharedSubItem/);
+
+const sharedCostsSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/SharedCostsModal.jsx"),
+  "utf8"
+);
+assert.match(sharedCostsSource, /<ScheduleDeleteConfirmModal/);
+assert.doesNotMatch(sharedCostsSource, /window\.confirm/);
+
+// 11. AddDayDepartmentModal renders 3-col responsive grid, Already Added disabled cards, and search filtering
+const addDeptModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/AddDayDepartmentModal.jsx"),
+  "utf8"
+);
+assert.match(addDeptModalSource, /const query = search\.trim\(\)\.toLowerCase\(\);/);
+assert.match(addDeptModalSource, /searchableText\.includes\(query\)/);
+assert.match(addDeptModalSource, /grid-cols-1 gap-2 overflow-y-auto.*sm:grid-cols-2 lg:grid-cols-3/);
+assert.match(addDeptModalSource, /Already Added/);
+assert.match(addDeptModalSource, /disabled=\{busy \|\| isAdded\}/);
+assert.match(addDeptModalSource, /No departments found/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

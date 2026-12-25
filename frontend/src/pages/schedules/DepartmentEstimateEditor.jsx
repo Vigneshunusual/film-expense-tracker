@@ -81,6 +81,10 @@ function DepartmentEstimateEditorContent({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedMap, setExpandedMap] = useState({});
+  const [searchCollapseOverrides, setSearchCollapseOverrides] = useState({
+    query: "",
+    map: {},
+  });
   const [expandAllSignal, setExpandAllSignal] = useState({
     mode: null,
     seq: 0,
@@ -182,6 +186,10 @@ function DepartmentEstimateEditorContent({
     ? loadedEstimates[activeNotesDeptId]
     : null;
 
+  const hasNotesChanges =
+    editingNotes !== null &&
+    editingNotes.trim() !== (activeNotesEstimate?.notes || "").trim();
+
   // ----------------------------------------------------------
   // Estimate loading callback
   // ----------------------------------------------------------
@@ -197,10 +205,55 @@ function DepartmentEstimateEditorContent({
   );
 
   // ----------------------------------------------------------
+  // Department search filtering
+  // ----------------------------------------------------------
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredDepartments = useMemo(() => {
+    if (!normalizedQuery) return departments;
+
+    return departments.filter((department) => {
+      if ((department.name || "").toLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+
+      const est = loadedEstimates[department.id];
+      if (!est) return false;
+
+      return (est.subcategories || []).some((subcategory) => {
+        if ((subcategory.name || "").toLowerCase().includes(normalizedQuery)) {
+          return true;
+        }
+
+        return (subcategory.items || []).some(
+          (item) =>
+            (item.item_name || "").toLowerCase().includes(normalizedQuery) ||
+            (item.group_label || "").toLowerCase().includes(normalizedQuery) ||
+            (item.unit || "").toLowerCase().includes(normalizedQuery)
+        );
+      });
+    });
+  }, [departments, loadedEstimates, normalizedQuery]);
+
+  // ----------------------------------------------------------
   // Department expansion
   // ----------------------------------------------------------
 
+  const activeSearchOverrides =
+    searchCollapseOverrides.query === normalizedQuery
+      ? searchCollapseOverrides.map
+      : {};
+
   const isDeptExpanded = (deptId, idx) => {
+    if (normalizedQuery) {
+      if (Object.hasOwn(activeSearchOverrides, deptId)) {
+        return activeSearchOverrides[deptId];
+      }
+
+      return true;
+    }
+
     if (Object.hasOwn(expandedMap, deptId)) {
       return expandedMap[deptId];
     }
@@ -215,7 +268,11 @@ function DepartmentEstimateEditorContent({
       next[department.id] = true;
     });
 
-    setExpandedMap(next);
+    if (normalizedQuery) {
+      setSearchCollapseOverrides({ query: normalizedQuery, map: next });
+    } else {
+      setExpandedMap(next);
+    }
 
     setExpandAllSignal((prev) => ({
       mode: "expand",
@@ -230,7 +287,11 @@ function DepartmentEstimateEditorContent({
       next[department.id] = false;
     });
 
-    setExpandedMap(next);
+    if (normalizedQuery) {
+      setSearchCollapseOverrides({ query: normalizedQuery, map: next });
+    } else {
+      setExpandedMap(next);
+    }
 
     setExpandAllSignal((prev) => ({
       mode: "collapse",
@@ -295,6 +356,7 @@ function DepartmentEstimateEditorContent({
       isReadOnly ||
       !activeNotesEstimate ||
       editingNotes === null ||
+      !hasNotesChanges ||
       saveNotesMutation.isPending
     ) {
       return;
@@ -781,9 +843,31 @@ function DepartmentEstimateEditorContent({
                 </button>
               )}
             </div>
+          ) : filteredDepartments.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card p-10 text-center shadow-xs">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                <Search size={20} />
+              </div>
+
+              <h2 className="mt-4 text-base font-semibold text-foreground">
+                No matching departments, subcategories, or items
+              </h2>
+
+              <p className="mt-1.5 text-sm text-muted-foreground">
+                No estimates on Day {day.day_number} matched &ldquo;{searchQuery.trim()}&rdquo;.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="mt-4 inline-flex h-9 items-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground hover:bg-accent"
+              >
+                Clear Search
+              </button>
+            </div>
           ) : (
             <div className="space-y-3">
-              {departments.map((dept, idx) => (
+              {filteredDepartments.map((dept, idx) => (
                 <DayDepartmentEstimateCard
                   key={dept.id}
                   indexNumber={idx + 1}
@@ -795,15 +879,23 @@ function DepartmentEstimateEditorContent({
                   expandAllSignal={expandAllSignal}
                   searchQuery={searchQuery}
                   isReadOnly={isReadOnly}
-                  isSelectedForNotes={
-                    activeNotesDeptId === dept.id
-                  }
-                  onToggleExpand={(id) =>
-                    setExpandedMap((prev) => ({
-                      ...prev,
-                      [id]: !isDeptExpanded(id, idx),
-                    }))
-                  }
+                  onToggleExpand={(id) => {
+                    const nextVal = !isDeptExpanded(id, idx);
+                    if (normalizedQuery) {
+                      setSearchCollapseOverrides({
+                        query: normalizedQuery,
+                        map: {
+                          ...activeSearchOverrides,
+                          [id]: nextVal,
+                        },
+                      });
+                    } else {
+                      setExpandedMap((prev) => ({
+                        ...prev,
+                        [id]: nextVal,
+                      }));
+                    }
+                  }}
                   onSelectForNotes={(id) => {
                     setSelectedDeptIdForNotes(id);
                     setEditingNotes(null);
@@ -1005,7 +1097,8 @@ function DepartmentEstimateEditorContent({
                     type="button"
                     disabled={
                       isReadOnly ||
-                      saveNotesMutation.isPending
+                      saveNotesMutation.isPending ||
+                      !hasNotesChanges
                     }
                     onClick={handleSaveDepartmentNotes}
                     className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"

@@ -8,6 +8,7 @@ import {
 
 import {
   Building2,
+  Check,
   Loader2,
   Plus,
   Search,
@@ -20,6 +21,16 @@ import {
 } from "../../hooks/schedules/useSchedules";
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
+
+const isDepartmentAdded = (department, existingKeys) =>
+  (department.production_department_id != null &&
+    existingKeys.has(
+      `PD:${String(department.production_department_id)}`
+    )) ||
+  (department.department_template_id != null &&
+    existingKeys.has(
+      `DT:${String(department.department_template_id)}`
+    ));
 
 // =========================================
 // ADD DAY DEPARTMENT MODAL
@@ -41,6 +52,7 @@ function AddDayDepartmentModalInner({
 
   const searchRef = useRef(null);
   const nameRef = useRef(null);
+  const listboxRef = useRef(null);
 
   // =========================================
   // FORM STATE
@@ -67,9 +79,7 @@ function AddDayDepartmentModalInner({
     isError,
     error: departmentsError,
     refetch,
-  } = useAvailableScheduleDepartments(productionId, {
-    search,
-  });
+  } = useAvailableScheduleDepartments(productionId);
 
   const createCustomDeptMutation =
     useCreateScheduleCustomDepartment(productionId);
@@ -119,32 +129,34 @@ function AddDayDepartmentModalInner({
   }, [existingDepartments]);
 
   // =========================================
-  // FILTER AVAILABLE DEPARTMENTS
+  // FILTER MATCHING & AVAILABLE DEPARTMENTS
   // =========================================
 
-  const filteredAvailable = useMemo(() => {
-    return departmentList.filter((department) => {
-      if (
-        department.production_department_id != null &&
-        existingKeys.has(
-          `PD:${String(department.production_department_id)}`
-        )
-      ) {
-        return false;
-      }
+  const matchingDepartments = useMemo(() => {
+    const query = search.trim().toLowerCase();
 
-      if (
-        department.department_template_id != null &&
-        existingKeys.has(
-          `DT:${String(department.department_template_id)}`
-        )
-      ) {
-        return false;
-      }
+    return departmentList
+      .filter((department) => {
+        if (!query) {
+          return true;
+        }
 
-      return true;
-    });
-  }, [departmentList, existingKeys]);
+        const searchableText = `${department.name || ""} ${
+          department.code || ""
+        }`.toLowerCase();
+
+        return searchableText.includes(query);
+      })
+      .map((department) => ({
+        ...department,
+        isAlreadyAdded: isDepartmentAdded(department, existingKeys),
+      }));
+  }, [departmentList, existingKeys, search]);
+
+  const selectableDepartments = useMemo(
+    () => matchingDepartments.filter((department) => !department.isAlreadyAdded),
+    [matchingDepartments]
+  );
 
   // =========================================
   // FOCUS INPUT WHEN MODAL OPENS
@@ -204,13 +216,13 @@ function AddDayDepartmentModalInner({
       // =====================================
 
       if (mode === "existing") {
-        const picked = filteredAvailable.find(
+        const picked = selectableDepartments.find(
           (department) =>
             department.department_key === selectedKey
         );
 
         if (!picked) {
-          setError("Please select a department to add.");
+          setError("Please select an available department to add.");
           return;
         }
 
@@ -310,7 +322,7 @@ function AddDayDepartmentModalInner({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
+        className="w-full max-w-2xl rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
       >
         {/* =====================================
             HEADER
@@ -387,7 +399,7 @@ function AddDayDepartmentModalInner({
 
         <form
           onSubmit={handleSubmit}
-          className="mt-4 space-y-4"
+          className="mt-3.5 space-y-3"
         >
           {/* ERROR MESSAGE */}
 
@@ -405,7 +417,7 @@ function AddDayDepartmentModalInner({
           ===================================== */}
 
           {mode === "existing" ? (
-            <div className="space-y-3">
+            <div className="space-y-2">
               {/* SEARCH */}
 
               <div>
@@ -416,7 +428,7 @@ function AddDayDepartmentModalInner({
                   Search Departments
                 </label>
 
-                <div className="relative mt-1.5">
+                <div className="relative mt-1">
                   <Search
                     size={16}
                     className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -428,9 +440,49 @@ function AddDayDepartmentModalInner({
                     type="search"
                     value={search}
                     disabled={busy}
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-controls="day-dept-listbox"
+                    aria-activedescendant={
+                      selectedKey
+                        ? `day-dept-opt-${selectedKey}`
+                        : undefined
+                    }
                     onChange={(event) => {
                       setSearch(event.target.value);
                       setSelectedKey("");
+                      setError("");
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        selectableDepartments.length === 0 ||
+                        (event.key !== "ArrowDown" &&
+                          event.key !== "ArrowUp")
+                      ) {
+                        return;
+                      }
+
+                      event.preventDefault();
+                      const currentIdx = selectableDepartments.findIndex(
+                        (d) => d.department_key === selectedKey
+                      );
+                      const nextIdx =
+                        event.key === "ArrowDown"
+                          ? currentIdx < selectableDepartments.length - 1
+                            ? currentIdx + 1
+                            : 0
+                          : currentIdx > 0
+                            ? currentIdx - 1
+                            : selectableDepartments.length - 1;
+                      const nextKey =
+                        selectableDepartments[nextIdx].department_key;
+                      setSelectedKey(nextKey);
+                      setError("");
+                      listboxRef.current
+                        ?.querySelector(
+                          `[data-dept-key="${CSS.escape(String(nextKey))}"]`
+                        )
+                        ?.scrollIntoView({ block: "nearest" });
                     }}
                     placeholder="Search built-in or custom departments..."
                     className="h-10 w-full rounded-xl border border-input bg-background pl-9 pr-3 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
@@ -438,21 +490,29 @@ function AddDayDepartmentModalInner({
                 </div>
               </div>
 
-              {/* DEPARTMENT SELECT */}
+              {/* LIVE FILTERED DEPARTMENT GRID */}
 
               <div>
-                <label
-                  htmlFor="day-dept-select"
-                  className="block text-sm font-medium text-foreground"
-                >
-                  Department{" "}
-                  <span className="text-destructive">*</span>
-                </label>
+                <div className="flex items-center justify-between">
+                  <label
+                    id="day-dept-list-label"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Department{" "}
+                    <span className="text-destructive">*</span>
+                  </label>
+
+                  {!isLoading && !isError && (
+                    <span className="text-[11px] font-normal text-muted-foreground/75">
+                      {selectableDepartments.length} available
+                    </span>
+                  )}
+                </div>
 
                 {isLoading ? (
-                  <div className="mt-1.5 h-10 animate-pulse rounded-xl bg-muted" />
+                  <div className="mt-1 h-36 animate-pulse rounded-xl bg-muted" />
                 ) : isError ? (
-                  <div className="mt-1.5 rounded-xl border border-destructive/30 bg-destructive/10 p-3">
+                  <div className="mt-1 rounded-xl border border-destructive/30 bg-destructive/10 p-3">
                     <p className="text-sm text-destructive">
                       {extractApiErrorMessage(
                         departmentsError,
@@ -468,42 +528,97 @@ function AddDayDepartmentModalInner({
                       Try again
                     </button>
                   </div>
-                ) : (
-                  <select
-                    id="day-dept-select"
-                    value={selectedKey}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setSelectedKey(event.target.value)
-                    }
-                    className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
-                  >
-                    <option value="">
-                      Choose a department...
-                    </option>
-
-                    {filteredAvailable.map((department) => (
-                      <option
-                        key={department.department_key}
-                        value={department.department_key}
-                      >
-                        {department.name} (
-                        {department.is_custom
-                          ? "Custom"
-                          : "Built-in"}
-                        )
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {!isLoading &&
-                  !isError &&
-                  filteredAvailable.length === 0 && (
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      No available departments found. Try another search or create a custom department.
+                ) : matchingDepartments.length === 0 ? (
+                  <div className="mt-1 rounded-xl border border-dashed border-border bg-muted/25 px-4 py-5 text-center">
+                    <p className="text-sm font-medium text-foreground">
+                      No departments found
                     </p>
-                  )}
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {search.trim()
+                        ? "Try another search or switch to Create Custom Department."
+                        : "All available departments are already added, or create a custom department."}
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    ref={listboxRef}
+                    id="day-dept-listbox"
+                    role="listbox"
+                    aria-labelledby="day-dept-list-label"
+                    className="mt-1 grid max-h-52 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-input bg-background p-2 sm:grid-cols-2 lg:grid-cols-3"
+                  >
+                    {matchingDepartments.map((department) => {
+                      const isAdded = department.isAlreadyAdded;
+                      const isSelected =
+                        !isAdded &&
+                        selectedKey === department.department_key;
+
+                      return (
+                        <button
+                          key={department.department_key}
+                          id={`day-dept-opt-${department.department_key}`}
+                          data-dept-key={department.department_key}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          aria-disabled={isAdded || busy}
+                          disabled={busy || isAdded}
+                          onClick={() => {
+                            if (isAdded) return;
+                            setSelectedKey(department.department_key);
+                            setError("");
+                          }}
+                          className={`flex h-full min-h-[66px] flex-col justify-between gap-2 rounded-xl border p-2.5 text-left transition-colors ${
+                            isAdded
+                              ? "cursor-not-allowed border-border/70 bg-muted/45 opacity-70"
+                              : isSelected
+                                ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300"
+                                : "border-border bg-card text-foreground hover:border-blue-400/60 hover:bg-accent/50 disabled:opacity-50"
+                          }`}
+                        >
+                          <div className="flex w-full items-start justify-between gap-1.5">
+                            <span
+                              className="line-clamp-1 text-[13px] font-semibold leading-snug"
+                              title={department.name}
+                            >
+                              {department.name}
+                            </span>
+
+                            <span
+                              className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                                department.is_custom
+                                  ? "border-blue-500/25 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                                  : "border-border bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              {department.is_custom
+                                ? "Custom"
+                                : "Built-in"}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] leading-none">
+                            {isAdded ? (
+                              <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                                <Check size={12} />
+                                <span>Already Added</span>
+                              </span>
+                            ) : isSelected ? (
+                              <span className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
+                                <Check size={12} />
+                                <span>Selected</span>
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                Available
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           ) : (

@@ -29,6 +29,7 @@ import {
 } from "../../utils/scheduleUtils";
 import AddDaySubcategoryModal from "./AddDaySubcategoryModal";
 import EstimateItemModal from "./EstimateItemModal";
+import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
 
 export default function DayDepartmentEstimateCard({
   indexNumber,
@@ -40,7 +41,6 @@ export default function DayDepartmentEstimateCard({
   expandAllSignal,
   searchQuery = "",
   isReadOnly = false,
-  isSelectedForNotes = false,
   onToggleExpand,
   onSelectForNotes,
   onOpenSharedCosts,
@@ -56,10 +56,14 @@ export default function DayDepartmentEstimateCard({
     dayDeptId
   );
 
-  const [collapsedSubs, setCollapsedSubs] = useState({});
+  const [subCollapseOverrides, setSubCollapseOverrides] = useState({
+    seq: 0,
+    map: {},
+  });
   const [inlineDrafts, setInlineDrafts] = useState({});
   const [isAddSubOpen, setIsAddSubOpen] = useState(false);
   const [itemModalState, setItemModalState] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
 
   const addSubMutation = useAddDayDepartmentSubcategory(
     productionId,
@@ -117,22 +121,29 @@ export default function DayDepartmentEstimateCard({
   // Expand / collapse all subcategories
   // ---------------------------------------------------------
 
-  useEffect(() => {
-    if (expandAllSignal?.mode === "expand") {
-      setCollapsedSubs({});
-    } else if (
-      expandAllSignal?.mode === "collapse" &&
-      estimate?.subcategories
-    ) {
-      const next = {};
+  const activeExpandSeq = expandAllSignal?.seq || 0;
+  const activeSubOverrides =
+    subCollapseOverrides.seq === activeExpandSeq
+      ? subCollapseOverrides.map
+      : {};
 
-      estimate.subcategories.forEach((subcategory) => {
-        next[subcategory.id] = true;
-      });
-
-      setCollapsedSubs(next);
+  const getIsSubCollapsed = (subId) => {
+    if (Object.hasOwn(activeSubOverrides, subId)) {
+      return activeSubOverrides[subId];
     }
-  }, [expandAllSignal, estimate?.subcategories]);
+
+    return expandAllSignal?.mode === "collapse";
+  };
+
+  const toggleSubCollapsed = (subId) => {
+    setSubCollapseOverrides({
+      seq: activeExpandSeq,
+      map: {
+        ...activeSubOverrides,
+        [subId]: !getIsSubCollapsed(subId),
+      },
+    });
+  };
 
   // ---------------------------------------------------------
   // Search filtering
@@ -179,6 +190,12 @@ export default function DayDepartmentEstimateCard({
   }, [estimate, q]);
 
   const hasDirtyInline = Object.keys(inlineDrafts).length > 0;
+
+  const hasActiveItems = estimate
+    ? (estimate.subcategories || []).some(
+        (sub) => (sub.items || []).length > 0
+      )
+    : Number(departmentSummary.item_count || 0) > 0;
 
   const deptTotal =
     estimate?.department_total ??
@@ -455,7 +472,12 @@ export default function DayDepartmentEstimateCard({
   // Delete subcategory
   // ---------------------------------------------------------
 
-  const handleDeleteSubcategory = async (subcategory) => {
+  const requestDeleteSubcategory = (subcategory) => {
+    if (isReadOnly || deleteSubMutation.isPending) return;
+    setDeleteConfirm({ type: "subcategory", subcategory });
+  };
+
+  const handleConfirmDeleteSubcategory = async (subcategory) => {
     if (isReadOnly || deleteSubMutation.isPending) return;
 
     try {
@@ -464,12 +486,16 @@ export default function DayDepartmentEstimateCard({
         subcategoryId: subcategory.id,
       });
 
+      setDeleteConfirm(null);
+
       onNotify?.({
         type: "success",
         title: "Subcategory removed",
         message: `Removed "${subcategory.name}".`,
       });
     } catch (error) {
+      setDeleteConfirm(null);
+
       onNotify?.({
         type: "error",
         title: "Cannot remove subcategory",
@@ -532,7 +558,19 @@ export default function DayDepartmentEstimateCard({
   // Delete estimate item
   // ---------------------------------------------------------
 
-  const handleDeleteItem = async (item) => {
+  const requestDeleteItem = (subcategory, item) => {
+    if (
+      isReadOnly ||
+      item.is_shared_allocation ||
+      deleteItemMutation.isPending
+    ) {
+      return;
+    }
+
+    setDeleteConfirm({ type: "item", subcategory, item });
+  };
+
+  const handleConfirmDeleteItem = async (item) => {
     if (
       isReadOnly ||
       item.is_shared_allocation ||
@@ -547,12 +585,16 @@ export default function DayDepartmentEstimateCard({
         itemId: item.id,
       });
 
+      setDeleteConfirm(null);
+
       onNotify?.({
         type: "success",
         title: "Item deleted",
         message: `Deleted "${item.item_name}".`,
       });
     } catch (error) {
+      setDeleteConfirm(null);
+
       onNotify?.({
         type: "error",
         title: "Cannot delete item",
@@ -568,17 +610,18 @@ export default function DayDepartmentEstimateCard({
   // Remove department from shooting day
   // ---------------------------------------------------------
 
-  const handleRemoveDept = async () => {
+  const requestRemoveDept = () => {
+    if (isReadOnly || removeDeptMutation.isPending || hasActiveItems) return;
+    setDeleteConfirm({ type: "department" });
+  };
+
+  const handleConfirmRemoveDept = async () => {
     if (isReadOnly || removeDeptMutation.isPending) return;
-
-    const confirmed = window.confirm(
-      `Remove "${departmentSummary.name}" from this shooting day?\n\nThis action may be blocked if the department contains saved estimate items or financial records.`
-    );
-
-    if (!confirmed) return;
 
     try {
       await removeDeptMutation.mutateAsync(dayDeptId);
+
+      setDeleteConfirm(null);
 
       onNotify?.({
         type: "success",
@@ -586,6 +629,8 @@ export default function DayDepartmentEstimateCard({
         message: `Removed "${departmentSummary.name}" from this shooting day.`,
       });
     } catch (error) {
+      setDeleteConfirm(null);
+
       onNotify?.({
         type: "error",
         title: "Cannot remove department",
@@ -597,18 +642,28 @@ export default function DayDepartmentEstimateCard({
     }
   };
 
+  const handleConfirmDelete = () => {
+    if (!deleteConfirm) return;
+    if (deleteConfirm.type === "subcategory") {
+      handleConfirmDeleteSubcategory(deleteConfirm.subcategory);
+    } else if (deleteConfirm.type === "item") {
+      handleConfirmDeleteItem(deleteConfirm.item);
+    } else if (deleteConfirm.type === "department") {
+      handleConfirmRemoveDept();
+    }
+  };
+
+  const isDeleting =
+    deleteSubMutation.isPending ||
+    deleteItemMutation.isPending ||
+    removeDeptMutation.isPending;
+
   // ---------------------------------------------------------
   // Render
   // ---------------------------------------------------------
 
   return (
-    <div
-      className={`overflow-hidden rounded-2xl border bg-card transition-colors ${
-        isSelectedForNotes
-          ? "border-blue-500/45 shadow-sm"
-          : "border-slate-200/90 dark:border-slate-800"
-      }`}
-    >
+    <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-card shadow-xs transition-colors dark:border-slate-800">
       {/* Department Header Row */}
       <div
         onClick={() => {
@@ -677,11 +732,15 @@ export default function DayDepartmentEstimateCard({
           {!isReadOnly && (
             <button
               type="button"
-              onClick={handleRemoveDept}
-              disabled={removeDeptMutation.isPending}
+              onClick={requestRemoveDept}
+              disabled={removeDeptMutation.isPending || hasActiveItems}
               aria-label={`Remove ${departmentSummary.name}`}
-              title="Remove department from this shooting day"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+              title={
+                hasActiveItems
+                  ? "Delete estimate items or subcategories first before removing this department"
+                  : "Remove department from this shooting day"
+              }
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
             >
               <Trash2 size={14} />
             </button>
@@ -714,8 +773,11 @@ export default function DayDepartmentEstimateCard({
           ) : (
             <>
               {filteredSubcategories.map((sub, subIdx) => {
-                const isSubCollapsed = Boolean(collapsedSubs[sub.id]);
+                const isSubCollapsed = getIsSubCollapsed(sub.id);
                 const items = sub.items || [];
+                const hasSharedSubItem = items.some(
+                  (item) => item.is_shared_allocation
+                );
 
                 return (
                   <div key={sub.id} className="bg-card">
@@ -723,12 +785,7 @@ export default function DayDepartmentEstimateCard({
                     <div className="flex items-center justify-between gap-3 bg-blue-500/[0.03] px-6 py-2.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          setCollapsedSubs((previous) => ({
-                            ...previous,
-                            [sub.id]: !previous[sub.id],
-                          }))
-                        }
+                        onClick={() => toggleSubCollapsed(sub.id)}
                         className="flex min-w-0 items-center gap-2 text-left text-sm font-semibold text-foreground"
                       >
                         {isSubCollapsed ? (
@@ -759,10 +816,17 @@ export default function DayDepartmentEstimateCard({
                         {!isReadOnly && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteSubcategory(sub)}
-                            disabled={deleteSubMutation.isPending}
+                            onClick={() => requestDeleteSubcategory(sub)}
+                            disabled={
+                              deleteSubMutation.isPending || hasSharedSubItem
+                            }
                             aria-label={`Remove subcategory ${sub.name}`}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                            title={
+                              hasSharedSubItem
+                                ? "Manage linked shared costs before removing this subcategory"
+                                : `Remove subcategory ${sub.name}`
+                            }
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
                           >
                             <Trash2 size={13} />
                           </button>
@@ -1040,7 +1104,7 @@ export default function DayDepartmentEstimateCard({
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                handleDeleteItem(item)
+                                                requestDeleteItem(sub, item)
                                               }
                                               aria-label={`Delete ${item.item_name}`}
                                               className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
@@ -1136,6 +1200,52 @@ export default function DayDepartmentEstimateCard({
             !updateItemMutation.isPending
           ) {
             setItemModalState(null);
+          }
+        }}
+      />
+
+      {/* Delete Confirmation Modal */}
+      <ScheduleDeleteConfirmModal
+        isOpen={Boolean(deleteConfirm)}
+        title={
+          deleteConfirm?.type === "subcategory"
+            ? `Remove "${deleteConfirm.subcategory.name}"?`
+            : deleteConfirm?.type === "item"
+              ? `Delete "${deleteConfirm.item.item_name}"?`
+              : `Remove "${departmentSummary.name}"?`
+        }
+        subtitle={
+          deleteConfirm?.type === "subcategory"
+            ? `${departmentSummary.name} • ${formatScheduleInr(
+                deleteConfirm.subcategory.subtotal
+              )}`
+            : deleteConfirm?.type === "item"
+              ? `${deleteConfirm.subcategory.name} • ${formatScheduleInr(
+                  deleteConfirm.item.estimated_amount
+                )}`
+              : `Day department • ${formatScheduleInr(deptTotal)}`
+        }
+        description={
+          deleteConfirm?.type === "subcategory"
+            ? (deleteConfirm.subcategory.items?.length || 0) > 0
+              ? `Are you sure you want to remove "${deleteConfirm.subcategory.name}"? This will delete ${deleteConfirm.subcategory.items.length} item(s) totaling ${formatScheduleInr(deleteConfirm.subcategory.subtotal)} from this shooting day.`
+              : `Are you sure you want to remove empty subcategory "${deleteConfirm.subcategory.name}" from ${departmentSummary.name}?`
+            : deleteConfirm?.type === "item"
+              ? `Are you sure you want to delete "${deleteConfirm.item.item_name}" (${formatScheduleInr(deleteConfirm.item.estimated_amount)}) from this shooting day?`
+              : `Are you sure you want to remove "${departmentSummary.name}" from this shooting day?`
+        }
+        confirmLabel={
+          deleteConfirm?.type === "subcategory"
+            ? "Remove Subcategory"
+            : deleteConfirm?.type === "item"
+              ? "Delete Item"
+              : "Remove Department"
+        }
+        isProcessing={isDeleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!isDeleting) {
+            setDeleteConfirm(null);
           }
         }}
       />

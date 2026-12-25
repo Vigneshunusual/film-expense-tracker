@@ -12,6 +12,7 @@ import {
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import { formatScheduleInr } from "../../utils/scheduleUtils";
+import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
 
 // =========================================
 // HELPERS
@@ -73,6 +74,7 @@ function SharedCostsModalInner({
 
   const [notes, setNotes] = useState("");
   const [formError, setFormError] = useState("");
+  const [pendingDeleteCost, setPendingDeleteCost] = useState(null);
 
   // =========================================
   // QUERIES
@@ -181,7 +183,7 @@ function SharedCostsModalInner({
 
   useEffect(() => {
     const handleEscape = (event) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !busy && !pendingDeleteCost) {
         onClose();
       }
     };
@@ -191,7 +193,7 @@ function SharedCostsModalInner({
     return () => {
       document.removeEventListener("keydown", handleEscape);
     };
-  }, [busy, onClose]);
+  }, [busy, pendingDeleteCost, onClose]);
 
   // =========================================
   // RESET FORM
@@ -581,24 +583,28 @@ function SharedCostsModalInner({
   // DELETE SHARED COST
   // =========================================
 
-  const handleDelete = async (sharedCost) => {
+  const requestDelete = (sharedCost) => {
     if (busy || isReadOnly) return;
+    setPendingDeleteCost(sharedCost);
+  };
 
-    const confirmed = window.confirm(
-      `Delete shared cost "${sharedCost.title}"?\n\nThis will remove its allocations from all linked shooting days.`
-    );
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteCost || busy || isReadOnly) return;
 
-    if (!confirmed) return;
-
+    const targetCost = pendingDeleteCost;
     setFormError("");
 
     try {
-      await deleteMutation.mutateAsync(sharedCost.id);
+      await deleteMutation.mutateAsync(targetCost.id);
+
+      setPendingDeleteCost(null);
 
       onNotify?.(
-        `Removed shared cost "${sharedCost.title}".`
+        `Removed shared cost "${targetCost.title}".`
       );
     } catch (error) {
+      setPendingDeleteCost(null);
+
       setFormError(
         extractApiErrorMessage(
           error,
@@ -1178,7 +1184,7 @@ function SharedCostsModalInner({
                                 type="button"
                                 disabled={busy}
                                 onClick={() =>
-                                  handleDelete(sharedCost)
+                                  requestDelete(sharedCost)
                                 }
                                 aria-label={`Delete ${sharedCost.title}`}
                                 className="flex h-7 w-7 items-center justify-center rounded-lg border border-border text-destructive hover:bg-destructive/10 disabled:opacity-50"
@@ -1250,6 +1256,27 @@ function SharedCostsModalInner({
           </button>
         </div>
       </div>
+
+      <ScheduleDeleteConfirmModal
+        isOpen={Boolean(pendingDeleteCost)}
+        title={`Delete "${pendingDeleteCost?.title || ""}"?`}
+        subtitle={
+          pendingDeleteCost
+            ? `Multi-day shared cost • ${formatScheduleInr(
+                pendingDeleteCost.total_amount
+              )}`
+            : ""
+        }
+        description={`Are you sure you want to delete "${pendingDeleteCost?.title || ""}"? This will remove its allocations from all linked shooting days.`}
+        confirmLabel="Delete Shared Cost"
+        isProcessing={deleteMutation.isPending}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleteMutation.isPending) {
+            setPendingDeleteCost(null);
+          }
+        }}
+      />
     </div>
   );
 }
