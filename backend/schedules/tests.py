@@ -4537,6 +4537,65 @@ class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
         )
         self.assertEqual(bad_chrono.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_switching_travel_rule_recalculates_with_new_rule_defaults(self):
+        self.client.force_authenticate(user=self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Travel Rule Switch", "planned_days_count": 2, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+
+        # Create HALF_TRAVEL_DAYS (0.50 + 7.00 + 0.50 = 8.00)
+        created = self.client.post(
+            self._period_costs_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "item_name": "Switchable Rental",
+                "period_type": "DATE_RANGE_RENTAL",
+                "chargeable_day_rule": "HALF_TRAVEL_DAYS",
+                "engagement_days": "7.00",
+                "calculation_mode": "DAYS_RATE",
+                "rate": "5000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        pc_id = created.data["id"]
+        self.assertEqual(Decimal(str(created.data["quantity"])), Decimal("8.00"))
+        self.assertEqual(Decimal(str(created.data["estimated_amount"])), Decimal("40000.00"))
+
+        # Switch to FULL_TRAVEL_DAYS with recalculate_quantity=True WITHOUT sending travel factors
+        switched = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/"),
+            {
+                "chargeable_day_rule": "FULL_TRAVEL_DAYS",
+                "recalculate_quantity": True,
+            },
+            format="json",
+        )
+        self.assertEqual(switched.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(switched.data["outward_travel_days"])), Decimal("1.00"))
+        self.assertEqual(Decimal(str(switched.data["return_travel_days"])), Decimal("1.00"))
+        self.assertEqual(Decimal(str(switched.data["quantity"])), Decimal("9.00"))
+        self.assertEqual(Decimal(str(switched.data["estimated_amount"])), Decimal("45000.00"))
+
+        # Explicitly supplied custom travel factors still take precedence over rule defaults
+        custom_factors = self.client.patch(
+            self._period_costs_url(self.leo.id, sid, f"{pc_id}/"),
+            {
+                "chargeable_day_rule": "HALF_TRAVEL_DAYS",
+                "outward_travel_days": "0.25",
+                "return_travel_days": "0.25",
+                "recalculate_quantity": True,
+            },
+            format="json",
+        )
+        self.assertEqual(custom_factors.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(custom_factors.data["quantity"])), Decimal("7.50"))
+        self.assertEqual(Decimal(str(custom_factors.data["estimated_amount"])), Decimal("37500.00"))
+
     def test_extension_rate_precedence_hold_rates_and_atomic_batch_rollback(self):
         self.client.force_authenticate(user=self.owner)
         sched = self.client.post(
@@ -4742,7 +4801,7 @@ class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
             {"subcategory_template_id": self.cam_hire_tmpl.id},
             format="json",
         ).data
-        self.client.post(
+        ext_day_item_res = self.client.post(
             self._schedules_url(
                 self.leo.id,
                 f"{sid}/days/{ext_day_id}/departments/{dd_ext['id']}/subcategories/{sub_ext['id']}/items/",
@@ -4755,6 +4814,8 @@ class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
             },
             format="json",
         )
+        self.assertEqual(ext_day_item_res.status_code, status.HTTP_201_CREATED)
+        ext_day_item_id = ext_day_item_res.data["subcategories"][0]["items"][0]["id"]
 
         # Delete the standalone extension period cost -> verify recovered Original stays 40,000 (NOT 45,000)
         del_ext_pc = self.client.delete(
@@ -4791,4 +4852,36 @@ class Phase1BTravelEngagementAndExtensionTests(ScheduleModuleAPITestBase):
         self.assertEqual(
             Decimal(str(summary["summary"]["revised_estimate"])),
             Decimal("42000.00"),
+        )
+
+        # Also delete standalone extension-only ScheduleEstimateItem -> recovered Original remains 0.00
+        del_ext_item = self.client.delete(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{ext_day_id}/departments/{dd_ext['id']}/items/{ext_day_item_id}/",
+            ),
+            {"reason": "Removed extension day crew"},
+            format="json",
+        )
+        self.assertEqual(del_ext_item.status_code, status.HTTP_200_OK)
+
+        summary_after_day_del = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertFalse(summary_after_day_del["summary"]["has_ambiguous_history"])
+        self.assertEqual(
+            Decimal(str(summary_after_day_del["summary"]["shooting_days_original_estimate"])),
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary_after_day_del["summary"]["shooting_days_revised_estimate"])),
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary_after_day_del["summary"]["original_estimate"])),
+            Decimal("40000.00"),
+        )
+        self.assertEqual(
+            Decimal(str(summary_after_day_del["summary"]["revised_estimate"])),
+            Decimal("40000.00"),
         )

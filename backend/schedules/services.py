@@ -4994,16 +4994,25 @@ def _resolve_period_chargeable_and_hold(
     is_rate_mode = eff_mode in RATE_CALCULATION_MODES
 
     recalculate_requested = bool(payload.get("recalculate_quantity", False))
+    rule_changed = existing is not None and rule != existing.chargeable_day_rule
 
     outward_raw = (
         payload["outward_travel_days"]
         if "outward_travel_days" in payload
-        else (existing.outward_travel_days if existing is not None else None)
+        else (
+            None
+            if rule_changed
+            else (existing.outward_travel_days if existing is not None else None)
+        )
     )
     return_raw = (
         payload["return_travel_days"]
         if "return_travel_days" in payload
-        else (existing.return_travel_days if existing is not None else None)
+        else (
+            None
+            if rule_changed
+            else (existing.return_travel_days if existing is not None else None)
+        )
     )
     outward_days, return_days = _resolve_travel_factors(rule, outward_raw, return_raw)
 
