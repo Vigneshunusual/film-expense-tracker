@@ -5196,3 +5196,306 @@ class Phase2BulkRepeatEstimateTests(ScheduleModuleAPITestBase):
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+    def test_workflow_b_copy_source_item_with_components_and_extension_flag(self):
+        self.client.force_authenticate(user=self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Workflow B Copy", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        d3_id = sched["days"][2]["id"]
+
+        # Create source MULTI_COMPONENT item on Day 1
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        sub1 = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        src_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{sub1['id']}/items/",
+            ),
+            {
+                "item_name": "ARRI Alexa Mini",
+                "group_label": "A-Cam",
+                "calculation_mode": "MULTI_COMPONENT",
+                "base_mode": "DAYS_RATE",
+                "quantity": "2.00",
+                "unit": "days",
+                "rate": "2500.00",
+                "is_extension_cost": True,
+                "notes": "Main body kit",
+                "components": [
+                    {"component_type": "BATTA", "label": "Tech Batta", "amount": "400.00"},
+                    {"component_type": "CONVEYANCE", "label": "Transport", "amount": "600.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(src_resp.status_code, status.HTTP_201_CREATED)
+        src_id = src_resp.data["subcategories"][0]["items"][0]["id"]
+
+        # Workflow B: pass ONLY source_estimate_item_id + target days (include_amounts defaults True)
+        rep = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "source_estimate_item_id": src_id,
+                "shooting_day_ids": [d2_id, d3_id],
+            },
+            format="json",
+        )
+        self.assertEqual(rep.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(rep.data["created_count"], 2)
+        self.assertEqual(rep.data["department_name"], "Camera")
+        self.assertEqual(rep.data["subcategory_name"], "Camera Hire")
+        self.assertEqual(Decimal(str(rep.data["per_day_estimated_amount"])), Decimal("6000.00"))
+        self.assertEqual(Decimal(str(rep.data["total_created_amount"])), Decimal("12000.00"))
+
+        d2_item_info = rep.data["created_items"][0]
+        self.assertTrue(d2_item_info["is_extension_cost"])
+        self.assertEqual(Decimal(str(d2_item_info["original_estimated_amount"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(d2_item_info["estimated_amount"])), Decimal("6000.00"))
+
+        d2_detail = self.client.get(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d2_id}/departments/{d2_item_info['day_department_id']}/estimate/",
+            )
+        ).data
+        d2_item = d2_detail["subcategories"][0]["items"][0]
+        self.assertEqual(len(d2_item["components"]), 2)
+        self.assertEqual(d2_item["components"][0]["label"], "Tech Batta")
+        self.assertEqual(Decimal(str(d2_item["components"][1]["amount"])), Decimal("600.00"))
+
+        # Edit Day 2 independently -> Day 1 and Day 3 stay unchanged
+        self.client.patch(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d2_id}/departments/{d2_item_info['day_department_id']}/items/{d2_item_info['id']}/",
+            ),
+            {"rate": "3000.00"},
+            format="json",
+        )
+        d3_item_obj = ScheduleEstimateItem.objects.get(pk=rep.data["created_items"][1]["id"])
+        self.assertEqual(d3_item_obj.estimated_amount, Decimal("6000.00"))
+        self.assertEqual(
+            ScheduleEstimateRevision.objects.filter(
+                estimate_item_id=d3_item_obj.id,
+                action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            ).count(),
+            1,
+        )
+
+    def test_workflow_b_copy_source_item_zero_amounts_with_range(self):
+        self.client.force_authenticate(user=self.owner)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Workflow B Zero Copy", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        sub1 = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        src = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{sub1['id']}/items/",
+            ),
+            {
+                "item_name": "Focus Puller Kit",
+                "calculation_mode": "MULTI_COMPONENT",
+                "base_mode": "FIXED",
+                "fixed_amount": "4500.00",
+                "components": [
+                    {"component_type": "CONVEYANCE", "label": "Auto", "amount": "500.00"},
+                ],
+            },
+            format="json",
+        ).data
+        src_id = src["subcategories"][0]["items"][0]["id"]
+
+        rep = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "source_estimate_item_id": src_id,
+                "starting_day_id": d2_id,
+                "repeat_count": 2,
+                "include_amounts": False,
+            },
+            format="json",
+        )
+        self.assertEqual(rep.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(rep.data["created_count"], 2)
+        self.assertEqual(Decimal(str(rep.data["per_day_estimated_amount"])), Decimal("0.00"))
+        for row in rep.data["created_items"]:
+            rev = ScheduleEstimateRevision.objects.get(
+                estimate_item_id=row["id"],
+                action_type=ScheduleEstimateRevision.ActionType.ITEM_CREATED,
+            )
+            self.assertEqual(rev.new_amount, Decimal("0.00"))
+            self.assertEqual(rev.new_state["components"][0]["amount"], "0.00")
+
+    def test_workflow_b_safeguards_errors_and_atomic_rollback(self):
+        self.client.force_authenticate(user=self.owner)
+        sched1 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Workflow B Guards 1", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sched2 = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Workflow B Guards 2", "planned_days_count": 2, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched1["id"]
+        d1_id = sched1["days"][0]["id"]
+        d2_id = sched1["days"][1]["id"]
+        d3_id = sched1["days"][2]["id"]
+
+        # Create normal item on Day 1 + shared-cost item on Day 1..2
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        sub1 = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        src = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{sub1['id']}/items/",
+            ),
+            {
+                "item_name": "Steadicam Operator",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "8000.00",
+            },
+            format="json",
+        ).data
+        src_id = src["subcategories"][0]["items"][0]["id"]
+
+        sc = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Shared Dolly",
+                "production_department_id": self.leo_lighting_dept.id,
+                "subcategory_template_id": self.light_hire_tmpl.id,
+                "total_amount": "4000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": [d1_id, d2_id],
+            },
+            format="json",
+        ).data
+        shared_item_id = sc["allocations"][0]["estimate_item_id"]
+
+        # 1. Cross-schedule source_estimate_item_id rejected (404)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sched2["id"]),
+                {
+                    "source_estimate_item_id": src_id,
+                    "shooting_day_ids": [sched2["days"][0]["id"]],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # 2. Shared-cost allocation item rejected (400)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "source_estimate_item_id": shared_item_id,
+                    "shooting_day_ids": [d3_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # 3. Repeating onto source shooting day [d1_id, d3_id] fails & rolls back (Day 3 remains untouched)
+        same_day_res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "source_estimate_item_id": src_id,
+                "shooting_day_ids": [d1_id, d3_id],
+            },
+            format="json",
+        )
+        self.assertEqual(same_day_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            ScheduleDayDepartment.objects.filter(shooting_day_id=d3_id).count(),
+            0,
+        )
+
+        # 4. Deactivated department blocks Workflow B copy
+        self.leo_camera_dept.is_active = False
+        self.leo_camera_dept.save(update_fields=["is_active", "updated_at"])
+        inactive_res = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "source_estimate_item_id": src_id,
+                "shooting_day_ids": [d2_id],
+            },
+            format="json",
+        )
+        self.assertEqual(inactive_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.leo_camera_dept.is_active = True
+        self.leo_camera_dept.save(update_fields=["is_active", "updated_at"])
+
+        # 5. Accountant (403) & Outsider (404) blocked
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "source_estimate_item_id": src_id,
+                    "shooting_day_ids": [d2_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(user=self.outsider)
+        self.assertEqual(
+            self.client.post(
+                self._bulk_repeat_url(self.leo.id, sid),
+                {
+                    "source_estimate_item_id": src_id,
+                    "shooting_day_ids": [d2_id],
+                },
+                format="json",
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )

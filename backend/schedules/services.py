@@ -4097,6 +4097,107 @@ def _resolve_repeat_target_days(schedule, payload):
     return days
 
 
+def _resolve_source_estimate_item_for_repeat(schedule, payload, target_days):
+    """
+    Resolve an existing active ScheduleEstimateItem (non-shared) for Workflow B
+    bulk repeat, copying its Option A department, subcategory, calculation inputs,
+    components, and is_extension_cost flag without duplicating onto its source day.
+    """
+    source_id = payload["source_estimate_item_id"]
+    source_item = (
+        ScheduleEstimateItem.objects.select_for_update(of=("self",))
+        .select_related(
+            "subcategory__subcategory_template",
+            "subcategory__custom_subcategory",
+            "subcategory__day_department__production_department__department_template",
+            "subcategory__day_department__shooting_day",
+        )
+        .prefetch_related("components")
+        .filter(
+            pk=source_id,
+            subcategory__day_department__shooting_day__schedule=schedule,
+            is_active=True,
+        )
+        .first()
+    )
+    if source_item is None:
+        raise NotFound("Source estimate item not found in this schedule.")
+
+    if source_item.shared_cost_allocation_id is not None:
+        raise _validation_error(
+            f'"{source_item.item_name}" is managed by a Shared Cost allocation. '
+            f"Edit or allocate days through Shared Costs.",
+            code="SHARED_COST_ITEM_LOCKED",
+            field="source_estimate_item_id",
+        )
+
+    source_sub = source_item.subcategory
+    source_day_dept = source_sub.day_department
+    source_day = source_day_dept.shooting_day
+    prod_dept = source_day_dept.production_department
+
+    _ensure_production_department_active_for_schedule_write(
+        prod_dept,
+        field="source_estimate_item_id",
+    )
+
+    subcat_tmpl = source_sub.subcategory_template
+    custom_subcat = source_sub.custom_subcategory
+    if subcat_tmpl is not None and not subcat_tmpl.is_active:
+        raise _validation_error(
+            f'Subcategory template "{subcat_tmpl.name}" is inactive.',
+            code="INACTIVE_SUBCATEGORY_TEMPLATE",
+            field="source_estimate_item_id",
+        )
+    if custom_subcat is not None and not custom_subcat.is_active:
+        raise _validation_error(
+            f'Custom subcategory "{custom_subcat.name}" is inactive.',
+            code="INACTIVE_CUSTOM_SUBCATEGORY",
+            field="source_estimate_item_id",
+        )
+
+    if any(d.id == source_day.id for d in target_days):
+        raise _validation_error(
+            f'"{source_item.item_name}" already belongs to Day {source_day.day_number}. '
+            f"Exclude the source shooting day when repeating an existing item.",
+            code="CANNOT_REPEAT_TO_SOURCE_DAY",
+            field="shooting_day_ids",
+        )
+
+    include_amounts = bool(payload.get("include_amounts", True))
+    components = [
+        {
+            "component_type": comp.component_type,
+            "label": comp.label,
+            "amount": comp.amount if include_amounts else ZERO,
+            "sort_order": comp.sort_order,
+        }
+        for comp in source_item.components.order_by("sort_order", "id")
+    ]
+    copied_payload = {
+        "item_name": source_item.item_name,
+        "group_label": source_item.group_label,
+        "calculation_mode": source_item.calculation_mode,
+        "base_mode": source_item.base_mode,
+        "quantity": source_item.quantity,
+        "unit": source_item.unit,
+        "rate": (
+            source_item.rate
+            if include_amounts
+            else (ZERO if source_item.rate is not None else None)
+        ),
+        "fixed_amount": (
+            source_item.fixed_amount
+            if include_amounts
+            else (ZERO if source_item.fixed_amount is not None else None)
+        ),
+        "notes": source_item.notes,
+        "is_extension_cost": source_item.is_extension_cost,
+        "components": components,
+    }
+    return source_item, source_day, prod_dept, subcat_tmpl, custom_subcat, copied_payload
+
+
 @transaction.atomic
 def bulk_repeat_estimate_item(
     production_id,
@@ -4109,8 +4210,9 @@ def bulk_repeat_estimate_item(
 ):
     """
     Create independent daily ScheduleEstimateItem records across multiple
-    active shooting days using the same department, subcategory, calculation
-    mode, and rate/amount inputs (creating separate ITEM_CREATED revisions per day).
+    active shooting days supporting both:
+    - Workflow A (create & repeat from item payload + Option A dept/subcat)
+    - Workflow B (copy existing source_estimate_item_id across target days)
 
     Distinct from ScheduleSharedCost: each created day item is independent and
     can be edited or deleted individually without affecting sibling days.
@@ -4121,14 +4223,31 @@ def bulk_repeat_estimate_item(
         organization,
     )
     days = _resolve_repeat_target_days(schedule, payload)
-    prod_dept, subcat_tmpl, custom_subcat = (
-        _resolve_schedule_department_and_subcategory_targets(
-            production,
-            schedule,
-            payload,
-            user=user,
+
+    source_item_id = payload.get("source_estimate_item_id")
+    if source_item_id is not None:
+        (
+            source_item,
+            source_day,
+            prod_dept,
+            subcat_tmpl,
+            custom_subcat,
+            item_payload,
+        ) = _resolve_source_estimate_item_for_repeat(schedule, payload, days)
+        default_reason = (
+            f'Repeated from Day {source_day.day_number} item "{source_item.item_name}"'
         )
-    )
+    else:
+        prod_dept, subcat_tmpl, custom_subcat = (
+            _resolve_schedule_department_and_subcategory_targets(
+                production,
+                schedule,
+                payload,
+                user=user,
+            )
+        )
+        item_payload = payload
+        default_reason = "Repeated across multiple shooting days"
 
     explicit_sort_order = payload.get("sort_order")
     created_items = []
@@ -4162,9 +4281,9 @@ def bulk_repeat_estimate_item(
             day=day,
             day_dept=day_dept,
             sub_obj=sub_obj,
-            item_payload=payload,
+            item_payload=item_payload,
             sort_order=sort_order,
-            reason=reason or "Repeated across multiple shooting days",
+            reason=reason or default_reason,
             user=user,
         )
         per_day_estimated_amount = item_obj.estimated_amount

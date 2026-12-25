@@ -623,11 +623,28 @@ class BulkRepeatEstimateItemSerializer(
 ):
     """
     Create independent daily estimate items across multiple shooting days
-    using either explicit shooting_day_ids or (starting_day_id + repeat_count).
+    supporting both Workflow A (new item payload) and Workflow B
+    (source_estimate_item_id copy), targeting either shooting_day_ids or
+    (starting_day_id + repeat_count).
     """
 
-    require_department_target = True
+    require_department_target = False
 
+    source_estimate_item_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    include_amounts = serializers.BooleanField(required=False, default=True)
+    item_name = serializers.CharField(
+        max_length=200,
+        trim_whitespace=True,
+        required=False,
+    )
+    calculation_mode = serializers.ChoiceField(
+        choices=ScheduleEstimateItem.CalculationMode.choices,
+        required=False,
+    )
     production_department_id = serializers.IntegerField(
         required=False,
         allow_null=True,
@@ -664,6 +681,51 @@ class BulkRepeatEstimateItemSerializer(
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+
+        source_id = attrs.get("source_estimate_item_id")
+        has_dept = (
+            attrs.get("production_department_id") is not None
+            or attrs.get("department_template_id") is not None
+        )
+        has_subcat = (
+            attrs.get("subcategory_template_id") is not None
+            or attrs.get("custom_subcategory_id") is not None
+            or bool((attrs.get("custom_subcategory_name") or "").strip())
+        )
+
+        if source_id is not None:
+            if has_dept or has_subcat:
+                raise serializers.ValidationError(
+                    {
+                        "source_estimate_item_id": [
+                            "Do not specify department or subcategory targets when copying "
+                            "an existing source_estimate_item_id."
+                        ]
+                    },
+                    code="AMBIGUOUS_REPEAT_SOURCE",
+                )
+        else:
+            if not has_dept:
+                raise serializers.ValidationError(
+                    {
+                        "production_department_id": [
+                            "production_department_id or department_template_id is required "
+                            "when creating a new repeated item."
+                        ]
+                    },
+                    code="PRODUCTION_DEPARTMENT_REQUIRED",
+                )
+            if not (attrs.get("item_name") or "").strip():
+                raise serializers.ValidationError(
+                    {"item_name": ["item_name is required."]},
+                    code="ITEM_NAME_REQUIRED",
+                )
+            if not attrs.get("calculation_mode"):
+                raise serializers.ValidationError(
+                    {"calculation_mode": ["calculation_mode is required."]},
+                    code="CALCULATION_MODE_REQUIRED",
+                )
+
         has_ids = "shooting_day_ids" in attrs and attrs.get("shooting_day_ids") is not None
         has_start = attrs.get("starting_day_id") is not None
         has_count = attrs.get("repeat_count") is not None
