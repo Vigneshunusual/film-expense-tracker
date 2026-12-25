@@ -11,11 +11,13 @@ import {
 import {
   formatScheduleDate,
   formatScheduleInr,
+  getPeriodTypeMeta,
 } from "../../utils/scheduleUtils";
 
 export default function ScheduleSummaryTab({
   schedule,
   estimateSummary,
+  sharedCosts = [],
   isLoading = false,
   errorMessage = "",
   onRetry,
@@ -120,6 +122,31 @@ export default function ScheduleSummaryTab({
 
   const extensionDaysCount =
     schedule?.extension_days_count ?? 0;
+
+  const shootingDaysOrig =
+    summaryHeader.shooting_days_original_estimate ?? "0.00";
+  const shootingDaysRev =
+    summaryHeader.shooting_days_revised_estimate ??
+    schedule?.shooting_days_estimated_total ??
+    "0.00";
+
+  const periodCostsOrig =
+    summaryHeader.period_costs_original_estimate ?? "0.00";
+  const periodCostsRev =
+    summaryHeader.period_costs_revised_estimate ??
+    schedule?.period_costs_total ??
+    "0.00";
+
+  const periodCostRows = Array.isArray(estimateSummary?.period_costs)
+    ? estimateSummary.period_costs
+    : [];
+
+  const sharedPackageTotal = Array.isArray(sharedCosts)
+    ? sharedCosts.reduce(
+        (sum, sc) => sum + Number(sc.total_amount || 0),
+        0
+      )
+    : 0;
 
   // =========================================
   // DEPARTMENT ACCORDION
@@ -286,6 +313,58 @@ export default function ScheduleSummaryTab({
         </div>
       </div>
 
+      {/* 3-LEVEL FINANCIAL SUMMARY BREAKDOWN */}
+
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-slate-200/90 bg-card px-5 py-4 shadow-xs dark:border-slate-800">
+          <p className="text-xs font-medium text-muted-foreground">
+            Shooting Day Estimates
+          </p>
+          <p className="mt-1 text-lg font-bold tracking-tight tabular-nums text-foreground">
+            {formatScheduleInr(shootingDaysRev)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Orig: {formatScheduleInr(shootingDaysOrig)} • {shootingDaysCount} active day(s)
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/90 bg-card px-5 py-4 shadow-xs dark:border-slate-800">
+          <p className="text-xs font-medium text-muted-foreground">
+            Production Period Estimates
+          </p>
+          <p className="mt-1 text-lg font-bold tracking-tight tabular-nums text-foreground">
+            {formatScheduleInr(periodCostsRev)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Orig: {formatScheduleInr(periodCostsOrig)} • {periodCostRows.length} item(s)
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/90 bg-card px-5 py-4 shadow-xs dark:border-slate-800">
+          <p className="text-xs font-medium text-muted-foreground">
+            Shared Costs (Package Total)
+          </p>
+          <p className="mt-1 text-lg font-bold tracking-tight tabular-nums text-foreground">
+            {formatScheduleInr(sharedPackageTotal)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Allocated across shooting days (not double-counted)
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-blue-500/25 bg-blue-500/[0.06] px-5 py-4 shadow-xs">
+          <p className="text-xs font-semibold text-blue-700 dark:text-blue-300">
+            Schedule Total
+          </p>
+          <p className="mt-1 text-lg font-bold tracking-tight tabular-nums text-blue-700 dark:text-blue-300">
+            {formatScheduleInr(revisedEstimate)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Shooting Days + Production Period Estimates
+          </p>
+        </div>
+      </section>
+
       {/* DEPARTMENT ESTIMATE BREAKDOWN */}
 
       <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
@@ -427,9 +506,16 @@ export default function ScheduleSummaryTab({
                                 className="flex flex-wrap items-center justify-between gap-2 py-2"
                               >
                                 <div className="flex min-w-0 items-center gap-2">
-                                  <span className="rounded bg-slate-500/12 px-1.5 py-0.5 font-medium text-slate-700 dark:text-slate-300">
-                                    Day {item.day_number}
-                                  </span>
+                                  {item.scope === "PERIOD_COST" ||
+                                  item.day_number == null ? (
+                                    <span className="rounded bg-blue-500/12 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">
+                                      Period Cost
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-slate-500/12 px-1.5 py-0.5 font-medium text-slate-700 dark:text-slate-300">
+                                      Day {item.day_number}
+                                    </span>
+                                  )}
 
                                   <span
                                     className={`truncate font-medium ${
@@ -473,6 +559,98 @@ export default function ScheduleSummaryTab({
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* PRODUCTION PERIOD & ONE-TIME ESTIMATES */}
+
+      <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
+        <div className="border-b border-border px-5 py-4">
+          <h3 className="text-base font-semibold text-foreground">
+            Production Period & One-Time Estimates
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Schedule-level subscriptions, licences, rentals, and artist/crew engagements (includes recovered deleted items in Original Estimate).
+          </p>
+        </div>
+
+        {periodCostRows.length === 0 ? (
+          <div className="p-8 text-center">
+            <Layers size={22} className="mx-auto text-muted-foreground" />
+            <p className="mt-2 text-sm font-medium text-foreground">
+              No production period estimates recorded
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-5 py-3">Item Description</th>
+                  <th className="px-5 py-3">Department</th>
+                  <th className="px-5 py-3">Type</th>
+                  <th className="px-5 py-3">Period</th>
+                  <th className="px-5 py-3 text-right">Original Estimate</th>
+                  <th className="px-5 py-3 text-right">Revised Estimate</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {periodCostRows.map((pc, idx) => {
+                  const typeMeta = getPeriodTypeMeta(pc.period_type);
+                  return (
+                    <tr
+                      key={`${pc.id ?? "deleted-pc"}-${idx}`}
+                      className="transition-colors hover:bg-accent/40"
+                    >
+                      <td className="px-5 py-3 font-medium text-foreground">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={
+                              pc.is_deleted
+                                ? "text-muted-foreground line-through"
+                                : "text-foreground"
+                            }
+                          >
+                            {pc.item_name}
+                          </span>
+                          {pc.is_deleted && (
+                            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Deleted (Recovered)
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3 text-xs text-muted-foreground">
+                        {[pc.department_name, pc.subcategory_name]
+                          .filter(Boolean)
+                          .join(" › ")}
+                      </td>
+                      <td className="px-5 py-3">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${typeMeta.badgeClass}`}
+                        >
+                          {typeMeta.label}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-xs text-muted-foreground">
+                        {pc.period_start_date && pc.period_end_date
+                          ? `${formatScheduleDate(pc.period_start_date)} – ${formatScheduleDate(pc.period_end_date)}`
+                          : pc.period_start_date
+                            ? `From ${formatScheduleDate(pc.period_start_date)}`
+                            : "—"}
+                      </td>
+                      <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">
+                        {formatScheduleInr(pc.original_estimate)}
+                      </td>
+                      <td className="px-5 py-3 text-right font-semibold tabular-nums text-foreground">
+                        {formatScheduleInr(pc.revised_estimate)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

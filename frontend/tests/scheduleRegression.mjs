@@ -214,6 +214,9 @@ assert.match(extendModalSource, /use_existing_rate/);
 
 for (const screen4File of [
   "src/pages/schedules/DepartmentEstimateEditor.jsx",
+  "src/pages/schedules/ScheduleDetails.jsx",
+  "src/components/schedules/ScheduleSummaryTab.jsx",
+  "src/components/schedules/ExtensionImpactModal.jsx",
   "src/components/schedules/DayDepartmentEstimateCard.jsx",
   "src/components/schedules/PeriodCostsSection.jsx",
   "src/components/schedules/PeriodCostModal.jsx",
@@ -226,5 +229,28 @@ for (const screen4File of [
   const src = readFileSync(path.join(FRONTEND_ROOT, screen4File), "utf8");
   assert.doesNotMatch(src, /\b(purple|violet|indigo|fuchsia)-/);
 }
+
+// 14. Phase 4 Screen 2 Summary & Extension Impact integration
+const summaryTabSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/ScheduleSummaryTab.jsx"),
+  "utf8"
+);
+assert.match(summaryTabSource, /Shooting Day Estimates/);
+assert.match(summaryTabSource, /Production Period Estimates/);
+assert.match(summaryTabSource, /Shared Costs \(Package Total\)/);
+assert.match(summaryTabSource, /Schedule Total/);
+assert.match(summaryTabSource, /Production Period & One-Time Estimates/);
+assert.match(summaryTabSource, /item\.scope === "PERIOD_COST"/);
+
+const extensionImpactSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/ExtensionImpactModal.jsx"),
+  "utf8"
+);
+assert.match(extensionImpactSource, /useApplyExtensionImpact/);
+assert.match(extensionImpactSource, /Skip for Now/);
+assert.match(extensionImpactSource, /Apply Selected Extensions/);
+
+assert.match(detailsSource, /<ExtensionImpactModal/);
+assert.match(detailsSource, /sharedCosts=\{sharedCosts\}/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

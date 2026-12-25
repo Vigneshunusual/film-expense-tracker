@@ -23,6 +23,7 @@ import {
 import ProductionToast from "../../components/productions/shared/ProductionToast";
 import AddExtensionDaysModal from "../../components/schedules/AddExtensionDaysModal";
 import EditShootingDayModal from "../../components/schedules/EditShootingDayModal";
+import ExtensionImpactModal from "../../components/schedules/ExtensionImpactModal";
 import ScheduleFormModal from "../../components/schedules/ScheduleFormModal";
 import ScheduleRefreshButton from "../../components/schedules/ScheduleRefreshButton";
 import ScheduleSummaryTab from "../../components/schedules/ScheduleSummaryTab";
@@ -30,8 +31,10 @@ import { useAuth } from "../../context/AuthContext";
 import {
   useAddExtensionDays,
   useDeleteShootingDay,
+  usePeriodCosts,
   useScheduleDetail,
   useScheduleEstimateSummary,
+  useSharedCosts,
   useUpdateSchedule,
   useUpdateShootingDay,
 } from "../../hooks/schedules/useSchedules";
@@ -64,6 +67,7 @@ function ScheduleDetailsContent({
   const [activeTab, setActiveTab] = useState("days");
   const [isEditScheduleOpen, setIsEditScheduleOpen] = useState(false);
   const [isExtensionModalOpen, setIsExtensionModalOpen] = useState(false);
+  const [extensionImpactState, setExtensionImpactState] = useState(null);
   const [editingDay, setEditingDay] = useState(null);
   const [deletingDay, setDeletingDay] = useState(null);
   const [toast, setToast] = useState(null);
@@ -84,6 +88,18 @@ function ScheduleDetailsContent({
   } = useScheduleEstimateSummary(productionId, scheduleId, {
     enabled: activeTab === "summary" && Boolean(schedule),
   });
+
+  const { data: periodCosts = [] } = usePeriodCosts(
+    productionId,
+    scheduleId,
+    { enabled: Boolean(schedule) }
+  );
+
+  const { data: sharedCosts = [] } = useSharedCosts(
+    productionId,
+    scheduleId,
+    { enabled: activeTab === "summary" && Boolean(schedule) }
+  );
 
   const updateScheduleMutation = useUpdateSchedule(productionId);
 
@@ -150,6 +166,9 @@ function ScheduleDetailsContent({
       ? created.length
       : payload.count;
 
+    const firstCreatedDayId =
+      Array.isArray(created) && created[0]?.id ? created[0].id : null;
+
     setToast({
       type: "success",
       title: "Extension days added",
@@ -157,6 +176,13 @@ function ScheduleDetailsContent({
         addedCount === 1 ? "day" : "days"
       }.`,
     });
+
+    if (periodCosts.length > 0) {
+      setExtensionImpactState({
+        triggeredDayId: firstCreatedDayId,
+        addedDaysCount: addedCount,
+      });
+    }
   };
 
   const handleUpdateShootingDay = async ({ dayId, payload }) => {
@@ -386,6 +412,26 @@ function ScheduleDetailsContent({
                     />
                     <span>Edit Schedule</span>
                   </button>
+
+                  {periodCosts.length > 0 &&
+                    days.some((entry) => entry.is_extension) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExtensionImpactState({
+                            triggeredDayId: null,
+                            addedDaysCount: 1,
+                          })
+                        }
+                        className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent dark:border-slate-700"
+                      >
+                        <Calendar
+                          size={15}
+                          className="text-blue-600 dark:text-blue-400"
+                        />
+                        <span>Extension Impact</span>
+                      </button>
+                    )}
 
                   <button
                     type="button"
@@ -699,6 +745,7 @@ function ScheduleDetailsContent({
           <ScheduleSummaryTab
             schedule={schedule}
             estimateSummary={estimateSummary}
+            sharedCosts={sharedCosts}
             isLoading={isSummaryLoading}
             errorMessage={summaryErrorMessage}
             onRetry={() => refetchSummary()}
@@ -838,6 +885,19 @@ function ScheduleDetailsContent({
             setEditingDay(null);
           }
         }}
+      />
+
+      <ExtensionImpactModal
+        isOpen={Boolean(extensionImpactState)}
+        productionId={productionId}
+        scheduleId={scheduleId}
+        scheduleName={schedule.name}
+        scheduleDays={days}
+        periodCosts={periodCosts}
+        defaultTriggeredDayId={extensionImpactState?.triggeredDayId ?? null}
+        defaultAddedDaysCount={extensionImpactState?.addedDaysCount ?? 1}
+        onNotify={(msg) => setToast(msg)}
+        onClose={() => setExtensionImpactState(null)}
       />
 
       <ProductionToast
