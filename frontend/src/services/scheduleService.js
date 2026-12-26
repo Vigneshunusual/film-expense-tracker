@@ -85,22 +85,6 @@ export const scheduleKeys = {
     productionId,
     scheduleId,
   ],
-
-  // Screen 4 — Production period & one-time costs
-  periodCosts: (productionId, scheduleId) => [
-    "schedules",
-    "period-costs",
-    productionId,
-    scheduleId,
-  ],
-
-  periodCostDetail: (productionId, scheduleId, periodCostId) => [
-    "schedules",
-    "period-cost-detail",
-    productionId,
-    scheduleId,
-    periodCostId,
-  ],
 };
 
 // =========================================
@@ -798,105 +782,6 @@ export const bulkRepeatEstimateItem = async (
 ) => {
   const response = await api.post(
     `/productions/${productionId}/schedules/${scheduleId}/items/bulk-repeat/`,
-    payload
-  );
-
-  return response.data;
-};
-
-// =========================================
-// PHASE 1 / 1B — PRODUCTION PERIOD & ONE-TIME COSTS
-// =========================================
-
-export const listPeriodCosts = async (
-  productionId,
-  scheduleId,
-  { signal } = {}
-) => {
-  const response = await api.get(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/`,
-    { signal }
-  );
-
-  return response.data;
-};
-
-export const getPeriodCostDetail = async (
-  productionId,
-  scheduleId,
-  periodCostId,
-  { signal } = {}
-) => {
-  const response = await api.get(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/${periodCostId}/`,
-    { signal }
-  );
-
-  return response.data;
-};
-
-export const createPeriodCost = async (
-  productionId,
-  scheduleId,
-  payload
-) => {
-  const response = await api.post(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/`,
-    payload
-  );
-
-  return response.data;
-};
-
-export const updatePeriodCost = async (
-  productionId,
-  scheduleId,
-  periodCostId,
-  payload
-) => {
-  const response = await api.patch(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/${periodCostId}/`,
-    payload
-  );
-
-  return response.data;
-};
-
-export const deletePeriodCost = async (
-  productionId,
-  scheduleId,
-  periodCostId,
-  { reason = "" } = {}
-) => {
-  const response = await api.delete(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/${periodCostId}/`,
-    reason ? { data: { reason } } : undefined
-  );
-
-  return response.data;
-};
-
-export const extendPeriodCost = async (
-  productionId,
-  scheduleId,
-  periodCostId,
-  payload
-) => {
-  const response = await api.post(
-    `/productions/${productionId}/schedules/${scheduleId}/period-costs/${periodCostId}/extend/`,
-    payload
-  );
-
-  return response.data;
-};
-
-export const applyExtensionImpact = async (
-  productionId,
-  scheduleId,
-  payload
-) => {
-  const response = await api.post(
-    `/productions/${productionId}/schedules/${scheduleId}/extension-impact/apply/`,
     payload
   );
 

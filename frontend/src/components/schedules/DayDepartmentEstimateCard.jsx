@@ -80,7 +80,6 @@ export default function DayDepartmentEstimateCard({
   onToggleExpand,
   onSelectForNotes,
   onOpenSharedCosts,
-  onOpenAddProductionEstimate,
   onNotify,
   onEstimateLoaded,
 }) {
@@ -1473,27 +1472,6 @@ export default function DayDepartmentEstimateCard({
                       </p>
                       <p className="text-[11px] text-muted-foreground">
                         Allocate one lump package across multiple days
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAddMenuOpen(false);
-                      onOpenAddProductionEstimate?.(departmentSummary);
-                    }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
-                  >
-                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
-                      <Layers size={14} />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-foreground">
-                        Add Production Estimate
-                      </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        Production period / one-time cost (software, licence, rent)
                       </p>
                     </div>
                   </button>

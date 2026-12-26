@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  computePeriodCostPreview,
   formatScheduleDate,
   formatScheduleDateRange,
   getScheduleStatusMeta,
@@ -142,44 +141,16 @@ assert.match(addDeptModalSource, /Already Added/);
 assert.match(addDeptModalSource, /disabled=\{busy \|\| isAdded\}/);
 assert.match(addDeptModalSource, /No departments found/);
 
-// 12. Phase 3 Screen 4: Chennai-Puducherry travel-day calculation preview parity
-const puducherryPreview = computePeriodCostPreview({
-  calculationMode: "DAYS_RATE",
-  chargeableDayRule: "HALF_TRAVEL_DAYS",
-  periodStartDate: "2026-12-02",
-  periodEndDate: "2026-12-08",
-  rate: "5000",
-});
-assert.equal(puducherryPreview.resolvedEngagement, 7);
-assert.equal(puducherryPreview.resolvedQuantity, 8);
-assert.equal(puducherryPreview.baseAmount, 40000);
-assert.equal(puducherryPreview.estimatedAmount, 40000);
-
-// Hold days + extension parity
-const extendedArtistPreview = computePeriodCostPreview({
-  calculationMode: "DAYS_RATE",
-  chargeableDayRule: "MANUAL",
-  isManualQuantityOverride: true,
-  quantity: "5",
-  rate: "4000",
-  holdDays: "2",
-  holdRate: "1500",
-  extensionAmount: "5000",
-});
-assert.equal(extendedArtistPreview.baseAmount, 20000);
-assert.equal(extendedArtistPreview.holdAmount, 3000);
-assert.equal(extendedArtistPreview.extensionAmount, 5000);
-assert.equal(extendedArtistPreview.estimatedAmount, 28000);
-
-// 13. Phase 3 Screen 4 UI contracts: 4 tabs, 3-col layout, Workflow A + B, Period Costs, Zero Purple
+// 12. Screen 4 UI contracts: 3 tabs (no Production Estimates), Workflow A + B, Shared Costs, Zero Purple
 assert.match(editorSource, /Department Estimates/);
-assert.match(editorSource, /Production Estimates/);
+assert.doesNotMatch(editorSource, /Production Estimates/);
+assert.doesNotMatch(editorSource, /PeriodCostsSection/);
+assert.doesNotMatch(editorSource, /Add Period Cost/);
 assert.match(editorSource, /Shared Costs/);
 assert.match(editorSource, /Revision History/);
-assert.match(editorSource, /PeriodCostsSection/);
 assert.match(editorSource, /<AddDayDepartmentModal/);
 assert.match(deptCardSource, /Add for Multiple Days/);
-assert.match(deptCardSource, /Add Production Estimate/);
+assert.doesNotMatch(deptCardSource, /Add Production Estimate/);
 assert.match(deptCardSource, /Repeat to Other Days/);
 
 const repeatModalSource = readFileSync(
@@ -192,36 +163,11 @@ assert.match(repeatModalSource, /else if \(isWorkflowB\)/);
 assert.match(repeatModalSource, /payload\.shooting_day_ids = rangeTargetIds;/);
 assert.match(repeatModalSource, /payload\.starting_day_id = Number\(startingDayId\);/);
 
-const periodCostsSectionSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/schedules/PeriodCostsSection.jsx"),
-  "utf8"
-);
-assert.doesNotMatch(periodCostsSectionSource, /setLastSignal/);
-assert.match(periodCostsSectionSource, /externalCreateOpen/);
-
-const periodModalSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/schedules/PeriodCostModal.jsx"),
-  "utf8"
-);
-assert.match(periodModalSource, /recalculate_quantity/);
-assert.match(periodModalSource, /is_manual_quantity_override/);
-
-const extendModalSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/schedules/ExtendPeriodCostModal.jsx"),
-  "utf8"
-);
-assert.match(extendModalSource, /override_rate/);
-assert.match(extendModalSource, /use_existing_rate/);
-
 for (const screen4File of [
   "src/pages/schedules/DepartmentEstimateEditor.jsx",
   "src/pages/schedules/ScheduleDetails.jsx",
   "src/components/schedules/ScheduleSummaryTab.jsx",
-  "src/components/schedules/ExtensionImpactModal.jsx",
   "src/components/schedules/DayDepartmentEstimateCard.jsx",
-  "src/components/schedules/PeriodCostsSection.jsx",
-  "src/components/schedules/PeriodCostModal.jsx",
-  "src/components/schedules/ExtendPeriodCostModal.jsx",
   "src/components/schedules/RepeatEstimateItemModal.jsx",
   "src/components/schedules/Screen4TabViews.jsx",
   "src/components/schedules/ScheduleRevisionsModal.jsx",
@@ -231,27 +177,17 @@ for (const screen4File of [
   assert.doesNotMatch(src, /\b(purple|violet|indigo|fuchsia)-/);
 }
 
-// 14. Phase 4 Screen 2 Summary & Extension Impact integration
+// 13. Screen 2 Summary cleanly shows Shooting Day Estimates + Shared Costs + Schedule Total (no Period Costs)
 const summaryTabSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/schedules/ScheduleSummaryTab.jsx"),
   "utf8"
 );
 assert.match(summaryTabSource, /Shooting Day Estimates/);
-assert.match(summaryTabSource, /Production Period Estimates/);
+assert.doesNotMatch(summaryTabSource, /Production Period Estimates/);
+assert.doesNotMatch(summaryTabSource, /Production Period & One-Time Estimates/);
 assert.match(summaryTabSource, /Shared Costs \(Package Total\)/);
 assert.match(summaryTabSource, /Schedule Total/);
-assert.match(summaryTabSource, /Production Period & One-Time Estimates/);
-assert.match(summaryTabSource, /item\.scope === "PERIOD_COST"/);
-
-const extensionImpactSource = readFileSync(
-  path.join(FRONTEND_ROOT, "src/components/schedules/ExtensionImpactModal.jsx"),
-  "utf8"
-);
-assert.match(extensionImpactSource, /useApplyExtensionImpact/);
-assert.match(extensionImpactSource, /Skip for Now/);
-assert.match(extensionImpactSource, /Apply Selected Extensions/);
-
-assert.match(detailsSource, /<ExtensionImpactModal/);
+assert.doesNotMatch(detailsSource, /ExtensionImpactModal/);
 assert.match(detailsSource, /sharedCosts=\{sharedCosts\}/);
 
 // 15. Screen 4 Day Switcher matches canonical App.jsx route /schedule/:scheduleId/days/:dayId/estimate

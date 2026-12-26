@@ -39,7 +39,6 @@ function ScheduleRevisionsModalInner({
   productionId,
   scheduleId,
   shootingDayId,
-  periodCostId,
   title = "Estimate Revision History",
   onClose,
 }) {
@@ -53,7 +52,6 @@ function ScheduleRevisionsModalInner({
     refetch,
   } = useScheduleRevisions(productionId, scheduleId, {
     shootingDayId,
-    periodCostId,
     enabled: true,
   });
 

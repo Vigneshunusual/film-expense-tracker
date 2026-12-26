@@ -69,7 +69,6 @@ def _get_object_production(obj):
         ),
         ("shared_cost", "schedule", "production"),
         ("shared_cost_allocation", "shared_cost", "schedule", "production"),
-        ("period_cost", "schedule", "production"),
     )
     for chain in candidate_chains:
         production = _resolve_chain(obj, *chain)

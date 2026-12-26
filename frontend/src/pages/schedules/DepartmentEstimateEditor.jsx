@@ -9,7 +9,6 @@ import {
   AlertCircle,
   ArrowLeft,
   BarChart3,
-  Calendar,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -34,7 +33,6 @@ import {
 import ProductionToast from "../../components/productions/shared/ProductionToast";
 import AddDayDepartmentModal from "../../components/schedules/AddDayDepartmentModal";
 import DayDepartmentEstimateCard from "../../components/schedules/DayDepartmentEstimateCard";
-import PeriodCostsSection from "../../components/schedules/PeriodCostsSection";
 import ScheduleRefreshButton from "../../components/schedules/ScheduleRefreshButton";
 import ScheduleRevisionsModal from "../../components/schedules/ScheduleRevisionsModal";
 import {
@@ -45,7 +43,6 @@ import SharedCostsModal from "../../components/schedules/SharedCostsModal";
 import { useAuth } from "../../context/AuthContext";
 import {
   useAddDayDepartment,
-  usePeriodCosts,
   useSaveDayDepartmentEstimate,
   useScheduleDetail,
   useScheduleRevisions,
@@ -96,8 +93,6 @@ function DepartmentEstimateEditorContent({
   const [isAddDeptOpen, setIsAddDeptOpen] = useState(false);
   const [isSharedCostsOpen, setIsSharedCostsOpen] = useState(false);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
-  const [isPeriodCreateOpen, setIsPeriodCreateOpen] = useState(false);
-  const [periodDefaultDept, setPeriodDefaultDept] = useState(null);
   const [externalAddItemDeptId, setExternalAddItemDeptId] = useState(null);
   const [isSummaryCollapsed, setIsSummaryCollapsed] = useState(false);
 
@@ -113,7 +108,6 @@ function DepartmentEstimateEditorContent({
     refetch,
   } = useShootingDayDetail(productionId, scheduleId, dayId);
 
-  const { data: periodCosts = [] } = usePeriodCosts(productionId, scheduleId);
   const { data: sharedCosts = [] } = useSharedCosts(productionId, scheduleId);
   const { data: allRevisions = [] } = useScheduleRevisions(
     productionId,
@@ -284,16 +278,6 @@ function DepartmentEstimateEditorContent({
   const dayTotalNum = Number(day?.daily_estimated_total || 0);
   const dayDirectItemsTotal = Math.max(0, dayTotalNum - daySharedAllocTotal);
 
-  const periodCostsTotalNum = useMemo(() => {
-    if (periodCosts.length > 0) {
-      return periodCosts.reduce(
-        (sum, pc) => sum + Number(pc.estimated_amount || 0),
-        0
-      );
-    }
-    return Number(schedule?.period_costs_total || 0);
-  }, [periodCosts, schedule]);
-
   const shootingDaysTotalNum = Number(
     schedule?.shooting_days_estimated_total ?? 0
   );
@@ -301,7 +285,7 @@ function DepartmentEstimateEditorContent({
   const scheduleOverallTotal =
     schedule?.estimated_total != null
       ? Number(schedule.estimated_total)
-      : shootingDaysTotalNum + periodCostsTotalNum;
+      : shootingDaysTotalNum;
 
   const sharedPackageTotal = useMemo(
     () =>
@@ -641,26 +625,6 @@ function DepartmentEstimateEditorContent({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === "production_estimates"}
-            onClick={() => setActiveTab("production_estimates")}
-            className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-semibold transition-colors ${
-              activeTab === "production_estimates"
-                ? "border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Calendar size={15} />
-            <span>Production Estimates</span>
-            {periodCosts.length > 0 && (
-              <span className="rounded-full bg-slate-500/15 px-2 py-0.5 text-[11px] font-semibold">
-                {periodCosts.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeTab === "shared_costs"}
             onClick={() => setActiveTab("shared_costs")}
             className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-semibold transition-colors ${
@@ -886,10 +850,6 @@ function DepartmentEstimateEditorContent({
                       setEditingNotes(null);
                     }}
                     onOpenSharedCosts={() => setIsSharedCostsOpen(true)}
-                    onOpenAddProductionEstimate={(deptSummary) => {
-                      setPeriodDefaultDept(deptSummary);
-                      setIsPeriodCreateOpen(true);
-                    }}
                     onNotify={(msg) => setToast(msg)}
                     onEstimateLoaded={handleEstimateLoaded}
                   />
@@ -907,21 +867,6 @@ function DepartmentEstimateEditorContent({
                 {formatScheduleInr(day.daily_estimated_total)}
               </span>
             </div>
-
-            {/* Production Period & One-Time Estimates Panel */}
-            <PeriodCostsSection
-              productionId={productionId}
-              scheduleId={scheduleId}
-              dayId={dayId}
-              scheduleName={day.schedule_name}
-              scheduleDays={scheduleDays}
-              periodCostsTotal={schedule?.period_costs_total}
-              isReadOnly={isReadOnly}
-              defaultDeptSummary={periodDefaultDept || activeDepartment}
-              externalCreateOpen={isPeriodCreateOpen}
-              onCloseExternalCreate={() => setIsPeriodCreateOpen(false)}
-              onNotify={(msg) => setToast(msg)}
-            />
           </main>
 
           {/* RIGHT SUMMARY & QUICK ACTIONS RAIL */}
@@ -940,15 +885,6 @@ function DepartmentEstimateEditorContent({
                   </span>
                   <span className="shrink-0 font-semibold tabular-nums text-foreground">
                     {formatScheduleInr(shootingDaysTotalNum)}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-muted-foreground">
-                    Period / One-time
-                  </span>
-                  <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                    {formatScheduleInr(periodCostsTotalNum)}
                   </span>
                 </div>
 
@@ -1049,21 +985,6 @@ function DepartmentEstimateEditorContent({
                         className="shrink-0 text-blue-600 dark:text-blue-400"
                       />
                       <span className="truncate">Add Estimate Item</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPeriodDefaultDept(activeDepartment);
-                        setIsPeriodCreateOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl border border-border bg-background px-2.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
-                    >
-                      <Layers
-                        size={13}
-                        className="shrink-0 text-blue-600 dark:text-blue-400"
-                      />
-                      <span className="truncate">Add Period Cost</span>
                     </button>
                   </>
                 )}
@@ -1207,25 +1128,7 @@ function DepartmentEstimateEditorContent({
       )}
 
       {/* ==================================================== */}
-      {/* TAB 2: PRODUCTION ESTIMATES (FULL VIEW) */}
-      {/* ==================================================== */}
-      {activeTab === "production_estimates" && (
-        <PeriodCostsSection
-          productionId={productionId}
-          scheduleId={scheduleId}
-          dayId={dayId}
-          scheduleName={day.schedule_name}
-          scheduleDays={scheduleDays}
-          periodCostsTotal={schedule?.period_costs_total}
-          isReadOnly={isReadOnly}
-          expanded
-          defaultDeptSummary={activeDepartment}
-          onNotify={(msg) => setToast(msg)}
-        />
-      )}
-
-      {/* ==================================================== */}
-      {/* TAB 3: SHARED COSTS TAB */}
+      {/* TAB 2: SHARED COSTS TAB */}
       {/* ==================================================== */}
       {activeTab === "shared_costs" && (
         <SharedCostsTabPanel
