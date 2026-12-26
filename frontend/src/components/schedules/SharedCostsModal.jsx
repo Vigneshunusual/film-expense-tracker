@@ -1,5 +1,13 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { Link2, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  Link2,
+  Loader2,
+  Pencil,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from "lucide-react";
 
 import {
   useAvailableScheduleDepartments,
@@ -11,8 +19,36 @@ import {
 } from "../../hooks/schedules/useSchedules";
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
-import { formatScheduleInr } from "../../utils/scheduleUtils";
+import {
+  computeSharedCostPreview,
+  CUSTOM_FIELD_EFFECT_OPTIONS,
+  formatScheduleInr,
+} from "../../utils/scheduleUtils";
 import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
+
+const SHARED_COST_FIELD_SUGGESTIONS = [
+  { label: "Transport Charges", effect: "ADDITIVE" },
+  { label: "Additional Rental", effect: "ADDITIVE" },
+  { label: "Discount", effect: "DEDUCTION" },
+  { label: "Vendor Note", effect: "INFO" },
+];
+
+function generateSharedCustomFieldKey(label, existingFields = []) {
+  const existingKeys = new Set(existingFields.map((f) => f?.key).filter(Boolean));
+  const slug = String(label || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const base = `cf_${(slug || "field").slice(0, 40)}`;
+  let candidate = base;
+  let suffix = 2;
+  while (existingKeys.has(candidate)) {
+    candidate = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
 
 // =========================================
 // HELPERS
@@ -64,7 +100,12 @@ function SharedCostsModalInner({
   const [subcatTemplateId, setSubcatTemplateId] = useState("");
   const [customSubcatName, setCustomSubcatName] = useState("");
 
-  const [totalAmount, setTotalAmount] = useState("0");
+  const [baseAmount, setBaseAmount] = useState("0");
+  const [customFields, setCustomFields] = useState([]);
+  const [customFieldValues, setCustomFieldValues] = useState({});
+  const [showAddFieldForm, setShowAddFieldForm] = useState(false);
+  const [newFieldLabel, setNewFieldLabel] = useState("");
+  const [newFieldEffect, setNewFieldEffect] = useState("ADDITIVE");
 
   const [allocationMethod, setAllocationMethod] =
     useState("EQUAL_SPLIT");
@@ -205,7 +246,12 @@ function SharedCostsModalInner({
     setSelectedDeptKey("");
     setSubcatTemplateId("");
     setCustomSubcatName("");
-    setTotalAmount("0");
+    setBaseAmount("0");
+    setCustomFields([]);
+    setCustomFieldValues({});
+    setShowAddFieldForm(false);
+    setNewFieldLabel("");
+    setNewFieldEffect("ADDITIVE");
     setAllocationMethod("EQUAL_SPLIT");
     setSelectedDayIds([]);
     setCustomAllocMap({});
@@ -271,9 +317,26 @@ function SharedCostsModalInner({
       sharedCost.custom_subcategory_name || ""
     );
 
-    setTotalAmount(
-      String(sharedCost.total_amount ?? "0")
+    setBaseAmount(
+      String(sharedCost.base_amount ?? sharedCost.total_amount ?? "0")
     );
+
+    const loadedFields = Array.isArray(sharedCost.custom_fields)
+      ? sharedCost.custom_fields
+      : [];
+    setCustomFields(loadedFields);
+
+    const initialValues = {};
+    const rawSavedValues = sharedCost.custom_field_values || {};
+    for (const field of loadedFields) {
+      if (field?.key && rawSavedValues[field.key] != null) {
+        initialValues[field.key] = String(rawSavedValues[field.key]);
+      }
+    }
+    setCustomFieldValues(initialValues);
+    setShowAddFieldForm(false);
+    setNewFieldLabel("");
+    setNewFieldEffect("ADDITIVE");
 
     setAllocationMethod(
       sharedCost.allocation_method || "EQUAL_SPLIT"
@@ -324,8 +387,18 @@ function SharedCostsModalInner({
   };
 
   // =========================================
-  // CUSTOM ALLOCATION TOTAL
+  // LIVE FINANCIAL PREVIEW & ALLOCATION CHECK
   // =========================================
+
+  const sharedPreview = useMemo(
+    () =>
+      computeSharedCostPreview({
+        baseAmount,
+        customFields,
+        customFieldValues,
+      }),
+    [baseAmount, customFields, customFieldValues]
+  );
 
   const customAllocSumPaise = selectedDayIds.reduce(
     (sum, selectedId) => {
@@ -340,12 +413,59 @@ function SharedCostsModalInner({
     0
   );
 
-  const totalAmountPaise = isValidAmount(totalAmount)
-    ? toPaise(totalAmount)
-    : 0;
+  const finalTotalPaise = sharedPreview.isNegativeTotal
+    ? 0
+    : toPaise(sharedPreview.finalAmount);
 
   const customAllocMatchesTotal =
-    customAllocSumPaise === totalAmountPaise;
+    !sharedPreview.isNegativeTotal && customAllocSumPaise === finalTotalPaise;
+
+  // =========================================
+  // CUSTOM FIELD HELPERS
+  // =========================================
+
+  const handleAddCustomField = (labelOverride, effectOverride) => {
+    const rawLabel = (labelOverride ?? newFieldLabel).trim();
+    const effect = effectOverride ?? newFieldEffect;
+    if (!rawLabel) {
+      setFormError("Enter a custom field label.");
+      return;
+    }
+    if (
+      customFields.some(
+        (field) =>
+          String(field.label || "").trim().toLowerCase() ===
+          rawLabel.toLowerCase()
+      )
+    ) {
+      setFormError(`Custom field "${rawLabel}" already exists.`);
+      return;
+    }
+    const key = generateSharedCustomFieldKey(rawLabel, customFields);
+    setCustomFields((prev) => [...prev, { key, label: rawLabel, effect }]);
+    setNewFieldLabel("");
+    setNewFieldEffect("ADDITIVE");
+    setShowAddFieldForm(false);
+    setFormError("");
+  };
+
+  const handleRemoveCustomField = (fieldKey) => {
+    setCustomFields((prev) => prev.filter((field) => field.key !== fieldKey));
+    setCustomFieldValues((prev) => {
+      const next = { ...prev };
+      delete next[fieldKey];
+      return next;
+    });
+    setFormError("");
+  };
+
+  const handleCustomFieldValueChange = (fieldKey, value) => {
+    setCustomFieldValues((prev) => ({
+      ...prev,
+      [fieldKey]: value,
+    }));
+    setFormError("");
+  };
 
   // =========================================
   // SAVE SHARED COST
@@ -390,11 +510,51 @@ function SharedCostsModalInner({
     }
 
     // -----------------------------------------
-    // Amount validation
+    // Amount & custom fields validation
     // -----------------------------------------
 
-    if (!isValidAmount(totalAmount)) {
-      setFormError("Enter a valid non-negative total amount.");
+    if (!isValidAmount(baseAmount)) {
+      setFormError("Enter a valid non-negative base amount.");
+      return;
+    }
+
+    const normalizedCustomValues = {};
+    for (const field of customFields) {
+      if (!field?.key) continue;
+      const rawVal = customFieldValues[field.key];
+      if (
+        rawVal === undefined ||
+        rawVal === null ||
+        String(rawVal).trim() === ""
+      ) {
+        continue;
+      }
+      if (field.effect === "ADDITIVE" || field.effect === "DEDUCTION") {
+        if (!isValidAmount(rawVal)) {
+          setFormError(`Enter a valid non-negative amount for "${field.label}".`);
+          return;
+        }
+        const parsed = Number(rawVal);
+        if (parsed > 0) {
+          normalizedCustomValues[field.key] = parsed.toFixed(2);
+        }
+      } else {
+        const cleaned = String(rawVal).trim();
+        if (cleaned.length > 120) {
+          setFormError(`"${field.label}" cannot exceed 120 characters.`);
+          return;
+        }
+        if (cleaned) {
+          normalizedCustomValues[field.key] = cleaned;
+        }
+      }
+    }
+
+    if (sharedPreview.isNegativeTotal) {
+      setFormError(
+        sharedPreview.validationError ||
+          "Custom field discounts cannot exceed the shared cost base amount and additions."
+      );
       return;
     }
 
@@ -469,7 +629,17 @@ function SharedCostsModalInner({
               selectedDept.department_template_id,
           }),
 
-      total_amount: formatAmountInput(totalAmount),
+      base_amount: formatAmountInput(baseAmount),
+
+      total_amount: formatAmountInput(sharedPreview.finalAmount),
+
+      custom_fields: customFields.map((field) => ({
+        key: field.key,
+        label: field.label,
+        effect: field.effect,
+      })),
+
+      custom_field_values: normalizedCustomValues,
 
       allocation_method: allocationMethod,
 
@@ -531,11 +701,11 @@ function SharedCostsModalInner({
         0
       );
 
-      if (allocationTotalPaise !== totalAmountPaise) {
+      if (allocationTotalPaise !== finalTotalPaise) {
         setFormError(
-          `Custom allocations must equal the total amount. Current split: ${formatScheduleInr(
+          `Custom allocations must equal the final shared cost. Current split: ${formatScheduleInr(
             allocationTotalPaise / 100
-          )}; total: ${formatScheduleInr(totalAmountPaise / 100)}.`
+          )}; final total: ${formatScheduleInr(finalTotalPaise / 100)}.`
         );
 
         return;
@@ -755,7 +925,7 @@ function SharedCostsModalInner({
                     htmlFor="shared-cost-total"
                     className="block text-xs font-semibold text-foreground"
                   >
-                    Total Amount (₹){" "}
+                    Base Amount (₹){" "}
                     <span className="text-destructive">*</span>
                   </label>
 
@@ -766,12 +936,12 @@ function SharedCostsModalInner({
                     min="0"
                     required
                     disabled={busy}
-                    value={totalAmount}
+                    value={baseAmount}
                     onChange={(event) => {
-                      setTotalAmount(event.target.value);
+                      setBaseAmount(event.target.value);
                       setFormError("");
                     }}
-                    className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                    className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                   />
                 </div>
               </div>
@@ -928,6 +1098,242 @@ function SharedCostsModalInner({
                 )}
 
               {/* =================================
+                  CUSTOM FIELDS (+₹ / −₹ / INFO)
+              ================================== */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-background/80 p-3.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <SlidersHorizontal
+                      size={13}
+                      className="text-blue-600 dark:text-blue-400"
+                    />
+                    <span className="text-xs font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                      Custom Fields ({customFields.length})
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setShowAddFieldForm((prev) => !prev);
+                      setFormError("");
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-500/10 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white disabled:opacity-50 dark:text-blue-300"
+                  >
+                    <Plus size={12} />
+                    <span>Add Field</span>
+                  </button>
+                </div>
+
+                {showAddFieldForm && (
+                  <div className="space-y-2.5 rounded-xl border border-border bg-slate-50/70 p-3 dark:bg-slate-900/50">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                      <div className="sm:col-span-6">
+                        <label
+                          htmlFor="shared-cost-new-field-label"
+                          className="block text-[11px] font-medium text-foreground"
+                        >
+                          Field Name <span className="text-destructive">*</span>
+                        </label>
+                        <input
+                          id="shared-cost-new-field-label"
+                          type="text"
+                          maxLength={60}
+                          disabled={busy}
+                          value={newFieldLabel}
+                          onChange={(e) => {
+                            setNewFieldLabel(e.target.value);
+                            setFormError("");
+                          }}
+                          placeholder="e.g., Transport Charges / Discount"
+                          className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground outline-none focus:border-blue-600"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="shared-cost-new-field-effect"
+                          className="block text-[11px] font-medium text-foreground"
+                        >
+                          Effect
+                        </label>
+                        <select
+                          id="shared-cost-new-field-effect"
+                          disabled={busy}
+                          value={newFieldEffect}
+                          onChange={(e) => setNewFieldEffect(e.target.value)}
+                          className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-xs text-foreground outline-none focus:border-blue-600"
+                        >
+                          {CUSTOM_FIELD_EFFECT_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-end sm:col-span-2">
+                        <button
+                          type="button"
+                          disabled={busy || !newFieldLabel.trim()}
+                          onClick={() => handleAddCustomField()}
+                          className="inline-flex h-8 w-full items-center justify-center rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">
+                        Quick add:
+                      </span>
+                      {SHARED_COST_FIELD_SUGGESTIONS.filter(
+                        (s) =>
+                          !customFields.some(
+                            (cf) =>
+                              String(cf.label || "").trim().toLowerCase() ===
+                              s.label.toLowerCase()
+                          )
+                      ).map((suggestion) => (
+                        <button
+                          key={suggestion.label}
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            handleAddCustomField(
+                              suggestion.label,
+                              suggestion.effect
+                            )
+                          }
+                          className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:border-blue-500/40 hover:text-blue-600 dark:hover:text-blue-400"
+                        >
+                          + {suggestion.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {customFields.length > 0 ? (
+                  <div
+                    className={`grid grid-cols-1 gap-3 ${
+                      customFields.length === 1 ? "" : "sm:grid-cols-2"
+                    }`}
+                  >
+                    {customFields.map((field) => {
+                      const isNumeric =
+                        field.effect === "ADDITIVE" ||
+                        field.effect === "DEDUCTION";
+                      return (
+                        <div key={field.key}>
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor={`shared-cf-${field.key}`}
+                              className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground"
+                            >
+                              <span className="truncate">{field.label}</span>
+                              <span className="shrink-0 rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                {field.effect === "DEDUCTION"
+                                  ? "− ₹"
+                                  : field.effect === "INFO"
+                                    ? "Detail"
+                                    : "+ ₹"}
+                              </span>
+                            </label>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRemoveCustomField(field.key)}
+                              aria-label={`Remove custom field ${field.label}`}
+                              title="Remove field"
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+
+                          <input
+                            id={`shared-cf-${field.key}`}
+                            type={isNumeric ? "number" : "text"}
+                            step={isNumeric ? "0.01" : undefined}
+                            min={isNumeric ? "0" : undefined}
+                            maxLength={isNumeric ? undefined : 120}
+                            disabled={busy}
+                            value={customFieldValues[field.key] ?? ""}
+                            onChange={(e) =>
+                              handleCustomFieldValueChange(
+                                field.key,
+                                e.target.value
+                              )
+                            }
+                            placeholder={isNumeric ? "0.00" : "Optional detail"}
+                            className={`mt-1 h-9 w-full rounded-xl border bg-background px-3 text-xs tabular-nums text-foreground outline-none focus:ring-2 ${
+                              field.effect === "DEDUCTION" &&
+                              sharedPreview.isNegativeTotal
+                                ? "border-destructive focus:border-destructive focus:ring-destructive/20"
+                                : "border-input focus:border-blue-600 focus:ring-blue-600/20"
+                            }`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Add additive charges (e.g., Transport), deductions (e.g., Discount), or informational notes before splitting across shooting days.
+                  </p>
+                )}
+              </div>
+
+              {/* =================================
+                  LIVE FINANCIAL PREVIEW
+              ================================== */}
+              <div
+                className={`space-y-1.5 rounded-xl border px-4 py-3 text-xs ${
+                  sharedPreview.isNegativeTotal
+                    ? "border-destructive/40 bg-destructive/10"
+                    : "border-blue-500/20 bg-blue-500/[0.06]"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">
+                      Final Shared Cost Preview
+                    </p>
+                    <p className="mt-0.5 tabular-nums text-muted-foreground">
+                      Base {formatScheduleInr(sharedPreview.baseAmount)}
+                      {sharedPreview.additionsTotal > 0
+                        ? ` + Additions ${formatScheduleInr(sharedPreview.additionsTotal)}`
+                        : ""}
+                      {sharedPreview.deductionsTotal > 0
+                        ? ` − Deductions ${formatScheduleInr(sharedPreview.deductionsTotal)}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`text-lg font-bold tabular-nums ${
+                      sharedPreview.isNegativeTotal
+                        ? "text-destructive"
+                        : "text-blue-700 dark:text-blue-300"
+                    }`}
+                  >
+                    {formatScheduleInr(sharedPreview.finalAmount)}
+                  </span>
+                </div>
+
+                {sharedPreview.isNegativeTotal && sharedPreview.validationError && (
+                  <p role="alert" className="font-medium text-destructive">
+                    {sharedPreview.validationError} (Max allowed deduction:{" "}
+                    {formatScheduleInr(sharedPreview.maxAllowedDeduction)})
+                  </p>
+                )}
+              </div>
+
+              {/* =================================
                   SHOOTING DAY ALLOCATIONS
               ================================== */}
 
@@ -949,7 +1355,7 @@ function SharedCostsModalInner({
                       {formatScheduleInr(
                         customAllocSumPaise / 100
                       )}{" "}
-                      / {formatScheduleInr(totalAmount)}
+                      / {formatScheduleInr(sharedPreview.finalAmount)}
                     </span>
                   )}
                 </div>
@@ -1024,13 +1430,13 @@ function SharedCostsModalInner({
 
                 {allocationMethod === "EQUAL_SPLIT" && (
                   <p className="mt-2 text-[11px] text-muted-foreground">
-                    The backend distributes the total amount across the selected days, including any paise remainder.
+                    The backend distributes the final shared cost ({formatScheduleInr(sharedPreview.finalAmount)}) across the selected days, including any paise remainder.
                   </p>
                 )}
 
                 {allocationMethod === "CUSTOM" && (
                   <p className="mt-2 text-[11px] text-muted-foreground">
-                    Enter an amount for every selected day. The allocation total must exactly match the shared cost total.
+                    Enter an amount for every selected day. The allocation total must exactly match the final shared cost ({formatScheduleInr(sharedPreview.finalAmount)}).
                   </p>
                 )}
               </div>
@@ -1071,9 +1477,10 @@ function SharedCostsModalInner({
                     busy ||
                     isReadOnly ||
                     formDataLoading ||
-                    activeDays.length === 0
+                    activeDays.length === 0 ||
+                    sharedPreview.isNegativeTotal
                   }
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busy && (
                     <Loader2
@@ -1204,6 +1611,40 @@ function SharedCostsModalInner({
                           )}
                         </div>
                       </div>
+
+                      {/* Breakdown & Custom Fields Summary (when present) */}
+                      {(Number(sharedCost.additions_total || 0) > 0 ||
+                        Number(sharedCost.deductions_total || 0) > 0 ||
+                        (sharedCost.custom_fields || []).length > 0) && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                          <span className="tabular-nums">
+                            Base {formatScheduleInr(sharedCost.base_amount ?? sharedCost.total_amount)}
+                            {Number(sharedCost.additions_total || 0) > 0
+                              ? ` + Additions ${formatScheduleInr(sharedCost.additions_total)}`
+                              : ""}
+                            {Number(sharedCost.deductions_total || 0) > 0
+                              ? ` − Deductions ${formatScheduleInr(sharedCost.deductions_total)}`
+                              : ""}
+                          </span>
+                          {(sharedCost.custom_fields || []).map((cf) => {
+                            const rawVal = sharedCost.custom_field_values?.[cf.key];
+                            if (rawVal === undefined || rawVal === null || rawVal === "") {
+                              return null;
+                            }
+                            return (
+                              <span
+                                key={cf.key}
+                                className="rounded border border-border bg-muted/40 px-2 py-0.5 text-[10px] text-foreground"
+                              >
+                                {cf.label}:{" "}
+                                {cf.effect === "INFO"
+                                  ? rawVal
+                                  : formatScheduleInr(rawVal)}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       {/* Allocations */}
                       <div className="mt-2.5 flex flex-wrap gap-2">

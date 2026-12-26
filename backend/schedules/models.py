@@ -1072,7 +1072,24 @@ class ScheduleSharedCost(models.Model):
         related_name="schedule_shared_costs",
     )
     title = models.CharField(max_length=200)
+    base_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    additions_total = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    deductions_total = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
     total_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    custom_fields = models.JSONField(default=list, blank=True)
+    custom_field_values = models.JSONField(default=dict, blank=True)
     allocation_method = models.CharField(
         max_length=20,
         choices=AllocationMethod.choices,
@@ -1104,6 +1121,18 @@ class ScheduleSharedCost(models.Model):
                     )
                 ),
                 name="sched_shared_cost_single_subcat",
+            ),
+            models.CheckConstraint(
+                condition=Q(base_amount__gte=0),
+                name="sched_shared_cost_base_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(additions_total__gte=0),
+                name="sched_shared_cost_additions_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(deductions_total__gte=0),
+                name="sched_shared_cost_deductions_non_negative",
             ),
             models.CheckConstraint(
                 condition=Q(total_amount__gte=0),
@@ -1170,6 +1199,21 @@ class ScheduleSharedCost(models.Model):
                         "to this department and production."
                     )
                 })
+
+        if self.base_amount is not None and self.base_amount < 0:
+            raise ValidationError({
+                "base_amount": "Base shared cost cannot be negative."
+            })
+
+        if self.additions_total is not None and self.additions_total < 0:
+            raise ValidationError({
+                "additions_total": "Shared cost additions cannot be negative."
+            })
+
+        if self.deductions_total is not None and self.deductions_total < 0:
+            raise ValidationError({
+                "deductions_total": "Shared cost deductions cannot be negative."
+            })
 
         if self.total_amount is not None and self.total_amount < 0:
             raise ValidationError({

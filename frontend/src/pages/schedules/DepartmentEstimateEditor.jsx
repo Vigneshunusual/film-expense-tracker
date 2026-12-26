@@ -824,6 +824,7 @@ function DepartmentEstimateEditorContent({
                     expandAllSignal={expandAllSignal}
                     searchQuery={searchQuery}
                     isReadOnly={isReadOnly}
+                    isCompactColumns={!isSummaryCollapsed}
                     isExternalAddItemOpen={
                       Number(externalAddItemDeptId) === Number(dept.id)
                     }
@@ -984,7 +985,7 @@ function DepartmentEstimateEditorContent({
                         size={13}
                         className="shrink-0 text-blue-600 dark:text-blue-400"
                       />
-                      <span className="truncate">Add Estimate Item</span>
+                      <span className="truncate">Add Estimate</span>
                     </button>
                   </>
                 )}

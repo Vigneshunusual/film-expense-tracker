@@ -868,15 +868,33 @@ def _build_base_calculation_snapshot(obj, *, extra=None):
     return snapshot
 
 
-def build_estimate_item_snapshot(item):
+def _build_shared_cost_breakdown_snapshot(shared_cost):
+    return {
+        "shared_cost_id": shared_cost.id,
+        "base_amount": str(shared_cost.base_amount),
+        "additions_total": str(shared_cost.additions_total),
+        "deductions_total": str(shared_cost.deductions_total),
+        "total_amount": str(shared_cost.total_amount),
+        "custom_fields": list(shared_cost.custom_fields or []),
+        "custom_field_values": dict(shared_cost.custom_field_values or {}),
+    }
+
+
+def build_estimate_item_snapshot(item, *, shared_cost_breakdown=None):
     """Capture full calculation inputs and components for immutable revision history."""
-    return _build_base_calculation_snapshot(
-        item,
-        extra={
-            "is_extension_cost": bool(item.is_extension_cost),
-            "custom_field_values": dict(item.custom_field_values or {}),
-        },
-    )
+    extra = {
+        "is_extension_cost": bool(item.is_extension_cost),
+        "custom_field_values": dict(item.custom_field_values or {}),
+    }
+    if shared_cost_breakdown is not None:
+        extra["shared_cost_breakdown"] = shared_cost_breakdown
+    elif getattr(item, "shared_cost_allocation_id", None) is not None:
+        alloc = getattr(item, "shared_cost_allocation", None)
+        sc = getattr(alloc, "shared_cost", None) if alloc is not None else None
+        if sc is not None:
+            extra["shared_cost_breakdown"] = _build_shared_cost_breakdown_snapshot(sc)
+
+    return _build_base_calculation_snapshot(item, extra=extra)
 
 
 def _next_revision_number(*, estimate_item=None, schedule=None):
@@ -4916,6 +4934,96 @@ def bulk_repeat_estimate_item(
 # SHARED COSTS & ALLOCATION SYNC (ANTI-DOUBLE-COUNTING)
 # ============================================================
 
+def _compute_shared_cost_amounts(*, base_amount, raw_fields=None, raw_values=None):
+    if raw_fields is None:
+        raw_fields_list = []
+    elif isinstance(raw_fields, list):
+        raw_fields_list = raw_fields
+    else:
+        raise _validation_error(
+            "custom_fields must be a list of field definitions.",
+            code="INVALID_CUSTOM_FIELDS",
+            field="custom_fields",
+        )
+
+    if raw_values is None:
+        working_values = {}
+    elif isinstance(raw_values, dict):
+        working_values = dict(raw_values)
+    else:
+        raise _validation_error(
+            "custom_field_values must be an object mapping field keys to values.",
+            code="INVALID_CUSTOM_FIELD_VALUES",
+            field="custom_field_values",
+        )
+
+    normalized_fields = []
+    used_keys = set()
+    for entry in raw_fields_list:
+        if not isinstance(entry, dict):
+            raise _validation_error(
+                "Each custom field definition must be an object.",
+                code="INVALID_CUSTOM_FIELDS",
+                field="custom_fields",
+            )
+        cleaned_label, resolved_effect = _validate_custom_field_definition(
+            label=entry.get("label"),
+            effect=entry.get("effect", "ADDITIVE"),
+            existing_fields=normalized_fields,
+        )
+        raw_key = str(entry.get("key") or "").strip()
+        if (
+            raw_key
+            and re.match(r"^[a-z][a-z0-9_]{1,63}$", raw_key)
+            and raw_key not in used_keys
+        ):
+            canonical_key = raw_key
+        else:
+            canonical_key = _generate_custom_field_key(cleaned_label, used_keys)
+            if raw_key and raw_key in working_values and canonical_key not in working_values:
+                working_values[canonical_key] = working_values.pop(raw_key)
+        used_keys.add(canonical_key)
+        normalized_fields.append(
+            {
+                "key": canonical_key,
+                "label": cleaned_label,
+                "effect": resolved_effect,
+            }
+        )
+
+    normalized_values, additions_total, deductions_total = (
+        _resolve_custom_field_values_and_adjustment(
+            normalized_fields,
+            working_values,
+        )
+    )
+    final_total = (base_amount + additions_total - deductions_total).quantize(
+        Decimal("0.01"),
+        rounding=ROUND_HALF_UP,
+    )
+    if final_total < ZERO:
+        raise _validation_error(
+            "Custom field discounts cannot exceed the shared cost base amount and additions.",
+            code="NEGATIVE_ESTIMATE_TOTAL",
+            field="custom_field_values",
+        )
+    if final_total > MAX_AMOUNT:
+        raise _validation_error(
+            f"Shared cost total cannot exceed {MAX_AMOUNT}.",
+            code="VALUE_TOO_LARGE",
+            field="total_amount",
+        )
+
+    return {
+        "base_amount": base_amount,
+        "additions_total": additions_total,
+        "deductions_total": deductions_total,
+        "total_amount": final_total,
+        "custom_fields": normalized_fields,
+        "custom_field_values": normalized_values,
+    }
+
+
 def _serialize_shared_cost(shared_cost):
     prod_dept = shared_cost.production_department
     csub = shared_cost.custom_subcategory
@@ -4936,7 +5044,12 @@ def _serialize_shared_cost(shared_cost):
         "custom_subcategory_id": shared_cost.custom_subcategory_id,
         "custom_subcategory_name": csub.name if csub else "",
         "subcategory_name": subcat_name,
+        "base_amount": shared_cost.base_amount,
+        "additions_total": shared_cost.additions_total,
+        "deductions_total": shared_cost.deductions_total,
         "total_amount": shared_cost.total_amount,
+        "custom_fields": list(shared_cost.custom_fields or []),
+        "custom_field_values": dict(shared_cost.custom_field_values or {}),
         "allocation_method": shared_cost.allocation_method,
         "notes": shared_cost.notes,
         "allocations": [
@@ -5263,6 +5376,7 @@ def _sync_shared_cost_allocations(
     day_allocations,
     is_create,
     user=None,
+    prev_shared_snapshot=None,
 ):
     old_allocs = {
         alloc.shooting_day_id: alloc
@@ -5316,7 +5430,10 @@ def _sync_shared_cost_allocations(
 
         if existing_item is not None:
             prev_amount = existing_item.estimated_amount
-            prev_state = build_estimate_item_snapshot(existing_item)
+            prev_state = build_estimate_item_snapshot(
+                existing_item,
+                shared_cost_breakdown=prev_shared_snapshot,
+            )
             old_sub = existing_item.subcategory
 
             existing_item.subcategory = subcat
@@ -5532,9 +5649,19 @@ def create_shared_cost(
             field="title",
         )
 
-    total_amount = _to_non_negative_decimal(
-        payload.get("total_amount"),
-        field_name="total_amount",
+    raw_base = (
+        payload.get("base_amount")
+        if payload.get("base_amount") is not None
+        else payload.get("total_amount")
+    )
+    base_amount = _to_non_negative_decimal(
+        raw_base,
+        field_name="base_amount",
+    )
+    calc = _compute_shared_cost_amounts(
+        base_amount=base_amount,
+        raw_fields=payload.get("custom_fields"),
+        raw_values=payload.get("custom_field_values"),
     )
     prod_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
@@ -5545,7 +5672,7 @@ def create_shared_cost(
     day_allocations = _validate_shared_cost_days_and_amounts(
         schedule,
         payload,
-        total_amount,
+        calc["total_amount"],
     )
 
     shared_cost = ScheduleSharedCost.objects.create(
@@ -5554,7 +5681,12 @@ def create_shared_cost(
         subcategory_template=subcat_tmpl,
         custom_subcategory=custom_subcat,
         title=title,
-        total_amount=total_amount,
+        base_amount=calc["base_amount"],
+        additions_total=calc["additions_total"],
+        deductions_total=calc["deductions_total"],
+        total_amount=calc["total_amount"],
+        custom_fields=calc["custom_fields"],
+        custom_field_values=calc["custom_field_values"],
         allocation_method=payload.get(
             "allocation_method",
             ScheduleSharedCost.AllocationMethod.EQUAL_SPLIT,
@@ -5618,14 +5750,44 @@ def update_shared_cost(
             field="title",
         )
 
-    total_amount = (
-        _to_non_negative_decimal(
-            payload["total_amount"],
-            field_name="total_amount",
-        )
-        if "total_amount" in payload
-        else shared_cost.total_amount
+    prev_shared_snapshot = _build_shared_cost_breakdown_snapshot(shared_cost)
+
+    if "base_amount" in payload:
+        raw_base = payload["base_amount"]
+    elif "total_amount" in payload:
+        raw_base = payload["total_amount"]
+    else:
+        raw_base = shared_cost.base_amount
+
+    base_amount = _to_non_negative_decimal(
+        raw_base,
+        field_name="base_amount",
     )
+    raw_fields = (
+        payload["custom_fields"]
+        if "custom_fields" in payload
+        else list(shared_cost.custom_fields or [])
+    )
+    if "custom_field_values" in payload:
+        raw_values = payload["custom_field_values"]
+    else:
+        allowed_keys = {
+            f.get("key")
+            for f in (raw_fields if isinstance(raw_fields, list) else [])
+            if isinstance(f, dict) and f.get("key")
+        }
+        raw_values = {
+            k: v
+            for k, v in (shared_cost.custom_field_values or {}).items()
+            if k in allowed_keys
+        }
+
+    calc = _compute_shared_cost_amounts(
+        base_amount=base_amount,
+        raw_fields=raw_fields,
+        raw_values=raw_values,
+    )
+    total_amount = calc["total_amount"]
 
     prod_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
@@ -5689,7 +5851,12 @@ def update_shared_cost(
             old_alloc.save(update_fields=["allocated_amount"])
 
     shared_cost.title = title
-    shared_cost.total_amount = total_amount
+    shared_cost.base_amount = calc["base_amount"]
+    shared_cost.additions_total = calc["additions_total"]
+    shared_cost.deductions_total = calc["deductions_total"]
+    shared_cost.total_amount = calc["total_amount"]
+    shared_cost.custom_fields = calc["custom_fields"]
+    shared_cost.custom_field_values = calc["custom_field_values"]
     shared_cost.production_department = prod_dept
     shared_cost.subcategory_template = subcat_tmpl
     shared_cost.custom_subcategory = custom_subcat
@@ -5705,6 +5872,7 @@ def update_shared_cost(
         day_allocations=day_allocations,
         is_create=False,
         user=user,
+        prev_shared_snapshot=prev_shared_snapshot,
     )
 
     schedule.updated_by = user

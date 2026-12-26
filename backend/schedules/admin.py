@@ -247,6 +247,9 @@ class ScheduleSharedCostAdmin(admin.ModelAdmin):
         "schedule",
         "title",
         "production_department",
+        "base_amount",
+        "additions_total",
+        "deductions_total",
         "total_amount",
         "allocation_method",
     )

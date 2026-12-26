@@ -392,6 +392,35 @@ export function computeEstimateItemPreview({
   };
 }
 
+/**
+ * Compute client-side preview for a Multi-Day Shared Cost with custom fields.
+ * Backend remains authoritative for final calculation and allocation slicing.
+ */
+export function computeSharedCostPreview({
+  baseAmount = 0,
+  customFields = [],
+  customFieldValues = {},
+}) {
+  const result = computeEstimateItemPreview({
+    calculationMode: "FIXED",
+    fixedAmount: baseAmount,
+    customFields,
+    customFieldValues,
+  });
+
+  return {
+    baseAmount: result.baseAmount,
+    additionsTotal: result.customAdditions,
+    deductionsTotal: result.customDeductions,
+    finalAmount: result.estimatedAmount,
+    maxAllowedDeduction: result.maxAllowedDeduction,
+    isNegativeTotal: result.isNegativeTotal,
+    validationError: result.isNegativeTotal
+      ? "Custom field discounts cannot exceed the shared cost base amount and additions."
+      : null,
+  };
+}
+
 // =========================================
 // EXISTING DATE UTILITIES — PRESERVED
 // =========================================

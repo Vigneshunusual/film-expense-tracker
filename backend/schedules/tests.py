@@ -3803,7 +3803,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0015_schedulecustomsubcategory_layout_type"),
+        ("schedules", "0016_schedulesharedcost_custom_fields_and_breakdown"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
@@ -5249,7 +5249,7 @@ class ScheduleMigration0015LayoutPreservationTests(TransactionTestCase):
     ]
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0015_schedulecustomsubcategory_layout_type"),
+        ("schedules", "0016_schedulesharedcost_custom_fields_and_breakdown"),
     ]
 
     def test_migration_0015_backfills_and_preserves_custom_subcategory_layouts(self):
@@ -5348,3 +5348,220 @@ class ScheduleMigration0015LayoutPreservationTests(TransactionTestCase):
         finally:
             executor.loader.build_graph()
             executor.migrate(self._LATEST)
+
+
+class SharedCostCustomFieldsTests(ScheduleModuleAPITestBase):
+    """
+    Verify Shared Cost custom fields (ADDITIVE, DEDUCTION, INFO),
+    Decimal final amount calculation, negative rejection, Equal/Custom splits,
+    editing/updating allocations, and revision snapshot breakdowns.
+    """
+
+    def test_shared_cost_custom_fields_calculations_splits_and_revisions(self):
+        self.client.force_authenticate(user=self.manager)
+
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Shared Custom Fields Sched", "planned_days_count": 5},
+            format="json",
+        ).data
+        sid = sched["id"]
+        day_ids = [d["id"] for d in sched["days"]]
+
+        cam_hire_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template__code="CAMERA", name="Camera Hire"
+        )
+
+        # 1. Legacy Shared Cost with no custom fields (backward compatible total_amount only)
+        plain_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Plain Shared Gear",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "total_amount": "10000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids[:2],
+            },
+            format="json",
+        )
+        self.assertEqual(plain_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(plain_res.data["base_amount"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(plain_res.data["additions_total"]), Decimal("0.00"))
+        self.assertEqual(Decimal(plain_res.data["deductions_total"]), Decimal("0.00"))
+        self.assertEqual(Decimal(plain_res.data["total_amount"]), Decimal("10000.00"))
+        self.assertEqual(plain_res.data["custom_fields"], [])
+
+        # 2-5, 7. Shared Cost with ADDITIVE + DEDUCTION + INFO fields -> Equal Split across 5 days
+        # Base 20,000 + Additional Charges 1,000 + Overtime 500 - Discount 500 = 21,000 / 5 = 4,200 each
+        # First test 20,000 + 1,000 - 500 = 20,500 across 5 days -> 4,100 each
+        sc_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Camera Package Deal",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "base_amount": "20000.00",
+                "custom_fields": [
+                    {"key": "cf_transport", "label": "Additional Charges", "effect": "ADDITIVE"},
+                    {"key": "cf_discount", "label": "Discount", "effect": "DEDUCTION"},
+                    {"key": "cf_vendor_ref", "label": "Vendor Note", "effect": "INFO"},
+                ],
+                "custom_field_values": {
+                    "cf_transport": "1000.00",
+                    "cf_discount": "500.00",
+                    "cf_vendor_ref": "PO-9981",
+                },
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids,
+            },
+            format="json",
+        )
+        self.assertEqual(sc_res.status_code, status.HTTP_201_CREATED)
+        sc = sc_res.data
+        self.assertEqual(Decimal(sc["base_amount"]), Decimal("20000.00"))
+        self.assertEqual(Decimal(sc["additions_total"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(sc["deductions_total"]), Decimal("500.00"))
+        self.assertEqual(Decimal(sc["total_amount"]), Decimal("20500.00"))
+        self.assertEqual(sc["custom_field_values"]["cf_vendor_ref"], "PO-9981")
+        self.assertEqual(len(sc["allocations"]), 5)
+        for alloc in sc["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("4100.00"))
+
+        # Multiple additive and deduction fields + negative final amount rejection (6)
+        neg_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Invalid Over-Discounted",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "base_amount": "1000.00",
+                "custom_fields": [
+                    {"key": "cf_add", "label": "Transport", "effect": "ADDITIVE"},
+                    {"key": "cf_disc", "label": "Rebate", "effect": "DEDUCTION"},
+                ],
+                "custom_field_values": {
+                    "cf_add": "200.00",
+                    "cf_disc": "1500.00",
+                },
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids[:2],
+            },
+            format="json",
+        )
+        self.assertEqual(neg_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 8. Custom Split using adjusted Final Shared Cost
+        # Base 10,000 + Add1 600 + Add2 400 - Ded1 300 - Ded2 200 = 10,500
+        custom_split_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Grip Van Split",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "base_amount": "10000.00",
+                "custom_fields": [
+                    {"key": "cf_driver", "label": "Driver Allowance", "effect": "ADDITIVE"},
+                    {"key": "cf_toll", "label": "Toll Extra", "effect": "ADDITIVE"},
+                    {"key": "cf_rebate_a", "label": "Discount A", "effect": "DEDUCTION"},
+                    {"key": "cf_rebate_b", "label": "Discount B", "effect": "DEDUCTION"},
+                ],
+                "custom_field_values": {
+                    "cf_driver": "600.00",
+                    "cf_toll": "400.00",
+                    "cf_rebate_a": "300.00",
+                    "cf_rebate_b": "200.00",
+                },
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": day_ids[0], "allocated_amount": "4500.00"},
+                    {"shooting_day_id": day_ids[1], "allocated_amount": "6000.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(custom_split_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            Decimal(custom_split_res.data["total_amount"]),
+            Decimal("10500.00"),
+        )
+
+        # Mismatched custom split vs adjusted final total rejected (400)
+        bad_split_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Bad Split Sum",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "base_amount": "10000.00",
+                "custom_fields": [
+                    {"key": "cf_extra", "label": "Extra", "effect": "ADDITIVE"},
+                ],
+                "custom_field_values": {"cf_extra": "500.00"},
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": day_ids[0], "allocated_amount": "5000.00"},
+                    {"shooting_day_id": day_ids[1], "allocated_amount": "5000.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(bad_split_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 9-11. Edit existing Shared Cost keeping existing fields & updating values recalculates allocations + revision snapshots
+        patch_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{sc['id']}/"),
+            {
+                "custom_field_values": {
+                    "cf_transport": "2500.00",
+                    "cf_discount": "500.00",
+                    "cf_vendor_ref": "PO-9981-REV",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        # New Final = 20,000 + 2,500 - 500 = 22,000 / 5 = 4,400 each
+        self.assertEqual(Decimal(patch_res.data["total_amount"]), Decimal("22000.00"))
+        self.assertEqual(len(patch_res.data["custom_fields"]), 3)
+        for alloc in patch_res.data["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("4400.00"))
+
+        # Verify revision snapshots recorded previous (20,500 breakdown) and new (22,000 breakdown)
+        revs = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/revisions/")
+        ).data
+        sc_update_rev = next(
+            r
+            for r in revs
+            if r["action_type"] == "SHARED_COST_UPDATED"
+            and r["item_name"] == "Camera Package Deal"
+        )
+        self.assertEqual(Decimal(str(sc_update_rev["previous_amount"])), Decimal("4100.00"))
+        self.assertEqual(Decimal(str(sc_update_rev["new_amount"])), Decimal("4400.00"))
+        self.assertEqual(
+            Decimal(sc_update_rev["previous_state"]["shared_cost_breakdown"]["total_amount"]),
+            Decimal("20500.00"),
+        )
+        self.assertEqual(
+            Decimal(sc_update_rev["previous_state"]["shared_cost_breakdown"]["additions_total"]),
+            Decimal("1000.00"),
+        )
+        self.assertEqual(
+            Decimal(sc_update_rev["new_state"]["shared_cost_breakdown"]["total_amount"]),
+            Decimal("22000.00"),
+        )
+        self.assertEqual(
+            Decimal(sc_update_rev["new_state"]["shared_cost_breakdown"]["additions_total"]),
+            Decimal("2500.00"),
+        )
+        self.assertEqual(
+            sc_update_rev["new_state"]["shared_cost_breakdown"]["custom_field_values"]["cf_vendor_ref"],
+            "PO-9981-REV",
+        )
+
+        # Schedule summary includes adjusted shared costs once (10,000 + 22,000 + 10,500 = 42,500) without double counting
+        summary_resp = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertEqual(Decimal(str(summary_resp["summary"]["revised_estimate"])), Decimal("42500.00"))

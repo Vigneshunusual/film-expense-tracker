@@ -352,6 +352,12 @@ assert.match(customFieldModalSource, /Petrol/);
 assert.match(deptCardSource, /renderHireTable/);
 assert.match(deptCardSource, /renderBattaTable/);
 assert.match(deptCardSource, /isNegativeTotal/);
+assert.match(deptCardSource, /targetAddSubcategory/);
+assert.match(deptCardSource, /Add Estimate</);
+assert.doesNotMatch(deptCardSource, /Add Estimate Item/);
+assert.doesNotMatch(editorSource, /Add Estimate Item/);
+assert.match(editorSource, /isCompactColumns=\{!isSummaryCollapsed\}/);
+assert.match(deptCardSource, /showAllCols = !isCompactColumns/);
 assert.doesNotMatch(deptCardSource, /BF Without|L Without|DIN Without/);
 assert.doesNotMatch(deptCardSource, /Fields \(/);
 assert.match(deptCardSource, /Per Call Sheet/);
@@ -382,5 +388,50 @@ assert.doesNotMatch(addSubModalSource, /"AUTO"/);
 assert.match(deptCardSource, /"Standard"/);
 assert.match(deptCardSource, /Add Person/);
 assert.match(deptCardSource, /Add Item/);
+
+// 18. Shared Cost Custom Fields (Additive + Deduction + Info) & Live Preview
+const { computeSharedCostPreview } = await import("../src/utils/scheduleUtils.js");
+const scValid = computeSharedCostPreview({
+  baseAmount: "20000",
+  customFields: [
+    { key: "cf_transport", label: "Additional Charges", effect: "ADDITIVE" },
+    { key: "cf_discount", label: "Discount", effect: "DEDUCTION" },
+    { key: "cf_note", label: "Vendor Note", effect: "INFO" },
+  ],
+  customFieldValues: {
+    cf_transport: "1000",
+    cf_discount: "500",
+    cf_note: "PO-9981",
+  },
+});
+assert.equal(scValid.baseAmount, 20000);
+assert.equal(scValid.additionsTotal, 1000);
+assert.equal(scValid.deductionsTotal, 500);
+assert.equal(scValid.finalAmount, 20500);
+assert.equal(scValid.isNegativeTotal, false);
+assert.equal(scValid.validationError, null);
+
+const scNegative = computeSharedCostPreview({
+  baseAmount: "1000",
+  customFields: [
+    { key: "cf_add", label: "Transport", effect: "ADDITIVE" },
+    { key: "cf_disc", label: "Discount", effect: "DEDUCTION" },
+  ],
+  customFieldValues: { cf_add: "200", cf_disc: "1500" },
+});
+assert.equal(scNegative.finalAmount, -300);
+assert.equal(scNegative.isNegativeTotal, true);
+assert.equal(scNegative.maxAllowedDeduction, 1200);
+assert.match(scNegative.validationError, /cannot exceed the shared cost base amount and additions/i);
+
+const sharedModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/SharedCostsModal.jsx"),
+  "utf8"
+);
+assert.doesNotMatch(sharedModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+assert.match(sharedModalSource, /computeSharedCostPreview/);
+assert.match(sharedModalSource, /Custom Fields/);
+assert.match(sharedModalSource, /Final Shared Cost Preview/);
+assert.match(sharedModalSource, /sharedPreview\.isNegativeTotal/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

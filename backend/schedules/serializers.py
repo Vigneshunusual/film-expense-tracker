@@ -934,6 +934,21 @@ class DayDepartmentSubcategoryListOutputSerializer(serializers.Serializer):
 # SHARED COST SERIALIZERS
 # ============================================================
 
+class SharedCostCustomFieldDefinitionSerializer(serializers.Serializer):
+    key = serializers.CharField(
+        max_length=64,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    label = serializers.CharField(max_length=60, trim_whitespace=True)
+    effect = serializers.ChoiceField(
+        choices=["ADDITIVE", "DEDUCTION", "INFO"],
+        required=False,
+        default="ADDITIVE",
+    )
+
+
 class SharedCostAllocationInputSerializer(serializers.Serializer):
     shooting_day_id = serializers.IntegerField()
     allocated_amount = serializers.DecimalField(
@@ -971,11 +986,24 @@ class SharedCostCreateSerializer(
         allow_blank=True,
         trim_whitespace=True,
     )
+    base_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
     total_amount = serializers.DecimalField(
         max_digits=18,
         decimal_places=2,
         min_value=Decimal("0.00"),
+        required=False,
     )
+    custom_fields = SharedCostCustomFieldDefinitionSerializer(
+        many=True,
+        required=False,
+        default=list,
+    )
+    custom_field_values = serializers.DictField(required=False, default=dict)
     allocation_method = serializers.ChoiceField(
         choices=ScheduleSharedCost.AllocationMethod.choices,
         default=ScheduleSharedCost.AllocationMethod.EQUAL_SPLIT,
@@ -987,6 +1015,15 @@ class SharedCostCreateSerializer(
     )
     allocations = SharedCostAllocationInputSerializer(many=True, required=False)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get("base_amount") is None and attrs.get("total_amount") is None:
+            raise serializers.ValidationError(
+                {"base_amount": ["Provide base_amount or total_amount."]},
+                code="AMOUNT_REQUIRED",
+            )
+        return attrs
 
 
 class SharedCostUpdateSerializer(
@@ -1015,12 +1052,23 @@ class SharedCostUpdateSerializer(
         allow_blank=True,
         trim_whitespace=True,
     )
+    base_amount = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
     total_amount = serializers.DecimalField(
         max_digits=18,
         decimal_places=2,
         min_value=Decimal("0.00"),
         required=False,
     )
+    custom_fields = SharedCostCustomFieldDefinitionSerializer(
+        many=True,
+        required=False,
+    )
+    custom_field_values = serializers.DictField(required=False)
     allocation_method = serializers.ChoiceField(
         choices=ScheduleSharedCost.AllocationMethod.choices,
         required=False,
@@ -1054,7 +1102,12 @@ class SharedCostOutputSerializer(serializers.Serializer):
     custom_subcategory_id = serializers.IntegerField(allow_null=True)
     custom_subcategory_name = serializers.CharField(allow_blank=True)
     subcategory_name = serializers.CharField()
+    base_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    additions_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    deductions_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     total_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    custom_fields = serializers.ListField(child=serializers.DictField(), required=False)
+    custom_field_values = serializers.DictField(required=False)
     allocation_method = serializers.CharField()
     notes = serializers.CharField(allow_blank=True)
     allocations = SharedCostAllocationOutputSerializer(many=True)

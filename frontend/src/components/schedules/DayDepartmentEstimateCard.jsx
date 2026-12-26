@@ -74,6 +74,7 @@ export default function DayDepartmentEstimateCard({
   expandAllSignal,
   searchQuery = "",
   isReadOnly = false,
+  isCompactColumns = false,
   isExternalAddItemOpen = false,
   onCloseExternalAddItem,
   onToggleExpand,
@@ -95,6 +96,7 @@ export default function DayDepartmentEstimateCard({
     seq: 0,
     map: {},
   });
+  const [lastActiveSubId, setLastActiveSubId] = useState(null);
   const [inlineDrafts, setInlineDrafts] = useState({});
   const [isAddSubOpen, setIsAddSubOpen] = useState(false);
   const [itemModalState, setItemModalState] = useState(null);
@@ -204,11 +206,15 @@ export default function DayDepartmentEstimateCard({
   };
 
   const toggleSubCollapsed = (subId) => {
+    const nextCollapsed = !getIsSubCollapsed(subId);
+    if (!nextCollapsed) {
+      setLastActiveSubId(subId);
+    }
     setSubCollapseOverrides({
       seq: activeExpandSeq,
       map: {
         ...activeSubOverrides,
-        [subId]: !getIsSubCollapsed(subId),
+        [subId]: nextCollapsed,
       },
     });
   };
@@ -255,6 +261,18 @@ export default function DayDepartmentEstimateCard({
   }, [estimate, q]);
 
   const firstSubcategory = filteredSubcategories[0] || null;
+  const openSubcategories = filteredSubcategories.filter(
+    (sub) => !getIsSubCollapsed(sub.id)
+  );
+  const targetAddSubcategory =
+    openSubcategories.find(
+      (sub) => String(sub.id) === String(lastActiveSubId)
+    ) ||
+    openSubcategories[0] ||
+    filteredSubcategories.find(
+      (sub) => String(sub.id) === String(lastActiveSubId)
+    ) ||
+    firstSubcategory;
   const allSubcategories = useMemo(
     () => estimate?.subcategories || [],
     [estimate]
@@ -262,15 +280,17 @@ export default function DayDepartmentEstimateCard({
 
   const liveItemModalSubcategory = useMemo(() => {
     const targetId =
-      itemModalState?.subcategory?.id ?? firstSubcategory?.id ?? null;
-    if (!targetId) return itemModalState?.subcategory || firstSubcategory || null;
+      itemModalState?.subcategory?.id ?? targetAddSubcategory?.id ?? null;
+    if (!targetId) {
+      return itemModalState?.subcategory || targetAddSubcategory || null;
+    }
     return (
       allSubcategories.find((s) => Number(s.id) === Number(targetId)) ||
       itemModalState?.subcategory ||
-      firstSubcategory ||
+      targetAddSubcategory ||
       null
     );
-  }, [allSubcategories, firstSubcategory, itemModalState]);
+  }, [allSubcategories, itemModalState, targetAddSubcategory]);
 
   const liveCustomFieldSubcategory = useMemo(() => {
     if (!customFieldModalSubId) return null;
@@ -322,6 +342,7 @@ export default function DayDepartmentEstimateCard({
 
   const handleInlineFieldChange = (sub, item, field, value) => {
     if (isReadOnly || item.is_shared_allocation) return;
+    setLastActiveSubId(sub.id);
 
     setInlineDrafts((previous) => {
       const base = previous[item.id] || createDraftSeed(sub, item);
@@ -337,6 +358,7 @@ export default function DayDepartmentEstimateCard({
 
   const handleInlineCustomFieldChange = (sub, item, fieldKey, value) => {
     if (isReadOnly || item.is_shared_allocation) return;
+    setLastActiveSubId(sub.id);
 
     setInlineDrafts((previous) => {
       const base = previous[item.id] || createDraftSeed(sub, item);
@@ -616,6 +638,7 @@ export default function DayDepartmentEstimateCard({
       });
 
       if (created?.id) {
+        setLastActiveSubId(created.id);
         setSubCollapseOverrides({
           seq: activeExpandSeq,
           map: {
@@ -812,8 +835,9 @@ export default function DayDepartmentEstimateCard({
 
   const openSingleDayAddItem = () => {
     setIsAddMenuOpen(false);
-    if (firstSubcategory) {
-      setItemModalState({ subcategory: firstSubcategory, item: null });
+    if (targetAddSubcategory) {
+      setLastActiveSubId(targetAddSubcategory.id);
+      setItemModalState({ subcategory: targetAddSubcategory, item: null });
     } else {
       setIsAddSubOpen(true);
       onNotify?.({
@@ -824,12 +848,14 @@ export default function DayDepartmentEstimateCard({
     }
   };
 
-  const renderDescriptionCell = (item) => {
+  const renderDescriptionCell = (item, compactHint = "") => {
     const isShared = Boolean(item.is_shared_allocation);
-    const isMulti = item.calculation_mode === "MULTI_COMPONENT";
+    const metaLine = [item.group_label, item.notes, compactHint]
+      .filter(Boolean)
+      .join(" • ");
 
     return (
-      <td className="min-w-[200px] py-2 pr-3 align-middle">
+      <td className="w-full min-w-[190px] py-2 pr-3 align-middle">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-medium text-foreground">{item.item_name}</span>
           {item.is_extension_cost && (
@@ -848,11 +874,9 @@ export default function DayDepartmentEstimateCard({
             </button>
           )}
         </div>
-        {(item.group_label ||
-          item.notes ||
-          (isMulti && item.calculation_mode !== "MULTI_COMPONENT")) && (
+        {metaLine && (
           <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-            {[item.group_label, item.notes].filter(Boolean).join(" • ")}
+            {metaLine}
           </p>
         )}
       </td>
@@ -866,11 +890,15 @@ export default function DayDepartmentEstimateCard({
       ? (draft.custom_field_values?.[field.key] ?? "")
       : (item.custom_field_values?.[field.key] ?? "");
 
+    const cellWidthClass = isNumeric
+      ? "w-[118px] min-w-[118px] max-w-[118px]"
+      : "w-[136px] min-w-[136px] max-w-[136px]";
+
     if (canInline) {
       return (
         <td
           key={field.key}
-          className={`min-w-[105px] px-2 py-2 ${isNumeric ? "text-right" : ""}`}
+          className={`${cellWidthClass} px-2 py-2 ${isNumeric ? "text-right" : ""}`}
         >
           <input
             type={isNumeric ? "number" : "text"}
@@ -888,7 +916,7 @@ export default function DayDepartmentEstimateCard({
               )
             }
             aria-label={`${field.label} for ${item.item_name}`}
-            className={`h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600 ${
+            className={`h-8 w-full rounded-lg border border-input bg-background px-2 text-xs text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25 ${
               isNumeric ? "text-right tabular-nums" : ""
             }`}
           />
@@ -899,7 +927,7 @@ export default function DayDepartmentEstimateCard({
     return (
       <td
         key={field.key}
-        className={`min-w-[95px] px-2 py-2 text-xs text-muted-foreground ${
+        className={`${cellWidthClass} px-2 py-2 text-xs text-muted-foreground ${
           isNumeric ? "text-right tabular-nums" : ""
         }`}
       >
@@ -915,17 +943,18 @@ export default function DayDepartmentEstimateCard({
   const renderActionsCell = (sub, item) => {
     const isShared = Boolean(item.is_shared_allocation);
     return (
-      <td className="w-[100px] py-2 pl-2 text-right whitespace-nowrap">
+      <td className="w-[124px] min-w-[124px] py-2 pl-4 pr-2 text-center whitespace-nowrap">
         {!isReadOnly && !isShared ? (
-          <div className="inline-flex items-center gap-0.5">
+          <div className="inline-flex items-center justify-center gap-1.5">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setLastActiveSubId(sub.id);
                 setRepeatModalState({
                   sourceItem: item,
                   defaultSubcategory: sub,
-                })
-              }
+                });
+              }}
               title="Repeat to Other Days"
               aria-label={`Repeat ${item.item_name} to other days`}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
@@ -935,12 +964,13 @@ export default function DayDepartmentEstimateCard({
 
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setLastActiveSubId(sub.id);
                 setItemModalState({
                   subcategory: sub,
                   item,
-                })
-              }
+                });
+              }}
               title="Edit item"
               aria-label={`Edit ${item.item_name}`}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
@@ -966,48 +996,67 @@ export default function DayDepartmentEstimateCard({
   };
 
   const renderCustomHeaderCells = (customFields) =>
-    customFields.map((field) => (
-      <th
-        key={field.key}
-        className={`px-2 py-1.5 whitespace-nowrap ${
-          field.effect === "INFO" ? "text-left" : "text-right"
-        }`}
-      >
-        <span>{field.label}</span>
-        {field.effect === "DEDUCTION" && (
-          <span className="ml-1 text-[9px] font-normal text-amber-600 dark:text-amber-400">
-            (−₹)
+    customFields.map((field) => {
+      const isInfo = field.effect === "INFO";
+      return (
+        <th
+          key={field.key}
+          title={field.label}
+          className={`px-2 py-2 whitespace-nowrap ${
+            isInfo
+              ? "w-[136px] min-w-[136px] max-w-[136px] text-left"
+              : "w-[118px] min-w-[118px] max-w-[118px] text-right"
+          }`}
+        >
+          <span className="inline-block max-w-[88px] truncate align-bottom">
+            {field.label}
           </span>
-        )}
-        {field.effect === "ADDITIVE" && (
-          <span className="ml-1 text-[9px] font-normal text-blue-600 dark:text-blue-400">
-            (+₹)
-          </span>
-        )}
-      </th>
-    ));
+          {field.effect === "DEDUCTION" && (
+            <span className="ml-1 text-[9px] font-normal text-amber-600 dark:text-amber-400">
+              (−₹)
+            </span>
+          )}
+          {field.effect === "ADDITIVE" && (
+            <span className="ml-1 text-[9px] font-normal text-blue-600 dark:text-blue-400">
+              (+₹)
+            </span>
+          )}
+        </th>
+      );
+    });
 
   const renderHireTable = (sub, subIdx, items, layout = "HIRE") => {
     const customFields = Array.isArray(sub.custom_fields)
       ? sub.custom_fields
       : [];
+    const showAllCols = !isCompactColumns;
 
     return (
-      <table className="w-full min-w-[680px] border-collapse text-left text-xs sm:text-sm">
+      <table className="w-full border-collapse text-left text-xs sm:text-sm">
         <thead>
           <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
-            <th className="w-[46px] py-1.5 pr-2">#</th>
-            <th className="min-w-[200px] py-1.5 pr-3">
+            <th className="w-[42px] min-w-[42px] py-2 pr-2">#</th>
+            <th className="w-full min-w-[190px] py-2 pr-3">
               {layout === "STANDARD" ? "Item / Expense Description" : "Item / Description"}
             </th>
-            <th className="w-[100px] px-2 py-1.5">Unit</th>
-            <th className="w-[84px] px-2 py-1.5 text-right">Qty</th>
-            <th className="w-[116px] px-2 py-1.5 text-right">Rate (₹)</th>
-            {renderCustomHeaderCells(customFields)}
-            <th className="w-[116px] px-2 py-1.5 text-right whitespace-nowrap">
+            {showAllCols && (
+              <th className="w-[92px] min-w-[92px] px-2 py-2 whitespace-nowrap">
+                Unit
+              </th>
+            )}
+            <th className="w-[84px] min-w-[84px] px-2.5 py-2 text-right whitespace-nowrap">
+              Qty
+            </th>
+            <th className="w-[116px] min-w-[116px] px-2.5 py-2 text-right whitespace-nowrap">
+              Rate (₹)
+            </th>
+            {showAllCols && renderCustomHeaderCells(customFields)}
+            <th className="w-[124px] min-w-[124px] px-3 py-2 text-right whitespace-nowrap">
               Amount (₹)
             </th>
-            <th className="w-[100px] py-1.5 pl-2 text-right">Actions</th>
+            <th className="w-[124px] min-w-[124px] py-2 pl-4 pr-2 text-center whitespace-nowrap">
+              Actions
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -1045,41 +1094,69 @@ export default function DayDepartmentEstimateCard({
               : item.estimated_amount;
             const isLineNegative = Boolean(linePreviewObj?.isNegativeTotal);
 
+            let compactHint = "";
+            if (!showAllCols) {
+              const unitText =
+                item.unit ||
+                (isFixed ? "Fixed" : getCalculationModeLabel(item.calculation_mode));
+              const customPreview = computeEstimateItemPreview({
+                calculationMode: item.calculation_mode,
+                baseMode: item.base_mode || "FIXED",
+                quantity: displayQty,
+                rate: displayRate,
+                fixedAmount: displayFixed,
+                components: item.components || [],
+                customFields,
+                customFieldValues:
+                  (draft ? draft.custom_field_values : item.custom_field_values) || {},
+              });
+              const extraParts = [unitText];
+              if (customPreview.customFieldsDelta !== 0) {
+                const sign = customPreview.customFieldsDelta > 0 ? "+" : "−";
+                extraParts.push(
+                  `Custom ${sign}${formatScheduleInr(Math.abs(customPreview.customFieldsDelta))}`
+                );
+              }
+              compactHint = extraParts.filter(Boolean).join(" • ");
+            }
+
             return (
               <tr
                 key={item.id}
                 className="border-b border-border/50 last:border-none hover:bg-muted/20"
               >
-                <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
+                <td className="w-[42px] min-w-[42px] py-2 pr-2 text-xs font-medium text-muted-foreground">
                   {subIdx + 1}.{itemIdx + 1}
                 </td>
 
-                {renderDescriptionCell(item)}
+                {renderDescriptionCell(item, compactHint)}
 
-                <td className="w-[100px] px-2 py-2">
-                  {canInline && !isFixed ? (
-                    <input
-                      type="text"
-                      value={displayUnit}
-                      onChange={(event) =>
-                        handleInlineFieldChange(
-                          sub,
-                          item,
-                          "unit",
-                          event.target.value
-                        )
-                      }
-                      aria-label={`Unit for ${item.item_name}`}
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600"
-                    />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {item.unit || getCalculationModeLabel(item.calculation_mode)}
-                    </span>
-                  )}
-                </td>
+                {showAllCols && (
+                  <td className="w-[92px] min-w-[92px] px-2 py-2">
+                    {canInline && !isFixed ? (
+                      <input
+                        type="text"
+                        value={displayUnit}
+                        onChange={(event) =>
+                          handleInlineFieldChange(
+                            sub,
+                            item,
+                            "unit",
+                            event.target.value
+                          )
+                        }
+                        aria-label={`Unit for ${item.item_name}`}
+                        className="h-8 w-full rounded-lg border border-input bg-background px-2 text-xs text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {item.unit || getCalculationModeLabel(item.calculation_mode)}
+                      </span>
+                    )}
+                  </td>
+                )}
 
-                <td className="w-[84px] px-2 py-2 text-right">
+                <td className="w-[84px] min-w-[84px] px-2.5 py-2 text-right">
                   {canInline && !isFixed ? (
                     <input
                       type="number"
@@ -1095,7 +1172,7 @@ export default function DayDepartmentEstimateCard({
                         )
                       }
                       aria-label={`Quantity for ${item.item_name}`}
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                      className="h-8 w-full rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
                     />
                   ) : (
                     <span className="text-xs tabular-nums text-muted-foreground">
@@ -1104,7 +1181,7 @@ export default function DayDepartmentEstimateCard({
                   )}
                 </td>
 
-                <td className="w-[116px] px-2 py-2 text-right">
+                <td className="w-[116px] min-w-[116px] px-2.5 py-2 text-right">
                   {canInline ? (
                     <input
                       type="number"
@@ -1124,7 +1201,7 @@ export default function DayDepartmentEstimateCard({
                           ? `Fixed amount for ${item.item_name}`
                           : `Rate for ${item.item_name}`
                       }
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                      className="h-8 w-full rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
                     />
                   ) : (
                     <span className="text-xs tabular-nums text-muted-foreground">
@@ -1137,15 +1214,16 @@ export default function DayDepartmentEstimateCard({
                   )}
                 </td>
 
-                {customFields.map((field) =>
-                  renderCustomFieldCell(sub, item, field, canInline)
-                )}
+                {showAllCols &&
+                  customFields.map((field) =>
+                    renderCustomFieldCell(sub, item, field, canInline)
+                  )}
 
                 <td
                   title={
                     isLineNegative ? linePreviewObj.validationError : undefined
                   }
-                  className={`w-[116px] px-2 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
+                  className={`w-[124px] min-w-[124px] px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
                     isLineNegative ? "text-destructive" : "text-foreground"
                   }`}
                 >
@@ -1170,27 +1248,34 @@ export default function DayDepartmentEstimateCard({
     const customFields = Array.isArray(sub.custom_fields)
       ? sub.custom_fields
       : [];
+    const showAllCols = !isCompactColumns;
 
     return (
-      <table className="w-full min-w-[680px] border-collapse text-left text-xs sm:text-sm">
+      <table className="w-full border-collapse text-left text-xs sm:text-sm">
         <thead>
           <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
-            <th className="w-[46px] py-1.5 pr-2">#</th>
-            <th className="min-w-[200px] py-1.5 pr-3">Person / Description</th>
-            <th className="w-[92px] px-2 py-1.5 text-right whitespace-nowrap">
+            <th className="w-[42px] min-w-[42px] py-2 pr-2">#</th>
+            <th className="w-full min-w-[190px] py-2 pr-3">
+              Person / Description
+            </th>
+            <th className="w-[96px] min-w-[96px] px-2.5 py-2 text-right whitespace-nowrap">
               Call Sheets
             </th>
-            <th className="w-[120px] px-2 py-1.5 text-right whitespace-nowrap">
+            <th className="w-[128px] min-w-[128px] px-2.5 py-2 text-right whitespace-nowrap">
               Per Call Sheet (₹)
             </th>
-            <th className="w-[110px] px-2 py-1.5 text-right whitespace-nowrap">
-              Conveyance (₹)
-            </th>
-            {renderCustomHeaderCells(customFields)}
-            <th className="w-[112px] px-2 py-1.5 text-right whitespace-nowrap">
+            {showAllCols && (
+              <th className="w-[116px] min-w-[116px] px-2.5 py-2 text-right whitespace-nowrap">
+                Conveyance (₹)
+              </th>
+            )}
+            {showAllCols && renderCustomHeaderCells(customFields)}
+            <th className="w-[124px] min-w-[124px] px-3 py-2 text-right whitespace-nowrap">
               Total (₹)
             </th>
-            <th className="w-[100px] py-1.5 pl-2 text-right">Actions</th>
+            <th className="w-[124px] min-w-[124px] py-2 pl-4 pr-2 text-center whitespace-nowrap">
+              Actions
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -1233,18 +1318,43 @@ export default function DayDepartmentEstimateCard({
               : item.estimated_amount;
             const isLineNegative = Boolean(linePreviewObj?.isNegativeTotal);
 
+            let compactHint = "";
+            if (!showAllCols) {
+              const battaCheck = computeEstimateItemPreview({
+                calculationMode: "MULTI_COMPONENT",
+                baseMode: "CALL_SHEET_RATE",
+                quantity: displayCallSheets,
+                rate: displayRate,
+                components: buildBattaComponentsPayload({
+                  conveyance: displayConveyance,
+                  extraComponents: draft?.extraComponents ?? allowances.extraComponents,
+                }),
+                customFields,
+                customFieldValues:
+                  (draft ? draft.custom_field_values : item.custom_field_values) || {},
+              });
+              const totalAllowances =
+                battaCheck.componentsTotal + battaCheck.customFieldsDelta;
+              if (totalAllowances !== 0) {
+                const sign = totalAllowances >= 0 ? "+" : "−";
+                compactHint = `Allowances ${sign}${formatScheduleInr(
+                  Math.abs(totalAllowances)
+                )}`;
+              }
+            }
+
             return (
               <tr
                 key={item.id}
                 className="border-b border-border/50 last:border-none hover:bg-muted/20"
               >
-                <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
+                <td className="w-[42px] min-w-[42px] py-2 pr-2 text-xs font-medium text-muted-foreground">
                   {subIdx + 1}.{itemIdx + 1}
                 </td>
 
-                {renderDescriptionCell(item)}
+                {renderDescriptionCell(item, compactHint)}
 
-                <td className="w-[82px] px-2 py-2 text-right">
+                <td className="w-[96px] min-w-[96px] px-2.5 py-2 text-right">
                   {canInlineBatta ? (
                     <input
                       type="number"
@@ -1260,7 +1370,7 @@ export default function DayDepartmentEstimateCard({
                         )
                       }
                       aria-label={`Call Sheets for ${item.item_name}`}
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                      className="h-8 w-full rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
                     />
                   ) : (
                     <span className="text-xs tabular-nums text-muted-foreground">
@@ -1269,7 +1379,7 @@ export default function DayDepartmentEstimateCard({
                   )}
                 </td>
 
-                <td className="w-[108px] px-2 py-2 text-right">
+                <td className="w-[128px] min-w-[128px] px-2.5 py-2 text-right">
                   {canInlineBatta ? (
                     <input
                       type="number"
@@ -1285,7 +1395,7 @@ export default function DayDepartmentEstimateCard({
                         )
                       }
                       aria-label={`Per Call Sheet for ${item.item_name}`}
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                      className="h-8 w-full rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
                     />
                   ) : (
                     <span className="text-xs tabular-nums text-muted-foreground">
@@ -1298,40 +1408,43 @@ export default function DayDepartmentEstimateCard({
                   )}
                 </td>
 
-                <td className="w-[110px] px-2 py-2 text-right">
-                  {canInlineBatta ? (
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={displayConveyance}
-                      onChange={(event) =>
-                        handleInlineFieldChange(
-                          sub,
-                          item,
-                          "conveyance",
-                          event.target.value
-                        )
-                      }
-                      aria-label={`Conveyance for ${item.item_name}`}
-                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                    />
-                  ) : (
-                    <span className="text-xs tabular-nums text-muted-foreground">
-                      {formatScheduleInr(displayConveyance)}
-                    </span>
-                  )}
-                </td>
-
-                {customFields.map((field) =>
-                  renderCustomFieldCell(sub, item, field, canInlineBatta)
+                {showAllCols && (
+                  <td className="w-[116px] min-w-[116px] px-2.5 py-2 text-right">
+                    {canInlineBatta ? (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={displayConveyance}
+                        onChange={(event) =>
+                          handleInlineFieldChange(
+                            sub,
+                            item,
+                            "conveyance",
+                            event.target.value
+                          )
+                        }
+                        aria-label={`Conveyance for ${item.item_name}`}
+                        className="h-8 w-full rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/25"
+                      />
+                    ) : (
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {formatScheduleInr(displayConveyance)}
+                      </span>
+                    )}
+                  </td>
                 )}
+
+                {showAllCols &&
+                  customFields.map((field) =>
+                    renderCustomFieldCell(sub, item, field, canInlineBatta)
+                  )}
 
                 <td
                   title={
                     isLineNegative ? linePreviewObj.validationError : undefined
                   }
-                  className={`w-[112px] px-2 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
+                  className={`w-[124px] min-w-[124px] px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
                     isLineNegative ? "text-destructive" : "text-foreground"
                   }`}
                 >
@@ -1429,7 +1542,7 @@ export default function DayDepartmentEstimateCard({
                   className="inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                 >
                   <Plus size={12} />
-                  <span>Add Estimate Item</span>
+                  <span>Add Estimate</span>
                 </button>
                 <button
                   type="button"
@@ -1454,10 +1567,12 @@ export default function DayDepartmentEstimateCard({
                     </div>
                     <div>
                       <p className="text-xs font-semibold text-foreground">
-                        Add Estimate Item
+                        Add Estimate
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        For current day only (Day {dayNumber})
+                        {targetAddSubcategory
+                          ? `To ${targetAddSubcategory.name} (Day ${dayNumber})`
+                          : `For current day only (Day ${dayNumber})`}
                       </p>
                     </div>
                   </button>
@@ -1468,7 +1583,7 @@ export default function DayDepartmentEstimateCard({
                       setIsAddMenuOpen(false);
                       setRepeatModalState({
                         sourceItem: null,
-                        defaultSubcategory: firstSubcategory,
+                        defaultSubcategory: targetAddSubcategory,
                       });
                     }}
                     className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
@@ -1567,7 +1682,11 @@ export default function DayDepartmentEstimateCard({
                 );
 
                 return (
-                  <div key={sub.id} className="bg-card">
+                  <div
+                    key={sub.id}
+                    onFocusCapture={() => setLastActiveSubId(sub.id)}
+                    className="bg-card"
+                  >
                     {/* Subcategory Accordion Row */}
                     <div className="flex flex-wrap items-center justify-between gap-3 bg-blue-500/[0.03] px-5 py-2">
                       <button
@@ -1654,12 +1773,13 @@ export default function DayDepartmentEstimateCard({
                           <div className="flex flex-wrap items-center gap-2 py-2">
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                setLastActiveSubId(sub.id);
                                 setItemModalState({
                                   subcategory: sub,
                                   item: null,
-                                })
-                              }
+                                });
+                              }}
                               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                             >
                               <Plus size={13} />
