@@ -223,10 +223,35 @@ const {
   detectSubcategoryLayout,
   computeEstimateItemPreview,
   buildBattaComponentsPayload,
+  SUBCATEGORY_LAYOUT_OPTIONS,
+  STANDARD_CALCULATION_MODE_OPTIONS,
 } = await import("../src/utils/scheduleUtils.js");
+
+assert.deepEqual(
+  SUBCATEGORY_LAYOUT_OPTIONS.map((o) => o.value),
+  ["HIRE", "BATTA", "STANDARD"]
+);
+assert.deepEqual(
+  STANDARD_CALCULATION_MODE_OPTIONS.map((o) => o.value),
+  ["FIXED", "QUANTITY_RATE", "DAYS_RATE", "HOURS_RATE"]
+);
 
 assert.equal(detectSubcategoryLayout({ name: "Camera Hire" }), "HIRE");
 assert.equal(detectSubcategoryLayout({ name: "Camera Batta" }), "BATTA");
+assert.equal(detectSubcategoryLayout({ name: "Diesel & Fuel" }), "STANDARD");
+assert.equal(detectSubcategoryLayout({ name: "Generator Maintenance" }), "STANDARD");
+assert.equal(
+  detectSubcategoryLayout({ name: "Custom Rental", effective_layout: "STANDARD" }),
+  "STANDARD"
+);
+assert.equal(
+  detectSubcategoryLayout({ name: "Drone Rig", layout_type: "HIRE" }),
+  "HIRE"
+);
+assert.equal(
+  detectSubcategoryLayout({ name: "Unit Crew", effective_layout: "BATTA" }),
+  "BATTA"
+);
 
 // Batta math check: (1.5 * 4000) + 200 + 120 + 300 = 6620 (allowances not multiplied by 1.5)
 const { extractBattaAllowances } = await import("../src/utils/scheduleUtils.js");
@@ -342,6 +367,20 @@ assert.match(itemModalSource, /useState\(false\)/);
 assert.match(itemModalSource, /preview\.isNegativeTotal/);
 assert.match(itemModalSource, /Person Batta Layout/);
 assert.match(itemModalSource, /Equipment Hire Layout/);
+assert.match(itemModalSource, /Standard Layout/);
+assert.match(itemModalSource, /STANDARD_CALCULATION_MODE_OPTIONS/);
 assert.match(itemModalSource, /Add Field/);
+
+const addSubModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/AddDaySubcategoryModal.jsx"),
+  "utf8"
+);
+assert.doesNotMatch(addSubModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+assert.match(addSubModalSource, /SUBCATEGORY_LAYOUT_OPTIONS/);
+assert.match(addSubModalSource, /layout_type:\s*newCustomLayout/);
+assert.doesNotMatch(addSubModalSource, /"AUTO"/);
+assert.match(deptCardSource, /"Standard"/);
+assert.match(deptCardSource, /Add Person/);
+assert.match(deptCardSource, /Add Item/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

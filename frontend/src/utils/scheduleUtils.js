@@ -108,6 +108,29 @@ export const BASE_MODE_OPTIONS = CALCULATION_MODE_OPTIONS.filter(
   (mode) => mode.value !== "MULTI_COMPONENT"
 );
 
+export const STANDARD_CALCULATION_MODE_OPTIONS = CALCULATION_MODE_OPTIONS.filter(
+  (mode) =>
+    ["FIXED", "QUANTITY_RATE", "DAYS_RATE", "HOURS_RATE"].includes(mode.value)
+);
+
+export const SUBCATEGORY_LAYOUT_OPTIONS = [
+  {
+    value: "HIRE",
+    label: "Hire",
+    description: "Equipment & rentals (Unit, Quantity, Rate)",
+  },
+  {
+    value: "BATTA",
+    label: "Batta",
+    description: "Crew & artist allowances (Call Sheets, Rate, Conveyance)",
+  },
+  {
+    value: "STANDARD",
+    label: "Standard",
+    description: "General expenses (Fixed, Qty × Rate, Days × Rate, Hours × Rate)",
+  },
+];
+
 export const COMPONENT_TYPE_OPTIONS = [
   { value: "CONVEYANCE", label: "Conveyance" },
   { value: "BREAKFAST", label: "Breakfast" },
@@ -149,25 +172,35 @@ export const BATTA_STANDARD_ALLOWANCES = [
 ];
 
 export function detectSubcategoryLayout(subcategory) {
-  if (!subcategory) return "HIRE";
-  if (
-    subcategory.effective_layout === "BATTA" ||
-    subcategory.layout_type === "BATTA"
-  ) {
-    return "BATTA";
-  }
+  if (!subcategory) return "STANDARD";
   if (
     subcategory.effective_layout === "HIRE" ||
-    subcategory.layout_type === "HIRE"
+    subcategory.effective_layout === "BATTA" ||
+    subcategory.effective_layout === "STANDARD"
   ) {
-    return "HIRE";
+    return subcategory.effective_layout;
+  }
+  if (
+    subcategory.layout_type === "HIRE" ||
+    subcategory.layout_type === "BATTA" ||
+    subcategory.layout_type === "STANDARD"
+  ) {
+    return subcategory.layout_type;
   }
   const nameLower = String(subcategory.name || "").trim().toLowerCase();
   const codeLower = String(subcategory.code || "").trim().toLowerCase();
   if (nameLower.includes("batta") || codeLower.includes("batta")) {
     return "BATTA";
   }
-  return "HIRE";
+  if (
+    nameLower.includes("hire") ||
+    codeLower.includes("hire") ||
+    nameLower.includes("rental") ||
+    codeLower.includes("rental")
+  ) {
+    return "HIRE";
+  }
+  return "STANDARD";
 }
 
 export function extractBattaAllowances(components = []) {

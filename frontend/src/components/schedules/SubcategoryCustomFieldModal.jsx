@@ -23,6 +23,13 @@ const BATTA_QUICK_SUGGESTIONS = [
   { label: "Extra Travel", effect: "ADDITIVE" },
 ];
 
+const STANDARD_QUICK_SUGGESTIONS = [
+  { label: "Additional Charge", effect: "ADDITIVE" },
+  { label: "Discount", effect: "DEDUCTION" },
+  { label: "Bill Reference", effect: "INFO" },
+  { label: "Vendor Note", effect: "INFO" },
+];
+
 function SubcategoryCustomFieldModalInner({
   subcategory,
   isSaving = false,
@@ -57,7 +64,11 @@ function SubcategoryCustomFieldModalInner({
   }, [isSaving, onClose]);
 
   const suggestions =
-    layout === "BATTA" ? BATTA_QUICK_SUGGESTIONS : HIRE_QUICK_SUGGESTIONS;
+    layout === "BATTA"
+      ? BATTA_QUICK_SUGGESTIONS
+      : layout === "HIRE"
+        ? HIRE_QUICK_SUGGESTIONS
+        : STANDARD_QUICK_SUGGESTIONS;
 
   const handleCreate = async (event) => {
     event.preventDefault();
@@ -154,7 +165,11 @@ function SubcategoryCustomFieldModalInner({
             </div>
             <div>
               <h2 id={titleId} className="text-base font-semibold text-foreground">
-                {layout === "BATTA" ? "Batta Custom Fields" : "Hire Custom Fields"}
+                {layout === "BATTA"
+                  ? "Batta Custom Fields"
+                  : layout === "HIRE"
+                    ? "Hire Custom Fields"
+                    : "Standard Custom Fields"}
               </h2>
               <p className="text-xs text-muted-foreground">
                 {subcategory?.name} • Saved persistently on this shooting day

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Loader2, Plus, SlidersHorizontal, Trash2, Users, Wrench, X } from "lucide-react";
+import { Loader2, Plus, Receipt, SlidersHorizontal, Trash2, Users, Wrench, X } from "lucide-react";
 
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import {
@@ -11,6 +11,7 @@ import {
   detectSubcategoryLayout,
   extractBattaAllowances,
   formatScheduleInr,
+  STANDARD_CALCULATION_MODE_OPTIONS,
 } from "../../utils/scheduleUtils";
 
 const HIRE_UNIT_PRESETS = ["units", "days", "hours", "fixed"];
@@ -31,6 +32,8 @@ function EstimateItemModalInner({
     subcategory || { name: subcategoryName }
   );
   const isBattaLayout = layout === "BATTA";
+  const isHireLayout = layout === "HIRE";
+  const isStandardLayout = layout === "STANDARD";
   const customFields = Array.isArray(subcategory?.custom_fields)
     ? subcategory.custom_fields
     : [];
@@ -240,7 +243,9 @@ function EstimateItemModalInner({
       setError(
         showDedicatedBattaForm
           ? "Person / role name is required."
-          : "Equipment / item description is required."
+          : isHireLayout
+            ? "Equipment / item description is required."
+            : "Item / expense description is required."
       );
       return;
     }
@@ -427,22 +432,36 @@ function EstimateItemModalInner({
         <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400">
-              {isBattaLayout ? <Users size={17} /> : <Wrench size={17} />}
+              {isBattaLayout ? (
+                <Users size={17} />
+              ) : isHireLayout ? (
+                <Wrench size={17} />
+              ) : (
+                <Receipt size={17} />
+              )}
             </div>
             <div>
               <h2 id={titleId} className="text-lg font-semibold text-foreground">
                 {isEdit
                   ? isBattaLayout
                     ? "Edit Batta Entry"
-                    : "Edit Equipment / Item"
+                    : isHireLayout
+                      ? "Edit Equipment / Item"
+                      : "Edit Estimate Item"
                   : isBattaLayout
                     ? "Add Batta Entry"
-                    : "Add Equipment / Item"}
+                    : isHireLayout
+                      ? "Add Equipment / Item"
+                      : "Add Estimate Item"}
               </h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {departmentName} › {subcategoryName || subcategory?.name}
                 <span className="ml-2 inline-flex rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
-                  {isBattaLayout ? "Person Batta Layout" : "Equipment Hire Layout"}
+                  {isBattaLayout
+                    ? "Person Batta Layout"
+                    : isHireLayout
+                      ? "Equipment Hire Layout"
+                      : "Standard Layout"}
                 </span>
               </p>
             </div>
@@ -480,7 +499,9 @@ function EstimateItemModalInner({
                 >
                   {showDedicatedBattaForm
                     ? "Person / Role Description"
-                    : "Equipment / Item Description"}{" "}
+                    : isHireLayout
+                      ? "Equipment / Item Description"
+                      : "Item / Expense Description"}{" "}
                   <span className="text-destructive">*</span>
                 </label>
                 <input
@@ -496,7 +517,9 @@ function EstimateItemModalInner({
                   placeholder={
                     showDedicatedBattaForm
                       ? "e.g., Focus Puller"
-                      : "e.g., Arri Alexa Mini LF"
+                      : isHireLayout
+                        ? "e.g., Arri Alexa Mini LF"
+                        : "e.g., Diesel for generator"
                   }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
@@ -516,7 +539,13 @@ function EstimateItemModalInner({
                   disabled={isSubmitting}
                   value={groupLabel}
                   onChange={(event) => setGroupLabel(event.target.value)}
-                  placeholder={showDedicatedBattaForm ? "e.g., Unit A" : "e.g., A-Cam"}
+                  placeholder={
+                    showDedicatedBattaForm
+                      ? "e.g., Unit A"
+                      : isHireLayout
+                        ? "e.g., A-Cam"
+                        : "e.g., Generator / General"
+                  }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
@@ -658,7 +687,11 @@ function EstimateItemModalInner({
                       onChange={(event) => handleModeChange(event.target.value)}
                       className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                     >
-                      {CALCULATION_MODE_OPTIONS.map((mode) => (
+                      {(isStandardLayout &&
+                      !["CALL_SHEET_RATE", "MULTI_COMPONENT"].includes(calculationMode)
+                        ? STANDARD_CALCULATION_MODE_OPTIONS
+                        : CALCULATION_MODE_OPTIONS
+                      ).map((mode) => (
                         <option key={mode.value} value={mode.value}>
                           {mode.label}
                         </option>
@@ -1039,7 +1072,9 @@ function EstimateItemModalInner({
                   placeholder={
                     isBattaLayout
                       ? "e.g., Per call sheet terms"
-                      : "e.g., Camera package or vendor note"
+                      : isHireLayout
+                        ? "e.g., Camera package or vendor note"
+                        : "e.g., Fuel or expense note"
                   }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
@@ -1062,7 +1097,9 @@ function EstimateItemModalInner({
                   placeholder={
                     isBattaLayout
                       ? "e.g., Adjusted call sheet allowance"
-                      : "e.g., Updated vendor rental rate"
+                      : isHireLayout
+                        ? "e.g., Updated vendor rental rate"
+                        : "e.g., Adjusted expense estimate"
                   }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />

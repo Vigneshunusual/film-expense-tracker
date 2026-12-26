@@ -20,6 +20,10 @@ import {
 import {
   extractApiErrorMessage,
 } from "../../utils/productionUtils";
+import {
+  detectSubcategoryLayout,
+  SUBCATEGORY_LAYOUT_OPTIONS,
+} from "../../utils/scheduleUtils";
 
 // =========================================
 // ADD DAY SUBCATEGORY MODAL
@@ -53,6 +57,9 @@ function AddDaySubcategoryModalInner({
 
   const [newCustomName, setNewCustomName] =
     useState("");
+
+  const [newCustomLayout, setNewCustomLayout] =
+    useState("STANDARD");
 
   const [error, setError] = useState("");
 
@@ -284,6 +291,8 @@ function AddDaySubcategoryModalInner({
             productionDepartmentId,
 
           name: trimmedName,
+
+          layout_type: newCustomLayout,
         });
 
       // =====================================
@@ -527,15 +536,49 @@ function AddDaySubcategoryModalInner({
                   Choose saved custom subcategory...
                 </option>
 
-                {availableCustoms.map((subcategory) => (
-                  <option
-                    key={subcategory.id}
-                    value={subcategory.id}
-                  >
-                    {subcategory.name}
-                  </option>
-                ))}
+                {availableCustoms.map((subcategory) => {
+                  const savedLayout = detectSubcategoryLayout(subcategory);
+                  const layoutLabel =
+                    savedLayout === "BATTA"
+                      ? "Batta"
+                      : savedLayout === "HIRE"
+                        ? "Hire"
+                        : "Standard";
+                  return (
+                    <option
+                      key={subcategory.id}
+                      value={subcategory.id}
+                    >
+                      {subcategory.name} ({layoutLabel})
+                    </option>
+                  );
+                })}
               </select>
+
+              {selectedCustomId && (
+                (() => {
+                  const chosen = availableCustoms.find(
+                    (item) => String(item.id) === String(selectedCustomId)
+                  );
+                  if (!chosen) return null;
+                  const savedLayout = detectSubcategoryLayout(chosen);
+                  const label =
+                    savedLayout === "BATTA"
+                      ? "Batta"
+                      : savedLayout === "HIRE"
+                        ? "Hire"
+                        : "Standard";
+                  return (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Saved layout:{" "}
+                      <span className="font-semibold text-blue-600 dark:text-blue-400">
+                        {label}
+                      </span>{" "}
+                      (applied automatically)
+                    </p>
+                  );
+                })()
+              )}
 
               {availableCustoms.length === 0 && (
                 <p className="mt-2 text-xs text-muted-foreground">
@@ -550,32 +593,72 @@ function AddDaySubcategoryModalInner({
           ===================================== */}
 
           {effectiveMode === "new_custom" && (
-            <div>
-              <label
-                htmlFor={newNameId}
-                className="block text-sm font-medium text-foreground"
-              >
-                New Custom Subcategory Name{" "}
-                <span className="text-destructive">*</span>
-              </label>
+            <div className="space-y-4">
+              <div>
+                <label
+                  htmlFor={newNameId}
+                  className="block text-sm font-medium text-foreground"
+                >
+                  New Custom Subcategory Name{" "}
+                  <span className="text-destructive">*</span>
+                </label>
 
-              <input
-                ref={nameRef}
-                id={newNameId}
-                type="text"
-                maxLength={150}
-                disabled={busy}
-                value={newCustomName}
-                onChange={(event) =>
-                  setNewCustomName(event.target.value)
-                }
-                placeholder="e.g., Anamorphic Prime Package"
-                className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
-              />
+                <input
+                  ref={nameRef}
+                  id={newNameId}
+                  type="text"
+                  maxLength={150}
+                  disabled={busy}
+                  value={newCustomName}
+                  onChange={(event) =>
+                    setNewCustomName(event.target.value)
+                  }
+                  placeholder="e.g., Diesel & Fuel or Anamorphic Prime Package"
+                  className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
 
-              <p className="mt-1 text-xs text-muted-foreground">
-                Saved for reuse across shooting days under this department.
-              </p>
+              <div>
+                <span className="block text-sm font-medium text-foreground">
+                  Entry Layout <span className="text-destructive">*</span>
+                </span>
+                <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  {SUBCATEGORY_LAYOUT_OPTIONS.map((option) => {
+                    const isActive = newCustomLayout === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setNewCustomLayout(option.value);
+                          setError("");
+                        }}
+                        aria-pressed={isActive}
+                        className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
+                          isActive
+                            ? "border-blue-600 bg-blue-500/[0.08] text-blue-700 dark:border-blue-500 dark:text-blue-300"
+                            : "border-border bg-background text-foreground hover:bg-accent"
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">
+                          {option.label}
+                        </div>
+                        <div className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
+                          {option.value === "HIRE"
+                            ? "Equipment / Qty × Rate"
+                            : option.value === "BATTA"
+                              ? "Person / Call Sheets"
+                              : "General Expenses"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  Saved for reuse across shooting days under this department.
+                </p>
+              </div>
             </div>
           )}
 

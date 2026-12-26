@@ -987,7 +987,7 @@ export default function DayDepartmentEstimateCard({
       </th>
     ));
 
-  const renderHireTable = (sub, subIdx, items) => {
+  const renderHireTable = (sub, subIdx, items, layout = "HIRE") => {
     const customFields = Array.isArray(sub.custom_fields)
       ? sub.custom_fields
       : [];
@@ -997,7 +997,9 @@ export default function DayDepartmentEstimateCard({
         <thead>
           <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
             <th className="w-[46px] py-1.5 pr-2">#</th>
-            <th className="min-w-[200px] py-1.5 pr-3">Item / Description</th>
+            <th className="min-w-[200px] py-1.5 pr-3">
+              {layout === "STANDARD" ? "Item / Expense Description" : "Item / Description"}
+            </th>
             <th className="w-[100px] px-2 py-1.5">Unit</th>
             <th className="w-[84px] px-2 py-1.5 text-right">Qty</th>
             <th className="w-[116px] px-2 py-1.5 text-right">Rate (₹)</th>
@@ -1598,10 +1600,16 @@ export default function DayDepartmentEstimateCard({
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                             layout === "BATTA"
                               ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                              : "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-300"
+                              : layout === "HIRE"
+                                ? "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                                : "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-300"
                           }`}
                         >
-                          {layout === "BATTA" ? "Batta" : "Hire"}
+                          {layout === "BATTA"
+                            ? "Batta"
+                            : layout === "HIRE"
+                              ? "Hire"
+                              : "Standard"}
                         </span>
                       </button>
 
@@ -1638,7 +1646,7 @@ export default function DayDepartmentEstimateCard({
                           <div className="overflow-x-auto pb-1">
                             {layout === "BATTA"
                               ? renderBattaTable(sub, subIdx, items)
-                              : renderHireTable(sub, subIdx, items)}
+                              : renderHireTable(sub, subIdx, items, layout)}
                           </div>
                         )}
 
