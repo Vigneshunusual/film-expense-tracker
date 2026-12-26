@@ -228,25 +228,32 @@ const {
 assert.equal(detectSubcategoryLayout({ name: "Camera Hire" }), "HIRE");
 assert.equal(detectSubcategoryLayout({ name: "Camera Batta" }), "BATTA");
 
-// Batta math check: (1.5 * 4000) + 200 + 120 + 120 + 120 + 300 = 6860 (allowances not multiplied by 1.5)
+// Batta math check: (1.5 * 4000) + 200 + 120 + 300 = 6620 (allowances not multiplied by 1.5)
+const { extractBattaAllowances } = await import("../src/utils/scheduleUtils.js");
+const extractedLegacy = extractBattaAllowances([
+  { component_type: "CONVEYANCE", label: "Conveyance", amount: "200.00" },
+  { component_type: "BREAKFAST", label: "BF Without", amount: "0.00" },
+  { component_type: "LUNCH", label: "Lunch Allowance", amount: "120.00" },
+]);
+assert.equal(extractedLegacy.conveyance, "200");
+assert.equal(extractedLegacy.extraComponents.length, 1);
+
 const battaPreview = computeEstimateItemPreview({
   calculationMode: "MULTI_COMPONENT",
   baseMode: "CALL_SHEET_RATE",
   quantity: "1.5",
   rate: "4000",
   components: buildBattaComponentsPayload({
-    conveyance: "200",
-    bfWithout: "120",
-    lWithout: "120",
-    dinWithout: "120",
+    conveyance: extractedLegacy.conveyance,
+    extraComponents: extractedLegacy.extraComponents,
   }),
   customFields: [{ key: "cf_night_allowance", label: "Night Allowance", effect: "ADDITIVE" }],
   customFieldValues: { cf_night_allowance: "300" },
 });
 assert.equal(battaPreview.baseAmount, 6000);
-assert.equal(battaPreview.componentsTotal, 560);
+assert.equal(battaPreview.componentsTotal, 320);
 assert.equal(battaPreview.customFieldsDelta, 300);
-assert.equal(battaPreview.estimatedAmount, 6860);
+assert.equal(battaPreview.estimatedAmount, 6620);
 
 const hirePreview = computeEstimateItemPreview({
   calculationMode: "QUANTITY_RATE",
@@ -271,17 +278,24 @@ const customFieldModalSource = readFileSync(
 );
 assert.doesNotMatch(customFieldModalSource, /\b(purple|violet|indigo|fuchsia)-/);
 assert.match(customFieldModalSource, /Add Field/);
+assert.match(customFieldModalSource, /Breakfast Allowance/);
+assert.match(customFieldModalSource, /Petrol/);
 assert.match(deptCardSource, /renderHireTable/);
 assert.match(deptCardSource, /renderBattaTable/);
-assert.match(deptCardSource, /BF Without/);
+assert.doesNotMatch(deptCardSource, /BF Without|L Without|DIN Without/);
+assert.doesNotMatch(deptCardSource, /Fields \(/);
 assert.match(deptCardSource, /Per Call Sheet/);
+assert.match(deptCardSource, /Conveyance/);
 assert.match(deptCardSource, /overflow-x-auto/);
 const itemModalSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/schedules/EstimateItemModal.jsx"),
   "utf8"
 );
 assert.doesNotMatch(itemModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+assert.doesNotMatch(itemModalSource, /BF Without|L Without|DIN Without/);
+assert.match(itemModalSource, /useState\(false\)/);
 assert.match(itemModalSource, /Person Batta Layout/);
 assert.match(itemModalSource, /Equipment Hire Layout/);
+assert.match(itemModalSource, /Add Field/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

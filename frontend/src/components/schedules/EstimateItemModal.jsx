@@ -37,15 +37,8 @@ function EstimateItemModalInner({
 
   const initialBatta = extractBattaAllowances(item?.components);
 
-  // Use dedicated Person Batta entry unless editing an existing non-callsheet custom item
-  const [battaAdvancedMode, setBattaAdvancedMode] = useState(
-    Boolean(
-      isBattaLayout &&
-        isEdit &&
-        item?.calculation_mode !== "MULTI_COMPONENT" &&
-        item?.calculation_mode !== "CALL_SHEET_RATE"
-    )
-  );
+  // Always default to dedicated Person Batta layout for all new and existing Batta entries
+  const [battaAdvancedMode, setBattaAdvancedMode] = useState(false);
 
   // =========================================
   // FORM STATE
@@ -78,20 +71,27 @@ function EstimateItemModalInner({
     );
   });
 
-  const [rate, setRate] = useState(
-    item?.rate != null ? String(item.rate) : "0"
-  );
+  const [rate, setRate] = useState(() => {
+    if (item?.rate != null) return String(item.rate);
+    if (
+      isBattaLayout &&
+      item?.calculation_mode === "FIXED" &&
+      item?.fixed_amount != null
+    ) {
+      return String(item.fixed_amount);
+    }
+    return "0";
+  });
 
   const [fixedAmount, setFixedAmount] = useState(
     item?.fixed_amount != null ? String(item.fixed_amount) : "0"
   );
 
-  // Batta dedicated allowance fields
+  // Batta dedicated allowance fields (Conveyance by default; additional allowances via Custom Columns)
   const [conveyance, setConveyance] = useState(initialBatta.conveyance);
-  const [bfWithout, setBfWithout] = useState(initialBatta.bfWithout);
-  const [lWithout, setLWithout] = useState(initialBatta.lWithout);
-  const [dinWithout, setDinWithout] = useState(initialBatta.dinWithout);
-  const [extraBattaComponents] = useState(initialBatta.extraComponents);
+  const [extraBattaComponents, setExtraBattaComponents] = useState(
+    initialBatta.extraComponents
+  );
 
   // Custom field values map { [field.key]: value }
   const [customFieldValues, setCustomFieldValues] = useState(() => {
@@ -155,9 +155,6 @@ function EstimateItemModalInner({
   const activeComponentsForPreview = showDedicatedBattaForm
     ? buildBattaComponentsPayload({
         conveyance,
-        bfWithout,
-        lWithout,
-        dinWithout,
         extraComponents: extraBattaComponents,
       })
     : components;
@@ -287,16 +284,9 @@ function EstimateItemModalInner({
         setError("Enter a valid non-negative Per Call Sheet rate.");
         return;
       }
-      for (const [labelText, raw] of [
-        ["Conveyance", conveyance],
-        ["BF Without", bfWithout],
-        ["L Without", lWithout],
-        ["DIN Without", dinWithout],
-      ]) {
-        if (raw !== "" && !isValidNonNegativeNumber(raw)) {
-          setError(`Enter a valid non-negative amount for ${labelText}.`);
-          return;
-        }
+      if (conveyance !== "" && !isValidNonNegativeNumber(conveyance)) {
+        setError("Enter a valid non-negative amount for Conveyance.");
+        return;
       }
 
       payload.calculation_mode = "MULTI_COMPONENT";
@@ -307,9 +297,6 @@ function EstimateItemModalInner({
       payload.fixed_amount = null;
       payload.components = buildBattaComponentsPayload({
         conveyance: conveyance === "" ? 0 : conveyance,
-        bfWithout: bfWithout === "" ? 0 : bfWithout,
-        lWithout: lWithout === "" ? 0 : lWithout,
-        dinWithout: dinWithout === "" ? 0 : dinWithout,
         extraComponents: extraBattaComponents,
       });
     } else if (calculationMode === "MULTI_COMPONENT") {
@@ -532,7 +519,7 @@ function EstimateItemModalInner({
             {/* ======================================= */}
             {showDedicatedBattaForm ? (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <div>
                     <label
                       htmlFor="batta-call-sheets"
@@ -578,118 +565,66 @@ function EstimateItemModalInner({
                       className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                     />
                   </div>
-                </div>
 
-                {/* Built-in Batta Allowances (additive, never multiplied by call sheets) */}
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/40">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-                      Allowances (Added Once — Not Multiplied by Call Sheets)
-                    </h3>
-
-                    {onOpenCustomFields && subcategory && (
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => onOpenCustomFields(subcategory)}
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-500/10 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white dark:text-blue-300"
-                      >
-                        <Plus size={12} />
-                        <span>Add Field</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div>
-                      <label
-                        htmlFor="batta-conveyance"
-                        className="block text-xs font-medium text-foreground"
-                      >
-                        Conveyance (₹)
-                      </label>
-                      <input
-                        id="batta-conveyance"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={isSubmitting}
-                        value={conveyance}
-                        onChange={(e) => {
-                          setConveyance(e.target.value);
-                          setError("");
-                        }}
-                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="batta-bf-without"
-                        className="block text-xs font-medium text-foreground"
-                      >
-                        BF Without (₹)
-                      </label>
-                      <input
-                        id="batta-bf-without"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={isSubmitting}
-                        value={bfWithout}
-                        onChange={(e) => {
-                          setBfWithout(e.target.value);
-                          setError("");
-                        }}
-                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="batta-l-without"
-                        className="block text-xs font-medium text-foreground"
-                      >
-                        L Without (₹)
-                      </label>
-                      <input
-                        id="batta-l-without"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={isSubmitting}
-                        value={lWithout}
-                        onChange={(e) => {
-                          setLWithout(e.target.value);
-                          setError("");
-                        }}
-                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="batta-din-without"
-                        className="block text-xs font-medium text-foreground"
-                      >
-                        DIN Without (₹)
-                      </label>
-                      <input
-                        id="batta-din-without"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={isSubmitting}
-                        value={dinWithout}
-                        onChange={(e) => {
-                          setDinWithout(e.target.value);
-                          setError("");
-                        }}
-                        className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                      />
-                    </div>
+                  <div>
+                    <label
+                      htmlFor="batta-conveyance"
+                      className="block text-sm font-medium text-foreground"
+                    >
+                      Conveyance (₹)
+                    </label>
+                    <input
+                      id="batta-conveyance"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      disabled={isSubmitting}
+                      value={conveyance}
+                      onChange={(e) => {
+                        setConveyance(e.target.value);
+                        setError("");
+                      }}
+                      placeholder="0.00"
+                      className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                    />
                   </div>
                 </div>
+
+                {extraBattaComponents.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/40">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Saved Additional Allowances (Added Once)
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {extraBattaComponents.map((comp, idx) => (
+                        <span
+                          key={`${comp.label}-${idx}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+                        >
+                          <span>
+                            {comp.label}:{" "}
+                            <strong className="tabular-nums">
+                              {formatScheduleInr(comp.amount)}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() =>
+                              setExtraBattaComponents((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            aria-label={`Remove ${comp.label}`}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               /* ======================================= */
@@ -940,7 +875,7 @@ function EstimateItemModalInner({
             )}
 
             {/* Dynamic Persistent Subcategory Custom Fields */}
-            {(customFields.length > 0 || (!showDedicatedBattaForm && onOpenCustomFields && subcategory)) && (
+            {(customFields.length > 0 || (onOpenCustomFields && subcategory)) && (
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/40">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -1009,7 +944,9 @@ function EstimateItemModalInner({
                   </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Add optional columns like Rental Days, Transport, Discount, or Additional Charges.
+                    {isBattaLayout
+                      ? "Add optional allowance columns like Breakfast Allowance, Lunch Allowance, Dinner Allowance, Petrol, or Night Allowance."
+                      : "Add optional columns like Rental Days, Transport, Discount, or Additional Charges."}
                   </p>
                 )}
               </div>

@@ -15,10 +15,12 @@ const HIRE_QUICK_SUGGESTIONS = [
 ];
 
 const BATTA_QUICK_SUGGESTIONS = [
+  { label: "Breakfast Allowance", effect: "ADDITIVE" },
+  { label: "Lunch Allowance", effect: "ADDITIVE" },
+  { label: "Dinner Allowance", effect: "ADDITIVE" },
+  { label: "Petrol", effect: "ADDITIVE" },
   { label: "Night Allowance", effect: "ADDITIVE" },
   { label: "Extra Travel", effect: "ADDITIVE" },
-  { label: "Additional Food Allowance", effect: "ADDITIVE" },
-  { label: "Other Allowance", effect: "ADDITIVE" },
 ];
 
 function SubcategoryCustomFieldModalInner({

@@ -146,24 +146,6 @@ export const BATTA_STANDARD_ALLOWANCES = [
     label: "Conveyance",
     shortHeader: "Conveyance (₹)",
   },
-  {
-    key: "bf_without",
-    component_type: "BREAKFAST",
-    label: "BF Without",
-    shortHeader: "BF Without (₹)",
-  },
-  {
-    key: "l_without",
-    component_type: "LUNCH",
-    label: "L Without",
-    shortHeader: "L Without (₹)",
-  },
-  {
-    key: "din_without",
-    component_type: "DINNER",
-    label: "DIN Without",
-    shortHeader: "DIN Without (₹)",
-  },
 ];
 
 export function detectSubcategoryLayout(subcategory) {
@@ -209,26 +191,22 @@ export function extractBattaAllowances(components = []) {
   };
 
   const conveyance = findMatch("CONVEYANCE", ["conveyance"]);
-  const bfWithout = findMatch("BREAKFAST", ["bf without", "breakfast"]);
-  const lWithout = findMatch("LUNCH", ["l without", "lunch"]);
-  const dinWithout = findMatch("DINNER", ["din without", "dinner"]);
 
-  const extraComponents = list.filter((_, i) => !matchedIndices.has(i));
+  // Preserve any non-zero additional/legacy allowance components without forcing removed BF/L/DIN fields
+  const extraComponents = list.filter((comp, i) => {
+    if (matchedIndices.has(i)) return false;
+    const amt = Number(comp?.amount || 0);
+    return Number.isFinite(amt) && amt > 0;
+  });
 
   return {
     conveyance,
-    bfWithout,
-    lWithout,
-    dinWithout,
     extraComponents,
   };
 }
 
 export function buildBattaComponentsPayload({
   conveyance = 0,
-  bfWithout = 0,
-  lWithout = 0,
-  dinWithout = 0,
   extraComponents = [],
 }) {
   const normalizeAmount = (value) => {
@@ -244,24 +222,6 @@ export function buildBattaComponentsPayload({
       amount: normalizeAmount(conveyance),
       sort_order: 10,
     },
-    {
-      component_type: "BREAKFAST",
-      label: "BF Without",
-      amount: normalizeAmount(bfWithout),
-      sort_order: 20,
-    },
-    {
-      component_type: "LUNCH",
-      label: "L Without",
-      amount: normalizeAmount(lWithout),
-      sort_order: 30,
-    },
-    {
-      component_type: "DINNER",
-      label: "DIN Without",
-      amount: normalizeAmount(dinWithout),
-      sort_order: 40,
-    },
   ];
 
   const extras = (Array.isArray(extraComponents) ? extraComponents : []).map(
@@ -269,7 +229,7 @@ export function buildBattaComponentsPayload({
       component_type: comp?.component_type || "OTHER",
       label: String(comp?.label || "Allowance").trim() || "Allowance",
       amount: normalizeAmount(comp?.amount),
-      sort_order: (index + 5) * 10,
+      sort_order: (index + 2) * 10,
     })
   );
 

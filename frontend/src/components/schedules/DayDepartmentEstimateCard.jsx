@@ -9,7 +9,6 @@ import {
   Pencil,
   Plus,
   Save,
-  SlidersHorizontal,
   Tag,
   Trash2,
 } from "lucide-react";
@@ -316,9 +315,6 @@ export default function DayDepartmentEstimateCard({
       fixed_amount:
         item.fixed_amount != null ? String(item.fixed_amount) : "0",
       conveyance: batta.conveyance,
-      bfWithout: batta.bfWithout,
-      lWithout: batta.lWithout,
-      dinWithout: batta.dinWithout,
       extraComponents: batta.extraComponents,
       custom_field_values: { ...(item.custom_field_values || {}) },
     };
@@ -382,15 +378,11 @@ export default function DayDepartmentEstimateCard({
         if (!isValidNonNegativeNumber(draft.rate)) {
           return `Enter a valid Per Call Sheet rate for "${matchedItem.item_name}".`;
         }
-        for (const [labelText, raw] of [
-          ["Conveyance", draft.conveyance],
-          ["BF Without", draft.bfWithout],
-          ["L Without", draft.lWithout],
-          ["DIN Without", draft.dinWithout],
-        ]) {
-          if (raw !== "" && !isValidNonNegativeNumber(raw)) {
-            return `Enter a valid non-negative ${labelText} amount for "${matchedItem.item_name}".`;
-          }
+        if (
+          draft.conveyance !== "" &&
+          !isValidNonNegativeNumber(draft.conveyance)
+        ) {
+          return `Enter a valid non-negative Conveyance amount for "${matchedItem.item_name}".`;
         }
       } else if (matchedItem.calculation_mode === "FIXED") {
         if (!isValidNonNegativeNumber(draft.fixed_amount)) {
@@ -519,9 +511,6 @@ export default function DayDepartmentEstimateCard({
                 sort_order: item.sort_order ?? (itemIndex + 1) * 10,
                 components: buildBattaComponentsPayload({
                   conveyance: draft.conveyance === "" ? 0 : draft.conveyance,
-                  bfWithout: draft.bfWithout === "" ? 0 : draft.bfWithout,
-                  lWithout: draft.lWithout === "" ? 0 : draft.lWithout,
-                  dinWithout: draft.dinWithout === "" ? 0 : draft.dinWithout,
                   extraComponents: draft.extraComponents,
                 }),
               };
@@ -1137,28 +1126,19 @@ export default function DayDepartmentEstimateCard({
       : [];
 
     return (
-      <table className="w-full min-w-[920px] border-collapse text-left text-xs sm:text-sm">
+      <table className="w-full min-w-[680px] border-collapse text-left text-xs sm:text-sm">
         <thead>
           <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
             <th className="w-[46px] py-1.5 pr-2">#</th>
-            <th className="min-w-[190px] py-1.5 pr-3">Person / Description</th>
-            <th className="w-[82px] px-2 py-1.5 text-right whitespace-nowrap">
+            <th className="min-w-[200px] py-1.5 pr-3">Person / Description</th>
+            <th className="w-[92px] px-2 py-1.5 text-right whitespace-nowrap">
               Call Sheets
             </th>
-            <th className="w-[108px] px-2 py-1.5 text-right whitespace-nowrap">
+            <th className="w-[120px] px-2 py-1.5 text-right whitespace-nowrap">
               Per Call Sheet (₹)
             </th>
-            <th className="w-[96px] px-2 py-1.5 text-right whitespace-nowrap">
+            <th className="w-[110px] px-2 py-1.5 text-right whitespace-nowrap">
               Conveyance (₹)
-            </th>
-            <th className="w-[92px] px-2 py-1.5 text-right whitespace-nowrap">
-              BF Without (₹)
-            </th>
-            <th className="w-[90px] px-2 py-1.5 text-right whitespace-nowrap">
-              L Without (₹)
-            </th>
-            <th className="w-[96px] px-2 py-1.5 text-right whitespace-nowrap">
-              DIN Without (₹)
             </th>
             {renderCustomHeaderCells(customFields)}
             <th className="w-[112px] px-2 py-1.5 text-right whitespace-nowrap">
@@ -1171,12 +1151,14 @@ export default function DayDepartmentEstimateCard({
           {items.map((item, itemIdx) => {
             const draft = inlineDrafts[item.id];
             const isShared = Boolean(item.is_shared_allocation);
-            const isStandardBattaItem =
-              item.calculation_mode === "CALL_SHEET_RATE" ||
-              (item.calculation_mode === "MULTI_COMPONENT" &&
-                item.base_mode === "CALL_SHEET_RATE");
+            const isRateBasedBatta =
+              item.calculation_mode !== "FIXED" &&
+              !(
+                item.calculation_mode === "MULTI_COMPONENT" &&
+                item.base_mode === "FIXED"
+              );
 
-            const canInlineBatta = !isReadOnly && !isShared && isStandardBattaItem;
+            const canInlineBatta = !isReadOnly && !isShared && isRateBasedBatta;
             const allowances = extractBattaAllowances(item.components);
 
             const displayCallSheets =
@@ -1185,9 +1167,6 @@ export default function DayDepartmentEstimateCard({
             const displayRate =
               draft?.rate ?? (item.rate != null ? String(item.rate) : "0");
             const displayConveyance = draft?.conveyance ?? allowances.conveyance;
-            const displayBf = draft?.bfWithout ?? allowances.bfWithout;
-            const displayL = draft?.lWithout ?? allowances.lWithout;
-            const displayDin = draft?.dinWithout ?? allowances.dinWithout;
 
             const linePreview = draft
               ? computeEstimateItemPreview({
@@ -1197,9 +1176,6 @@ export default function DayDepartmentEstimateCard({
                   rate: displayRate,
                   components: buildBattaComponentsPayload({
                     conveyance: displayConveyance,
-                    bfWithout: displayBf,
-                    lWithout: displayL,
-                    dinWithout: displayDin,
                     extraComponents: draft.extraComponents,
                   }),
                   customFields,
@@ -1272,37 +1248,30 @@ export default function DayDepartmentEstimateCard({
                   )}
                 </td>
 
-                {[
-                  ["conveyance", displayConveyance, "Conveyance"],
-                  ["bfWithout", displayBf, "BF Without"],
-                  ["lWithout", displayL, "L Without"],
-                  ["dinWithout", displayDin, "DIN Without"],
-                ].map(([fieldName, val, labelText]) => (
-                  <td key={fieldName} className="w-[92px] px-2 py-2 text-right">
-                    {canInlineBatta ? (
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={val}
-                        onChange={(event) =>
-                          handleInlineFieldChange(
-                            sub,
-                            item,
-                            fieldName,
-                            event.target.value
-                          )
-                        }
-                        aria-label={`${labelText} for ${item.item_name}`}
-                        className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                      />
-                    ) : (
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {formatScheduleInr(val)}
-                      </span>
-                    )}
-                  </td>
-                ))}
+                <td className="w-[110px] px-2 py-2 text-right">
+                  {canInlineBatta ? (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={displayConveyance}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          "conveyance",
+                          event.target.value
+                        )
+                      }
+                      aria-label={`Conveyance for ${item.item_name}`}
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {formatScheduleInr(displayConveyance)}
+                    </span>
+                  )}
+                </td>
 
                 {customFields.map((field) =>
                   renderCustomFieldCell(sub, item, field, canInlineBatta)
@@ -1531,7 +1500,6 @@ export default function DayDepartmentEstimateCard({
                 const isSubCollapsed = getIsSubCollapsed(sub.id);
                 const items = sub.items || [];
                 const layout = detectSubcategoryLayout(sub);
-                const customFieldCount = (sub.custom_fields || []).length;
                 const hasSharedSubItem = items.some(
                   (item) => item.is_shared_allocation
                 );
@@ -1578,22 +1546,6 @@ export default function DayDepartmentEstimateCard({
                       </button>
 
                       <div className="flex items-center gap-2">
-                        {!isReadOnly && (
-                          <button
-                            type="button"
-                            onClick={() => setCustomFieldModalSubId(sub.id)}
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-blue-500/40 hover:text-blue-600 dark:hover:text-blue-400"
-                            title="Add or manage custom columns for this subcategory"
-                          >
-                            <SlidersHorizontal size={11} />
-                            <span>
-                              {customFieldCount > 0
-                                ? `Fields (${customFieldCount})`
-                                : "+ Add Field"}
-                            </span>
-                          </button>
-                        )}
-
                         <span className="text-xs font-bold tabular-nums text-foreground sm:text-sm">
                           {formatScheduleInr(sub.subtotal)}
                         </span>
@@ -1646,15 +1598,6 @@ export default function DayDepartmentEstimateCard({
                               <span>
                                 {layout === "BATTA" ? "Add Person" : "Add Item"}
                               </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => setCustomFieldModalSubId(sub.id)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-                            >
-                              <Plus size={12} className="text-blue-600 dark:text-blue-400" />
-                              <span>Add Field</span>
                             </button>
 
                             <button
