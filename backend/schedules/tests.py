@@ -22,8 +22,6 @@ from .models import (
     ScheduleDayDepartment,
     ScheduleEstimateItem,
     ScheduleEstimateRevision,
-    SchedulePeriodCost,
-    SchedulePeriodCostComponent,
     ScheduleSharedCost,
     ScheduleSharedCostAllocation,
     ScheduleSubcategory,
@@ -3805,7 +3803,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0012_scheduleestimateitem_is_extension_cost_and_more"),
+        ("schedules", "0014_remove_scheduleperiodcost_created_by_and_more"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),

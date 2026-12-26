@@ -302,8 +302,6 @@ class ScheduleEstimateRevisionAdmin(admin.ModelAdmin):
         "day_department",
         "estimate_item",
         "estimate_item_id_snapshot",
-        "period_cost",
-        "period_cost_id_snapshot",
         "department_name_snapshot",
         "subcategory_name_snapshot",
         "item_name_snapshot",

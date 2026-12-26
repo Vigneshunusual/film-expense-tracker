@@ -885,7 +885,6 @@ def _next_revision_number(*, estimate_item=None, schedule=None):
         current = ScheduleEstimateRevision.objects.filter(
             schedule=schedule,
             estimate_item__isnull=True,
-            period_cost__isnull=True,
         ).aggregate(max_rev=Max("revision_number"))["max_rev"]
         return (current or 0) + 1
 
@@ -4923,7 +4922,7 @@ def _resolve_schedule_department_and_subcategory_targets(
     """
     Resolve Option A department identity (ProductionCustomDepartment) and
     subcategory identity (ScheduleSubcategoryTemplate or ScheduleCustomSubcategory)
-    shared consistently across ScheduleSharedCost and SchedulePeriodCost.
+    for ScheduleSharedCost and bulk repeat targets.
     """
     has_prod_dept_input = (
         "production_department_id" in payload
