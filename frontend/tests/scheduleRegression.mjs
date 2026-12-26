@@ -37,6 +37,7 @@ assert.match(formModalSource, /type="date"/);
 assert.match(formModalSource, /startDate !== initialStartDate/);
 assert.match(formModalSource, /start_date:\s*startDate\s*\|\|\s*null/);
 assert.match(formModalSource, /Clear Date/);
+assert.match(formModalSource, /Boolean\(liveNameError\)/);
 
 // 3. ScheduleDetails header displays Start Date cleanly without redundant "Dates not scheduled"
 const detailsSource = readFileSync(
@@ -252,5 +253,21 @@ assert.match(extensionImpactSource, /Apply Selected Extensions/);
 
 assert.match(detailsSource, /<ExtensionImpactModal/);
 assert.match(detailsSource, /sharedCosts=\{sharedCosts\}/);
+
+// 15. Screen 4 Day Switcher matches canonical App.jsx route /schedule/:scheduleId/days/:dayId/estimate
+const appSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/App.jsx"),
+  "utf8"
+);
+assert.match(appSource, /path="\/schedule\/:scheduleId\/days\/:dayId\/estimate"/);
+assert.match(editorSource, /navigate\(`\/schedule\/\$\{scheduleId\}\/days\/\$\{prevDay\.id\}\/estimate`\)/);
+assert.match(editorSource, /navigate\(`\/schedule\/\$\{scheduleId\}\/days\/\$\{nextDay\.id\}\/estimate`\)/);
+assert.doesNotMatch(editorSource, /\/days\/\$\{(?:prevDay|nextDay)\.id\}\/estimates/);
+
+// 16. Screen 4 full main spreadsheet + compact right rail & Expand/Collapse All
+assert.match(editorSource, /grid-cols-\[minmax\(0,1fr\)_300px\]/);
+assert.match(editorSource, /Expand All/);
+assert.match(editorSource, /Collapse All/);
+assert.doesNotMatch(deptCardSource, /setLastAddItemSignal/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

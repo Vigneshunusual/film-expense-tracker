@@ -34,15 +34,22 @@ import RepeatEstimateItemModal from "./RepeatEstimateItemModal";
 import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
 
 export default function DayDepartmentEstimateCard({
+  indexNumber,
   departmentSummary,
   productionId,
   scheduleId,
   dayId,
   dayNumber,
   scheduleDays = [],
+  isExpanded = false,
+  isSelected = false,
+  expandAllSignal,
   searchQuery = "",
   isReadOnly = false,
-  externalAddItemSignal = 0,
+  isExternalAddItemOpen = false,
+  onCloseExternalAddItem,
+  onToggleExpand,
+  onSelectForNotes,
   onOpenSharedCosts,
   onOpenAddProductionEstimate,
   onNotify,
@@ -57,16 +64,16 @@ export default function DayDepartmentEstimateCard({
     dayDeptId
   );
 
-  const [selectedSubId, setSelectedSubId] = useState(null);
+  const [subCollapseOverrides, setSubCollapseOverrides] = useState({
+    seq: 0,
+    map: {},
+  });
   const [inlineDrafts, setInlineDrafts] = useState({});
   const [isAddSubOpen, setIsAddSubOpen] = useState(false);
   const [itemModalState, setItemModalState] = useState(null);
   const [repeatModalState, setRepeatModalState] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
-  const [lastAddItemSignal, setLastAddItemSignal] = useState(
-    externalAddItemSignal
-  );
 
   const addMenuRef = useRef(null);
 
@@ -120,10 +127,7 @@ export default function DayDepartmentEstimateCard({
 
   useEffect(() => {
     const handleOutside = (event) => {
-      if (
-        addMenuRef.current &&
-        !addMenuRef.current.contains(event.target)
-      ) {
+      if (addMenuRef.current && !addMenuRef.current.contains(event.target)) {
         setIsAddMenuOpen(false);
       }
     };
@@ -139,6 +143,29 @@ export default function DayDepartmentEstimateCard({
       document.removeEventListener("keydown", handleEsc);
     };
   }, []);
+
+  const activeExpandSeq = expandAllSignal?.seq || 0;
+  const activeSubOverrides =
+    subCollapseOverrides.seq === activeExpandSeq
+      ? subCollapseOverrides.map
+      : {};
+
+  const getIsSubCollapsed = (subId) => {
+    if (Object.hasOwn(activeSubOverrides, subId)) {
+      return activeSubOverrides[subId];
+    }
+    return expandAllSignal?.mode === "collapse";
+  };
+
+  const toggleSubCollapsed = (subId) => {
+    setSubCollapseOverrides({
+      seq: activeExpandSeq,
+      map: {
+        ...activeSubOverrides,
+        [subId]: !getIsSubCollapsed(subId),
+      },
+    });
+  };
 
   const q = searchQuery.trim().toLowerCase();
 
@@ -178,24 +205,7 @@ export default function DayDepartmentEstimateCard({
       .filter(Boolean);
   }, [estimate, q]);
 
-  const activeSubcategory = useMemo(() => {
-    if (filteredSubcategories.length === 0) return null;
-    const found = filteredSubcategories.find(
-      (sub) => Number(sub.id) === Number(selectedSubId)
-    );
-    return found || filteredSubcategories[0];
-  }, [filteredSubcategories, selectedSubId]);
-
-  if (externalAddItemSignal !== lastAddItemSignal) {
-    setLastAddItemSignal(externalAddItemSignal);
-    if (!isReadOnly && externalAddItemSignal > 0) {
-      if (activeSubcategory) {
-        setItemModalState({ subcategory: activeSubcategory, item: null });
-      } else {
-        setIsAddSubOpen(true);
-      }
-    }
-  }
+  const firstSubcategory = filteredSubcategories[0] || null;
 
   const hasDirtyInline = Object.keys(inlineDrafts).length > 0;
 
@@ -400,7 +410,13 @@ export default function DayDepartmentEstimateCard({
       });
 
       if (created?.id) {
-        setSelectedSubId(created.id);
+        setSubCollapseOverrides({
+          seq: activeExpandSeq,
+          map: {
+            ...activeSubOverrides,
+            [created.id]: false,
+          },
+        });
       }
       setIsAddSubOpen(false);
 
@@ -455,8 +471,11 @@ export default function DayDepartmentEstimateCard({
     }
   };
 
-  const handleItemModalSubmit = async (payload) => {
+  const handleItemModalSubmit = async (payload, targetSubcategory = null) => {
     if (isReadOnly) return;
+
+    const resolvedSubcategory =
+      itemModalState?.subcategory || targetSubcategory || firstSubcategory;
 
     try {
       if (itemModalState?.item) {
@@ -471,10 +490,10 @@ export default function DayDepartmentEstimateCard({
           title: "Item updated",
           message: `Updated "${payload.item_name}".`,
         });
-      } else {
+      } else if (resolvedSubcategory) {
         await createItemMutation.mutateAsync({
           dayDeptId,
-          subcategoryId: itemModalState.subcategory.id,
+          subcategoryId: resolvedSubcategory.id,
           payload,
         });
 
@@ -590,18 +609,10 @@ export default function DayDepartmentEstimateCard({
     deleteItemMutation.isPending ||
     removeDeptMutation.isPending;
 
-  const activeItems = activeSubcategory?.items || [];
-  const hasSharedSubItem = activeItems.some(
-    (item) => item.is_shared_allocation
-  );
-  const otherSubcategories = filteredSubcategories.filter(
-    (sub) => activeSubcategory && Number(sub.id) !== Number(activeSubcategory.id)
-  );
-
   const openSingleDayAddItem = () => {
     setIsAddMenuOpen(false);
-    if (activeSubcategory) {
-      setItemModalState({ subcategory: activeSubcategory, item: null });
+    if (firstSubcategory) {
+      setItemModalState({ subcategory: firstSubcategory, item: null });
     } else {
       setIsAddSubOpen(true);
       onNotify?.({
@@ -613,97 +624,101 @@ export default function DayDepartmentEstimateCard({
   };
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-card shadow-xs dark:border-slate-800">
-      {/* Department Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-slate-50/70 px-5 py-4 dark:bg-slate-900/40">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/20 bg-blue-500/10 text-blue-600 dark:text-blue-400">
-            <Layers size={18} />
-          </div>
+    <div
+      id={`dept-card-${dayDeptId}`}
+      className={`overflow-visible rounded-2xl border bg-card shadow-xs transition-colors ${
+        isSelected
+          ? "border-blue-500/45 dark:border-blue-500/40"
+          : "border-slate-200/90 dark:border-slate-800"
+      }`}
+    >
+      {/* Department Accordion Header Row */}
+      <div
+        onClick={() => {
+          onToggleExpand?.(dayDeptId);
+          onSelectForNotes?.(dayDeptId);
+        }}
+        className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-t-2xl bg-slate-50/90 px-4 py-3 transition-colors hover:bg-slate-100/80 dark:bg-slate-900/50 dark:hover:bg-slate-900/80"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {isExpanded ? (
+            <ChevronDown
+              size={16}
+              className="shrink-0 text-blue-600 dark:text-blue-400"
+            />
+          ) : (
+            <ChevronRight
+              size={16}
+              className="shrink-0 text-muted-foreground"
+            />
+          )}
 
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold text-foreground">
-                {departmentSummary.name} Department
-              </h2>
-              {departmentSummary.is_custom && (
-                <span className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  Custom
-                </span>
-              )}
-            </div>
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+            {indexNumber}
+          </span>
 
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {(estimate?.subcategories || []).length} Subcategories •{" "}
-              <strong className="tabular-nums text-foreground">
-                {formatScheduleInr(deptTotal)}
-              </strong>{" "}
-              (Day {dayNumber})
-            </p>
-          </div>
+          <Layers
+            size={15}
+            className="shrink-0 text-blue-600 dark:text-blue-400"
+          />
+
+          <span className="truncate text-sm font-semibold text-foreground sm:text-base">
+            {departmentSummary.name}
+          </span>
+
+          {departmentSummary.is_custom && (
+            <span className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Custom
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className="flex flex-wrap items-center gap-2"
+          onClick={(event) => event.stopPropagation()}
+        >
           {hasDirtyInline && !isReadOnly && (
             <button
               type="button"
               disabled={saveBulkMutation.isPending}
               onClick={handleSaveInlineChanges}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
-              <Save size={13} />
+              <Save size={12} />
               <span>
-                {saveBulkMutation.isPending ? "Saving..." : "Save Inline"}
+                {saveBulkMutation.isPending ? "Saving..." : "Save Changes"}
               </span>
             </button>
           )}
 
           {!isReadOnly && (
-            <button
-              type="button"
-              onClick={requestRemoveDept}
-              disabled={removeDeptMutation.isPending || hasActiveItems}
-              aria-label={`Remove ${departmentSummary.name}`}
-              title={
-                hasActiveItems
-                  ? "Delete estimate items or subcategories first before removing this department"
-                  : "Remove department from this shooting day"
-              }
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <Trash2 size={14} />
-            </button>
-          )}
-
-          {/* + Add Estimate Item Dropdown (Slate + Blue) */}
-          {!isReadOnly && (
             <div ref={addMenuRef} className="relative">
-              <div className="inline-flex rounded-xl shadow-xs">
+              <div className="inline-flex rounded-lg border border-blue-500/35 bg-blue-500/[0.06]">
                 <button
                   type="button"
                   onClick={openSingleDayAddItem}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-l-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                  className="inline-flex h-7 items-center gap-1 px-2.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                 >
-                  <Plus size={14} />
+                  <Plus size={12} />
                   <span>Add Estimate Item</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsAddMenuOpen((prev) => !prev)}
-                  aria-label="More estimate creation options"
+                  aria-label={`More actions for ${departmentSummary.name}`}
                   aria-expanded={isAddMenuOpen}
-                  className="inline-flex h-9 items-center justify-center rounded-r-xl border-l border-blue-500 bg-blue-600 px-2 text-white transition-colors hover:bg-blue-700"
+                  className="inline-flex h-7 items-center justify-center rounded-r-lg border-l border-blue-500/25 px-1.5 text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                 >
-                  <ChevronDown size={14} />
+                  <ChevronDown size={12} />
                 </button>
               </div>
 
               {isAddMenuOpen && (
-                <div className="absolute right-0 z-30 mt-2 w-72 overflow-hidden rounded-2xl border border-border bg-card p-1.5 shadow-xl">
+                <div className="absolute right-0 z-30 mt-1.5 w-72 overflow-hidden rounded-2xl border border-border bg-card p-1.5 shadow-xl">
                   <button
                     type="button"
                     onClick={openSingleDayAddItem}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-accent"
+                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                   >
                     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
                       <Calendar size={14} />
@@ -724,10 +739,10 @@ export default function DayDepartmentEstimateCard({
                       setIsAddMenuOpen(false);
                       setRepeatModalState({
                         sourceItem: null,
-                        defaultSubcategory: activeSubcategory,
+                        defaultSubcategory: firstSubcategory,
                       });
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-accent"
+                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                   >
                     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
                       <Copy size={14} />
@@ -748,7 +763,7 @@ export default function DayDepartmentEstimateCard({
                       setIsAddMenuOpen(false);
                       onOpenSharedCosts?.();
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-accent"
+                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                   >
                     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-500/15 text-slate-700 dark:text-slate-300">
                       <Link2 size={14} />
@@ -769,7 +784,7 @@ export default function DayDepartmentEstimateCard({
                       setIsAddMenuOpen(false);
                       onOpenAddProductionEstimate?.(departmentSummary);
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-accent"
+                    className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                   >
                     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
                       <Layers size={14} />
@@ -787,440 +802,488 @@ export default function DayDepartmentEstimateCard({
               )}
             </div>
           )}
+
+          <span className="min-w-[72px] text-right text-sm font-bold tabular-nums text-foreground sm:text-base">
+            {formatScheduleInr(deptTotal)}
+          </span>
+
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={requestRemoveDept}
+              disabled={removeDeptMutation.isPending || hasActiveItems}
+              aria-label={`Remove ${departmentSummary.name}`}
+              title={
+                hasActiveItems
+                  ? "Delete estimate items or subcategories first before removing this department"
+                  : "Remove department from this shooting day"
+              }
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Subcategory Tabs Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 pt-2">
-        {isLoading && !estimate ? (
-          <div className="h-9 w-48 animate-pulse rounded-lg bg-muted/50 py-2" />
-        ) : filteredSubcategories.length === 0 ? (
-          <div className="flex w-full flex-wrap items-center justify-between gap-3 py-3 text-xs text-muted-foreground">
-            <span>No subcategories or matching items yet.</span>
-            {!isReadOnly && (
-              <button
-                type="button"
-                onClick={() => setIsAddSubOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white dark:text-blue-300"
-              >
-                <Plus size={13} />
-                <span>Add Subcategory</span>
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-1" role="tablist">
-              {filteredSubcategories.map((sub) => {
-                const isSelected =
-                  activeSubcategory &&
-                  Number(sub.id) === Number(activeSubcategory.id);
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={Boolean(isSelected)}
-                    onClick={() => setSelectedSubId(sub.id)}
-                    className={`border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
-                      isSelected
-                        ? "border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {sub.name} ({(sub.items || []).length})
-                  </button>
-                );
-              })}
+      {/* Expanded Subcategories & Spreadsheet Items */}
+      {isExpanded && (
+        <div className="divide-y divide-border/70 border-t border-border">
+          {isLoading && !estimate ? (
+            <div className="p-4">
+              <div className="h-16 animate-pulse rounded-xl bg-muted/50" />
             </div>
+          ) : filteredSubcategories.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs text-muted-foreground">
+              <span>No subcategories or matching items yet.</span>
 
-            {!isReadOnly && (
-              <div className="pb-1.5">
+              {!isReadOnly && (
                 <button
                   type="button"
                   onClick={() => setIsAddSubOpen(true)}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-semibold text-foreground hover:bg-accent"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white dark:text-blue-300"
                 >
-                  <Plus
-                    size={12}
-                    className="text-blue-600 dark:text-blue-400"
-                  />
+                  <Plus size={13} />
                   <span>Add Subcategory</span>
                 </button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Active Subcategory Body */}
-      {activeSubcategory && (
-        <div className="space-y-3 p-4 sm:p-5">
-          {activeItems.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border p-5 text-xs text-muted-foreground">
-              <span>No estimate items in {activeSubcategory.name} yet.</span>
-              <div className="flex items-center gap-2">
-                {!isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setItemModalState({
-                        subcategory: activeSubcategory,
-                        item: null,
-                      })
-                    }
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700"
-                  >
-                    <Plus size={13} />
-                    <span>Add Item</span>
-                  </button>
-                )}
-                {!isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() => requestDeleteSubcategory(activeSubcategory)}
-                    disabled={deleteSubMutation.isPending || hasSharedSubItem}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40"
-                  >
-                    <Trash2 size={12} />
-                    <span>Remove Subcategory</span>
-                  </button>
-                )}
-              </div>
+              )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    <th className="py-2 pr-3">Item Description</th>
-                    <th className="py-2 pr-3">Calculation</th>
-                    <th className="py-2 pr-3">Qty × Rate</th>
-                    <th className="py-2 pr-3">Scope</th>
-                    <th className="py-2 pr-3 text-right">Amount (₹)</th>
-                    <th className="py-2 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {activeItems.map((item) => {
-                    const draft = inlineDrafts[item.id];
-                    const isShared = Boolean(item.is_shared_allocation);
-                    const isMulti =
-                      item.calculation_mode === "MULTI_COMPONENT";
-                    const isFixed = item.calculation_mode === "FIXED";
-                    const canInline =
-                      !isReadOnly && !isShared && !isMulti;
+            <>
+              {filteredSubcategories.map((sub, subIdx) => {
+                const isSubCollapsed = getIsSubCollapsed(sub.id);
+                const items = sub.items || [];
+                const hasSharedSubItem = items.some(
+                  (item) => item.is_shared_allocation
+                );
 
-                    const displayUnit = draft?.unit ?? (item.unit || "");
-                    const displayQty =
-                      draft?.quantity ??
-                      (item.quantity != null ? String(item.quantity) : "");
-                    const displayRate =
-                      draft?.rate ??
-                      (item.rate != null ? String(item.rate) : "");
-                    const displayFixed =
-                      draft?.fixed_amount ??
-                      (item.fixed_amount != null
-                        ? String(item.fixed_amount)
-                        : "0");
-
-                    const linePreview = draft
-                      ? isFixed
-                        ? Number(displayFixed || 0)
-                        : Number(displayQty || 0) * Number(displayRate || 0)
-                      : item.estimated_amount;
-
-                    return (
-                      <tr
-                        key={item.id}
-                        className="border-b border-border/50 last:border-none hover:bg-muted/20"
+                return (
+                  <div key={sub.id} className="bg-card">
+                    {/* Subcategory Accordion Row */}
+                    <div className="flex items-center justify-between gap-3 bg-blue-500/[0.03] px-5 py-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleSubCollapsed(sub.id)}
+                        className="flex min-w-0 items-center gap-2 text-left text-xs font-semibold text-foreground sm:text-sm"
                       >
-                        <td className="min-w-[160px] py-2.5 pr-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-foreground">
-                              {item.item_name}
-                            </span>
-                            {item.is_extension_cost && (
-                              <span className="rounded-full border border-cyan-500/30 bg-cyan-500/12 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
-                                Extension
-                              </span>
-                            )}
-                          </div>
-                          {(item.group_label || item.notes) && (
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {item.group_label || item.notes}
-                            </p>
-                          )}
-                        </td>
+                        {isSubCollapsed ? (
+                          <ChevronRight
+                            size={14}
+                            className="shrink-0 text-muted-foreground"
+                          />
+                        ) : (
+                          <ChevronDown
+                            size={14}
+                            className="shrink-0 text-blue-600 dark:text-blue-400"
+                          />
+                        )}
 
-                        <td className="whitespace-nowrap py-2.5 pr-3">
-                          <span className="inline-flex items-center rounded-full border border-blue-500/25 bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
-                            {getCalculationModeLabel(item.calculation_mode)}
-                          </span>
-                          {isMulti &&
-                            Array.isArray(item.components) &&
-                            item.components.length > 0 && (
-                              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                {item.components.length} component(s)
-                              </p>
-                            )}
-                        </td>
+                        <Tag
+                          size={13}
+                          className="shrink-0 text-blue-600 dark:text-blue-400"
+                        />
 
-                        <td className="py-2.5 pr-3">
-                          {canInline ? (
-                            isFixed ? (
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={displayFixed}
-                                onChange={(e) =>
-                                  handleInlineFieldChange(
-                                    item,
-                                    "fixed_amount",
-                                    e.target.value
-                                  )
-                                }
-                                aria-label={`Fixed amount for ${item.item_name}`}
-                                className="h-8 w-24 rounded-lg border border-input bg-background px-2 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                              />
-                            ) : (
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={displayQty}
-                                  onChange={(e) =>
-                                    handleInlineFieldChange(
-                                      item,
-                                      "quantity",
-                                      e.target.value
-                                    )
-                                  }
-                                  aria-label={`Quantity for ${item.item_name}`}
-                                  className="h-8 w-14 rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                                />
-                                <input
-                                  type="text"
-                                  value={displayUnit}
-                                  onChange={(e) =>
-                                    handleInlineFieldChange(
-                                      item,
-                                      "unit",
-                                      e.target.value
-                                    )
-                                  }
-                                  aria-label={`Unit for ${item.item_name}`}
-                                  className="h-8 w-14 rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600"
-                                />
-                                <span className="text-xs text-muted-foreground">
-                                  ×
-                                </span>
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={displayRate}
-                                  onChange={(e) =>
-                                    handleInlineFieldChange(
-                                      item,
-                                      "rate",
-                                      e.target.value
-                                    )
-                                  }
-                                  aria-label={`Rate for ${item.item_name}`}
-                                  className="h-8 w-20 rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                                />
-                              </div>
-                            )
-                          ) : (
-                            <span className="text-xs text-muted-foreground tabular-nums">
-                              {item.quantity != null && item.rate != null
-                                ? `${item.quantity} ${item.unit || ""} × ${formatScheduleInr(item.rate)}`
-                                : item.fixed_amount != null
-                                  ? formatScheduleInr(item.fixed_amount)
-                                  : "—"}
-                            </span>
-                          )}
-                        </td>
+                        <span className="truncate">{sub.name}</span>
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({items.length})
+                        </span>
+                      </button>
 
-                        <td className="whitespace-nowrap py-2.5 pr-3 text-xs">
-                          {isShared ? (
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs font-bold tabular-nums text-foreground sm:text-sm">
+                          {formatScheduleInr(sub.subtotal)}
+                        </span>
+
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteSubcategory(sub)}
+                            disabled={
+                              deleteSubMutation.isPending || hasSharedSubItem
+                            }
+                            aria-label={`Remove subcategory ${sub.name}`}
+                            title={
+                              hasSharedSubItem
+                                ? "Manage linked shared costs before removing this subcategory"
+                                : `Remove subcategory ${sub.name}`
+                            }
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Spreadsheet Items Table */}
+                    {!isSubCollapsed && (
+                      <div className="px-4 py-2 sm:px-6">
+                        {items.length > 0 && (
+                          <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
+                            <colgroup>
+                              <col className="w-[6%]" />
+                              <col className="w-[32%]" />
+                              <col className="w-[12%]" />
+                              <col className="w-[11%]" />
+                              <col className="w-[14%]" />
+                              <col className="w-[14%]" />
+                              <col className="w-[11%]" />
+                            </colgroup>
+                            <thead>
+                              <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
+                                <th className="py-1.5 pr-2">#</th>
+                                <th className="py-1.5 pr-4">Item / Description</th>
+                                <th className="px-2 py-1.5">Unit</th>
+                                <th className="px-2 py-1.5 text-right">Qty</th>
+                                <th className="px-2 py-1.5 text-right">Rate (₹)</th>
+                                <th className="px-2 py-1.5 text-right">Amount (₹)</th>
+                                <th className="py-1.5 pl-2 text-right">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {items.map((item, itemIdx) => {
+                                const draft = inlineDrafts[item.id];
+                                const isShared = Boolean(
+                                  item.is_shared_allocation
+                                );
+                                const isMulti =
+                                  item.calculation_mode === "MULTI_COMPONENT";
+                                const isFixed =
+                                  item.calculation_mode === "FIXED";
+                                const canInline =
+                                  !isReadOnly && !isShared && !isMulti;
+
+                                const displayUnit =
+                                  draft?.unit ?? (item.unit || "");
+                                const displayQty =
+                                  draft?.quantity ??
+                                  (item.quantity != null
+                                    ? String(item.quantity)
+                                    : "");
+                                const displayRate =
+                                  draft?.rate ??
+                                  (item.rate != null ? String(item.rate) : "");
+                                const displayFixed =
+                                  draft?.fixed_amount ??
+                                  (item.fixed_amount != null
+                                    ? String(item.fixed_amount)
+                                    : "0");
+
+                                const linePreview = draft
+                                  ? isFixed
+                                    ? Number(displayFixed || 0)
+                                    : Number(displayQty || 0) *
+                                      Number(displayRate || 0)
+                                  : item.estimated_amount;
+
+                                return (
+                                  <tr
+                                    key={item.id}
+                                    className="border-b border-border/50 last:border-none hover:bg-muted/20"
+                                  >
+                                    <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
+                                      {subIdx + 1}.{itemIdx + 1}
+                                    </td>
+
+                                    <td className="py-2 pr-3">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-medium text-foreground">
+                                          {item.item_name}
+                                        </span>
+                                        <span className="rounded bg-slate-500/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                          {getCalculationModeLabel(
+                                            item.calculation_mode
+                                          )}
+                                        </span>
+                                        {item.is_extension_cost && (
+                                          <span className="rounded-full border border-cyan-500/30 bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+                                            Extension
+                                          </span>
+                                        )}
+                                        {isShared && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onOpenSharedCosts?.()
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                                          >
+                                            <Link2 size={10} />
+                                            <span>Shared</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                      {(item.group_label ||
+                                        item.notes ||
+                                        (isMulti &&
+                                          item.components?.length > 0)) && (
+                                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                                          {[
+                                            item.group_label,
+                                            isMulti &&
+                                            item.components?.length > 0
+                                              ? `${item.components.length} component(s)`
+                                              : null,
+                                            item.notes,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" • ")}
+                                        </p>
+                                      )}
+                                    </td>
+
+                                    <td className="px-2 py-2">
+                                      {canInline && !isFixed ? (
+                                        <input
+                                          type="text"
+                                          value={displayUnit}
+                                          onChange={(event) =>
+                                            handleInlineFieldChange(
+                                              item,
+                                              "unit",
+                                              event.target.value
+                                            )
+                                          }
+                                          aria-label={`Unit for ${item.item_name}`}
+                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600"
+                                        />
+                                      ) : (
+                                        <span className="text-xs text-muted-foreground">
+                                          {item.unit || "—"}
+                                        </span>
+                                      )}
+                                    </td>
+
+                                    <td className="px-2 py-2 text-right">
+                                      {canInline && !isFixed ? (
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          value={displayQty}
+                                          onChange={(event) =>
+                                            handleInlineFieldChange(
+                                              item,
+                                              "quantity",
+                                              event.target.value
+                                            )
+                                          }
+                                          aria-label={`Quantity for ${item.item_name}`}
+                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                                        />
+                                      ) : (
+                                        <span className="text-xs tabular-nums text-muted-foreground">
+                                          {item.quantity != null
+                                            ? item.quantity
+                                            : "—"}
+                                        </span>
+                                      )}
+                                    </td>
+
+                                    <td className="px-2 py-2 text-right">
+                                      {canInline ? (
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          value={
+                                            isFixed ? displayFixed : displayRate
+                                          }
+                                          onChange={(event) =>
+                                            handleInlineFieldChange(
+                                              item,
+                                              isFixed ? "fixed_amount" : "rate",
+                                              event.target.value
+                                            )
+                                          }
+                                          aria-label={
+                                            isFixed
+                                              ? `Fixed amount for ${item.item_name}`
+                                              : `Rate for ${item.item_name}`
+                                          }
+                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                                        />
+                                      ) : (
+                                        <span className="text-xs tabular-nums text-muted-foreground">
+                                          {item.rate != null
+                                            ? formatScheduleInr(item.rate)
+                                            : item.fixed_amount != null
+                                              ? formatScheduleInr(
+                                                  item.fixed_amount
+                                                )
+                                              : "—"}
+                                        </span>
+                                      )}
+                                    </td>
+
+                                    <td className="px-2 py-2 text-right font-semibold tabular-nums text-foreground">
+                                      {formatScheduleInr(linePreview)}
+                                    </td>
+
+                                    <td className="py-2 pl-2 text-right">
+                                      {!isReadOnly && !isShared ? (
+                                        <div className="inline-flex items-center gap-0.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setRepeatModalState({
+                                                sourceItem: item,
+                                                defaultSubcategory: sub,
+                                              })
+                                            }
+                                            title="Repeat to Other Days"
+                                            aria-label={`Repeat ${item.item_name} to other days`}
+                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                                          >
+                                            <Copy size={13} />
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setItemModalState({
+                                                subcategory: sub,
+                                                item,
+                                              })
+                                            }
+                                            title="Edit item"
+                                            aria-label={`Edit ${item.item_name}`}
+                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
+                                          >
+                                            <Pencil size={13} />
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              requestDeleteItem(sub, item)
+                                            }
+                                            title="Delete item"
+                                            aria-label={`Delete ${item.item_name}`}
+                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        </div>
+                                      ) : isShared ? (
+                                        <span className="text-[11px] text-muted-foreground">
+                                          Locked
+                                        </span>
+                                      ) : null}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+
+                        {!isReadOnly && (
+                          <div className="flex flex-wrap items-center gap-2 py-2">
                             <button
                               type="button"
-                              onClick={() => onOpenSharedCosts?.()}
-                              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                              onClick={() =>
+                                setItemModalState({
+                                  subcategory: sub,
+                                  item: null,
+                                })
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                             >
-                              <Link2 size={11} />
-                              <span>Shared Split</span>
+                              <Plus size={13} />
+                              <span>Add Item</span>
                             </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
-                              <Calendar size={11} />
-                              <span>Day {dayNumber}</span>
-                            </span>
-                          )}
-                        </td>
 
-                        <td className="whitespace-nowrap py-2.5 pr-3 text-right font-semibold tabular-nums text-foreground">
-                          {formatScheduleInr(linePreview)}
-                        </td>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRepeatModalState({
+                                  sourceItem: null,
+                                  defaultSubcategory: sub,
+                                })
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <Copy size={12} />
+                              <span>Add for Multiple Days</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
-                        <td className="whitespace-nowrap py-2.5 text-right">
-                          {!isReadOnly && !isShared ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRepeatModalState({
-                                    sourceItem: item,
-                                    defaultSubcategory: activeSubcategory,
-                                  })
-                                }
-                                title="Repeat to Other Days"
-                                aria-label={`Repeat ${item.item_name} to other days`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
-                              >
-                                <Copy size={13} />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setItemModalState({
-                                    subcategory: activeSubcategory,
-                                    item,
-                                  })
-                                }
-                                title="Edit item"
-                                aria-label={`Edit ${item.item_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
-                              >
-                                <Pencil size={13} />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  requestDeleteItem(activeSubcategory, item)
-                                }
-                                title="Delete item"
-                                aria-label={`Delete ${item.item_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          ) : isShared ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              Locked
-                            </span>
-                          ) : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* Subcategory Total Footer Bar */}
-          {activeItems.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/50">
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Tag
-                  size={13}
-                  className="text-blue-600 dark:text-blue-400"
-                />
-                <span>
-                  Total – {activeSubcategory.name} ({activeItems.length}{" "}
-                  Item{activeItems.length === 1 ? "" : "s"})
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <span className="text-sm font-bold tabular-nums text-foreground">
-                  {formatScheduleInr(activeSubcategory.subtotal)}
-                </span>
-
-                {!isReadOnly && (
+              {!isReadOnly && (
+                <div className="rounded-b-2xl bg-muted/20 px-5 py-2.5">
                   <button
                     type="button"
-                    onClick={() => requestDeleteSubcategory(activeSubcategory)}
-                    disabled={deleteSubMutation.isPending || hasSharedSubItem}
-                    aria-label={`Remove subcategory ${activeSubcategory.name}`}
-                    title={
-                      hasSharedSubItem
-                        ? "Manage linked shared costs before removing this subcategory"
-                        : `Remove subcategory ${activeSubcategory.name}`
-                    }
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
+                    onClick={() => setIsAddSubOpen(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-accent"
                   >
-                    <Trash2 size={13} />
+                    <Plus
+                      size={13}
+                      className="text-blue-600 dark:text-blue-400"
+                    />
+                    <span>Add Subcategory</span>
                   </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Other Subcategories Quick Switchers */}
-          {otherSubcategories.length > 0 && (
-            <div className="space-y-1.5 pt-1">
-              {otherSubcategories.map((sub) => (
-                <button
-                  key={sub.id}
-                  type="button"
-                  onClick={() => setSelectedSubId(sub.id)}
-                  className="flex w-full items-center justify-between rounded-xl border border-border bg-background/60 px-3.5 py-2 text-xs transition-colors hover:bg-accent"
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                    <ChevronRight size={13} className="text-muted-foreground" />
-                    <span>
-                      {sub.name} ({(sub.items || []).length})
-                    </span>
-                  </span>
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {formatScheduleInr(sub.subtotal)}
-                  </span>
-                </button>
-              ))}
-            </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
 
       {/* Add Subcategory Modal */}
       <AddDaySubcategoryModal
-        isOpen={isAddSubOpen}
+        isOpen={
+          isAddSubOpen ||
+          (!isReadOnly && isExternalAddItemOpen && !firstSubcategory)
+        }
         productionId={productionId}
         dayDeptEstimate={estimate}
         isSubmitting={addSubMutation.isPending}
-        onAddSubcategory={handleAddSubcategory}
+        onAddSubcategory={async (payload) => {
+          await handleAddSubcategory(payload);
+          onCloseExternalAddItem?.();
+        }}
         onClose={() => {
           if (!addSubMutation.isPending) {
             setIsAddSubOpen(false);
+            onCloseExternalAddItem?.();
           }
         }}
       />
 
       {/* Add / Edit Single Estimate Item Modal */}
       <EstimateItemModal
-        isOpen={Boolean(itemModalState)}
+        isOpen={
+          Boolean(itemModalState) ||
+          (!isReadOnly && isExternalAddItemOpen && Boolean(firstSubcategory))
+        }
         departmentName={estimate?.name || departmentSummary.name}
-        subcategoryName={itemModalState?.subcategory?.name || ""}
+        subcategoryName={
+          itemModalState?.subcategory?.name || firstSubcategory?.name || ""
+        }
         item={itemModalState?.item || null}
         isSubmitting={
           createItemMutation.isPending || updateItemMutation.isPending
         }
-        onSubmit={handleItemModalSubmit}
+        onSubmit={async (payload) => {
+          await handleItemModalSubmit(
+            payload,
+            itemModalState?.subcategory || firstSubcategory
+          );
+          onCloseExternalAddItem?.();
+        }}
         onClose={() => {
           if (
             !createItemMutation.isPending &&
             !updateItemMutation.isPending
           ) {
             setItemModalState(null);
+            onCloseExternalAddItem?.();
           }
         }}
       />
@@ -1234,7 +1297,7 @@ export default function DayDepartmentEstimateCard({
         scheduleDays={scheduleDays}
         sourceItem={repeatModalState?.sourceItem || null}
         sourceDepartmentName={estimate?.name || departmentSummary.name}
-        sourceSubcategoryName={activeSubcategory?.name || ""}
+        sourceSubcategoryName={repeatModalState?.defaultSubcategory?.name || ""}
         defaultDeptSummary={departmentSummary}
         defaultSubcategory={repeatModalState?.defaultSubcategory || null}
         onNotify={onNotify}
@@ -1284,6 +1347,6 @@ export default function DayDepartmentEstimateCard({
           if (!isDeleting) setDeleteConfirm(null);
         }}
       />
-    </section>
+    </div>
   );
 }

@@ -73,6 +73,7 @@ function ScheduleFormModalInner({
 
   // Form state
   const [name, setName] = useState(initialName);
+  const [nameTouched, setNameTouched] = useState(false);
   const [startDate, setStartDate] = useState(initialStartDate);
 
   const [plannedDaysCount, setPlannedDaysCount] = useState(
@@ -207,11 +208,25 @@ function ScheduleFormModalInner({
     : CREATE_STATUS_OPTIONS;
 
   // =========================================
-  // BUTTON DISABLED STATE
+  // BUTTON DISABLED STATE & LIVE VALIDATION
   // =========================================
 
+  const liveNameError = validateScheduleName(name);
+  const daysNum = Number(plannedDaysCount);
+  const livePlannedDaysError =
+    !isEdit &&
+    (!Number.isInteger(daysNum) || daysNum < 1 || daysNum > 365)
+      ? "Planned shooting days must be a whole number between 1 and 365."
+      : "";
+
+  const displayedNameError =
+    fieldErrors.name || (nameTouched ? liveNameError : "");
+
   const isSaveDisabled =
-    isSubmitting || (isEdit && !hasChanges);
+    isSubmitting ||
+    Boolean(liveNameError) ||
+    Boolean(livePlannedDaysError) ||
+    (isEdit && !hasChanges);
 
   // =========================================
   // RENDER
@@ -294,26 +309,27 @@ function ScheduleFormModalInner({
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
+                setNameTouched(true);
                 clearFieldError("name");
               }}
               placeholder="e.g., Schedule 1 - Mumbai Leg"
               disabled={isSubmitting}
-              aria-invalid={Boolean(fieldErrors.name)}
+              aria-invalid={Boolean(displayedNameError)}
               aria-describedby={
-                fieldErrors.name
+                displayedNameError
                   ? "schedule-name-error"
                   : undefined
               }
               className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50"
             />
 
-            {fieldErrors.name && (
+            {displayedNameError && (
               <p
                 id="schedule-name-error"
                 role="alert"
                 className="mt-1 text-xs text-destructive"
               >
-                {fieldErrors.name}
+                {displayedNameError}
               </p>
             )}
           </div>
