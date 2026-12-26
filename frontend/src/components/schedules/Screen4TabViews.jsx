@@ -165,14 +165,6 @@ const REVISION_ACTION_STYLES = {
     "border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300",
   SHARED_COST_REMOVED:
     "border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300",
-  PERIOD_COST_CREATED:
-    "border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-  PERIOD_COST_UPDATED:
-    "border-blue-500/25 bg-blue-500/12 text-blue-700 dark:text-blue-300",
-  PERIOD_COST_EXTENDED:
-    "border-cyan-500/25 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
-  PERIOD_COST_DELETED:
-    "border-destructive/30 bg-destructive/12 text-destructive",
 };
 
 export function RevisionHistoryTabPanel({
@@ -276,9 +268,6 @@ export function RevisionHistoryTabPanel({
               const isDeletedItem =
                 rev.estimate_item_id === null &&
                 rev.estimate_item_id_snapshot !== null;
-              const isDeletedPeriod =
-                rev.period_cost_id === null &&
-                rev.period_cost_id_snapshot !== null;
 
               return (
                 <div
@@ -300,9 +289,9 @@ export function RevisionHistoryTabPanel({
                           Day {rev.day_number}
                         </span>
                       )}
-                      {(isDeletedItem || isDeletedPeriod) && (
+                      {isDeletedItem && (
                         <span className="text-[11px] text-muted-foreground">
-                          Deleted Snapshot #{rev.estimate_item_id_snapshot ?? rev.period_cost_id_snapshot}
+                          Deleted Snapshot #{rev.estimate_item_id_snapshot}
                         </span>
                       )}
                     </div>

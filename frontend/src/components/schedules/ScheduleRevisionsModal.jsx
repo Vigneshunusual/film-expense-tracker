@@ -25,14 +25,6 @@ const ACTION_BADGE_MAP = {
     "border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300",
   SHARED_COST_REMOVED:
     "border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300",
-  PERIOD_COST_CREATED:
-    "border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-  PERIOD_COST_UPDATED:
-    "border-blue-500/25 bg-blue-500/12 text-blue-700 dark:text-blue-300",
-  PERIOD_COST_EXTENDED:
-    "border-cyan-500/25 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
-  PERIOD_COST_DELETED:
-    "border-destructive/30 bg-destructive/12 text-destructive",
 };
 
 function ScheduleRevisionsModalInner({
@@ -140,12 +132,6 @@ function ScheduleRevisionsModalInner({
                 const isDeletedItem =
                   rev.estimate_item_id === null &&
                   rev.estimate_item_id_snapshot !== null;
-                const isPeriodCost =
-                  rev.period_cost_id !== null ||
-                  rev.period_cost_id_snapshot !== null;
-                const isDeletedPeriodCost =
-                  rev.period_cost_id === null &&
-                  rev.period_cost_id_snapshot !== null;
 
                 return (
                   <div
@@ -167,19 +153,9 @@ function ScheduleRevisionsModalInner({
                             Day {rev.day_number}
                           </span>
                         )}
-                        {isPeriodCost && (
-                          <span className="rounded bg-blue-500/12 px-2 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
-                            Production Estimate
-                          </span>
-                        )}
                         {isDeletedItem && (
                           <span className="text-[11px] text-muted-foreground">
                             Snapshot ID #{rev.estimate_item_id_snapshot}
-                          </span>
-                        )}
-                        {isDeletedPeriodCost && (
-                          <span className="text-[11px] text-muted-foreground">
-                            Period Cost Snapshot #{rev.period_cost_id_snapshot}
                           </span>
                         )}
                       </div>
@@ -248,7 +224,7 @@ export default function ScheduleRevisionsModal({ isOpen, ...props }) {
   if (!isOpen) return null;
   return (
     <ScheduleRevisionsModalInner
-      key={`rev-${props.scheduleId}-${props.shootingDayId || "all"}-${props.periodCostId || "all"}`}
+      key={`rev-${props.scheduleId}-${props.shootingDayId || "all"}`}
       {...props}
     />
   );

@@ -324,7 +324,6 @@ export const listScheduleRevisions = async (
     shootingDayId,
     dayDepartmentId,
     estimateItemId,
-    periodCostId,
     signal,
   } = {}
 ) => {
@@ -340,10 +339,6 @@ export const listScheduleRevisions = async (
 
   if (estimateItemId != null) {
     params.estimate_item_id = Number(estimateItemId);
-  }
-
-  if (periodCostId != null) {
-    params.period_cost_id = Number(periodCostId);
   }
 
   const response = await api.get(
