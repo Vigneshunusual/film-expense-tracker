@@ -247,13 +247,18 @@ class ScheduleSharedCostAdmin(admin.ModelAdmin):
         "schedule",
         "title",
         "production_department",
+        "pricing_method",
+        "rate_per_unit",
+        "chargeable_days",
+        "quantity",
+        "unit",
         "base_amount",
         "additions_total",
         "deductions_total",
         "total_amount",
         "allocation_method",
     )
-    list_filter = ("allocation_method",)
+    list_filter = ("pricing_method", "allocation_method")
     search_fields = (
         "title",
         "notes",

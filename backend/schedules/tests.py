@@ -3803,7 +3803,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0016_schedulesharedcost_custom_fields_and_breakdown"),
+        ("schedules", "0017_schedulesharedcost_pricing_methods"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
@@ -5249,7 +5249,7 @@ class ScheduleMigration0015LayoutPreservationTests(TransactionTestCase):
     ]
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0016_schedulesharedcost_custom_fields_and_breakdown"),
+        ("schedules", "0017_schedulesharedcost_pricing_methods"),
     ]
 
     def test_migration_0015_backfills_and_preserves_custom_subcategory_layouts(self):
@@ -5565,3 +5565,430 @@ class SharedCostCustomFieldsTests(ScheduleModuleAPITestBase):
             self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
         ).data
         self.assertEqual(Decimal(str(summary_resp["summary"]["revised_estimate"])), Decimal("42500.00"))
+
+
+class SharedCostPricingMethodsTests(ScheduleModuleAPITestBase):
+    """Verify Shared Cost 4 pricing methods, Custom Fields integration, and migration safety."""
+
+    def _setup_schedule(self, total_days=5):
+        self.client.force_authenticate(user=self.manager)
+        res = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Pricing Methods Schedule", "planned_days_count": total_days},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        sid = res.data["id"]
+        days = res.data["days"]
+        cam_hire_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template__code="CAMERA",
+            name="Camera Hire",
+        )
+        return sid, days, cam_hire_tmpl
+
+    def test_all_four_pricing_methods_validation_allocations_and_revisions(self):
+        sid, days, cam_hire_tmpl = self._setup_schedule(total_days=5)
+        day_ids = [d["id"] for d in days]
+
+        # 1. TOTAL_PACKAGE default & backward compatible legacy total_amount
+        legacy_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Legacy Package Camera",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "total_amount": "15000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids[:3],
+            },
+            format="json",
+        )
+        self.assertEqual(legacy_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(legacy_res.data["pricing_method"], "TOTAL_PACKAGE")
+        self.assertIsNone(legacy_res.data["rate_per_unit"])
+        self.assertIsNone(legacy_res.data["chargeable_days"])
+        self.assertIsNone(legacy_res.data["quantity"])
+        self.assertEqual(legacy_res.data["unit"], "")
+        self.assertEqual(Decimal(legacy_res.data["base_amount"]), Decimal("15000.00"))
+        self.assertEqual(Decimal(legacy_res.data["total_amount"]), Decimal("15000.00"))
+
+        # 2. PER_SHOOTING_DAY: ₹10,000 × 5 active days = ₹50,000 (₹10,000 each)
+        per_shoot_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Alexa Mini Daily Package",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_SHOOTING_DAY",
+                "rate_per_unit": "10000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids,
+            },
+            format="json",
+        )
+        self.assertEqual(per_shoot_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(per_shoot_res.data["pricing_method"], "PER_SHOOTING_DAY")
+        self.assertEqual(Decimal(per_shoot_res.data["rate_per_unit"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(per_shoot_res.data["base_amount"]), Decimal("50000.00"))
+        self.assertEqual(Decimal(per_shoot_res.data["total_amount"]), Decimal("50000.00"))
+        self.assertEqual(len(per_shoot_res.data["allocations"]), 5)
+        for alloc in per_shoot_res.data["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("10000.00"))
+
+        # 3. PER_SHOOTING_DAY day count change via PATCH: 5 days -> 3 days = ₹30,000
+        patch_days_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{per_shoot_res.data['id']}/"),
+            {"shooting_day_ids": day_ids[:3]},
+            format="json",
+        )
+        self.assertEqual(patch_days_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_days_res.data["pricing_method"], "PER_SHOOTING_DAY")
+        self.assertEqual(Decimal(patch_days_res.data["base_amount"]), Decimal("30000.00"))
+        self.assertEqual(Decimal(patch_days_res.data["total_amount"]), Decimal("30000.00"))
+        self.assertEqual(len(patch_days_res.data["allocations"]), 3)
+        for alloc in patch_days_res.data["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("10000.00"))
+
+        # 4. PER_RENTAL_DAY integer: 6 chargeable days × ₹5,000 = ₹30,000 split across 2 shoot days
+        rental_int_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "6-Day Outstation Rental",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_RENTAL_DAY",
+                "chargeable_days": "6.00",
+                "rate_per_unit": "5000.00",
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids[:2],
+            },
+            format="json",
+        )
+        self.assertEqual(rental_int_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(rental_int_res.data["base_amount"]), Decimal("30000.00"))
+        self.assertEqual(Decimal(rental_int_res.data["total_amount"]), Decimal("30000.00"))
+        self.assertEqual(len(rental_int_res.data["allocations"]), 2)
+        for alloc in rental_int_res.data["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("15000.00"))
+        # Must NOT create extra ShootingDay records
+        self.assertEqual(
+            ShootingDay.objects.filter(schedule_id=sid).count(),
+            5,
+        )
+
+        # 5. PER_RENTAL_DAY fractional (0.5 + 7 + 0.5 = 8.0 or 8.5 days) across 3 shoot days
+        rental_frac_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Puducherry Camera Travel + Rental",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_RENTAL_DAY",
+                "chargeable_days": "8.50",
+                "rate_per_unit": "5000.00",
+                "custom_fields": [
+                    {"key": "cf_transport", "label": "Transport", "effect": "ADDITIVE"},
+                    {"key": "cf_disc", "label": "Discount", "effect": "DEDUCTION"},
+                    {"key": "cf_note", "label": "Agreement", "effect": "INFO"},
+                ],
+                "custom_field_values": {
+                    "cf_transport": "1500.00",
+                    "cf_disc": "500.00",
+                    "cf_note": "Outward 0.5 + 7.5 + Return 0.5",
+                },
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": day_ids[0], "allocated_amount": "14500.00"},
+                    {"shooting_day_id": day_ids[1], "allocated_amount": "14500.00"},
+                    {"shooting_day_id": day_ids[2], "allocated_amount": "14500.00"},
+                ],
+            },
+            format="json",
+        )
+        # 8.5 × 5000 = 42,500 + 1,500 - 500 = 43,500
+        self.assertEqual(rental_frac_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(rental_frac_res.data["base_amount"]), Decimal("42500.00"))
+        self.assertEqual(Decimal(rental_frac_res.data["additions_total"]), Decimal("1500.00"))
+        self.assertEqual(Decimal(rental_frac_res.data["deductions_total"]), Decimal("500.00"))
+        self.assertEqual(Decimal(rental_frac_res.data["total_amount"]), Decimal("43500.00"))
+
+        # 6. QUANTITY_RATE integer + fractional + custom fields
+        qty_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Walkie Talkie Fleet",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "QUANTITY_RATE",
+                "unit": "Walkie Sets",
+                "quantity": "12.50",
+                "rate_per_unit": "400.00",
+                "custom_fields": [
+                    {"key": "cf_bat", "label": "Extra Batteries", "effect": "ADDITIVE"},
+                ],
+                "custom_field_values": {"cf_bat": "500.00"},
+                "allocation_method": "EQUAL_SPLIT",
+                "shooting_day_ids": day_ids[:4],
+            },
+            format="json",
+        )
+        # 12.5 × 400 = 5,000 + 500 = 5,500 / 4 = 1,375 each
+        self.assertEqual(qty_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(qty_res.data["unit"], "Walkie Sets")
+        self.assertEqual(Decimal(qty_res.data["quantity"]), Decimal("12.50"))
+        self.assertEqual(Decimal(qty_res.data["base_amount"]), Decimal("5000.00"))
+        self.assertEqual(Decimal(qty_res.data["total_amount"]), Decimal("5500.00"))
+        for alloc in qty_res.data["allocations"]:
+            self.assertEqual(Decimal(alloc["allocated_amount"]), Decimal("1375.00"))
+
+        # 7. Switch pricing method cleanly via PATCH (PER_RENTAL_DAY -> TOTAL_PACKAGE) and verify cleared fields & revision snapshot
+        switch_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/{rental_int_res.data['id']}/"),
+            {
+                "pricing_method": "TOTAL_PACKAGE",
+                "base_amount": "28000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(switch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(switch_res.data["pricing_method"], "TOTAL_PACKAGE")
+        self.assertIsNone(switch_res.data["rate_per_unit"])
+        self.assertIsNone(switch_res.data["chargeable_days"])
+        self.assertIsNone(switch_res.data["quantity"])
+        self.assertEqual(Decimal(switch_res.data["total_amount"]), Decimal("28000.00"))
+
+        revs = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/revisions/")
+        ).data
+        sw_rev = next(
+            r
+            for r in revs
+            if r["action_type"] == "SHARED_COST_UPDATED"
+            and r["item_name"] == "6-Day Outstation Rental"
+        )
+        self.assertEqual(
+            sw_rev["previous_state"]["shared_cost_breakdown"]["pricing_method"],
+            "PER_RENTAL_DAY",
+        )
+        self.assertEqual(
+            Decimal(sw_rev["previous_state"]["shared_cost_breakdown"]["chargeable_days"]),
+            Decimal("6.00"),
+        )
+        self.assertEqual(
+            sw_rev["new_state"]["shared_cost_breakdown"]["pricing_method"],
+            "TOTAL_PACKAGE",
+        )
+
+        # 8. Schedule summary equals sum of all active shared costs (15000 + 30000 + 28000 + 43500 + 5500 = 122000) without double counting
+        summary_resp = self.client.get(
+            self._schedules_url(self.leo.id, f"{sid}/estimate-summary/")
+        ).data
+        self.assertEqual(
+            Decimal(str(summary_resp["summary"]["revised_estimate"])),
+            Decimal("122000.00"),
+        )
+
+    def test_pricing_methods_validation_and_cancelled_days_rejected(self):
+        sid, days, cam_hire_tmpl = self._setup_schedule(total_days=4)
+        day_ids = [d["id"] for d in days]
+
+        # Cancel Day 4
+        cancel_res = self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/days/{day_ids[3]}/"),
+            {"status": "CANCELLED", "reason": "Weather cancellation"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
+
+        # Cancelled day rejected in PER_SHOOTING_DAY
+        bad_cancel_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Cancelled Day Test",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_SHOOTING_DAY",
+                "rate_per_unit": "5000.00",
+                "shooting_day_ids": day_ids,
+            },
+            format="json",
+        )
+        self.assertEqual(bad_cancel_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Selecting the 3 active days succeeds with 3 × 5000 = 15000
+        active_res = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+            {
+                "title": "Active Days Only",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_SHOOTING_DAY",
+                "rate_per_unit": "5000.00",
+                "shooting_day_ids": day_ids[:3],
+            },
+            format="json",
+        )
+        self.assertEqual(active_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(active_res.data["base_amount"]), Decimal("15000.00"))
+
+        invalid_payloads = [
+            # Negative total after deductions in PER_SHOOTING_DAY
+            {
+                "title": "Negative Final",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_SHOOTING_DAY",
+                "rate_per_unit": "1000.00",
+                "custom_fields": [{"key": "cf_d", "label": "Disc", "effect": "DEDUCTION"}],
+                "custom_field_values": {"cf_d": "3500.00"},
+                "shooting_day_ids": day_ids[:3],
+            },
+            # Missing rate_per_unit in PER_SHOOTING_DAY
+            {
+                "title": "Missing Daily Rate",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_SHOOTING_DAY",
+                "shooting_day_ids": day_ids[:2],
+            },
+            # Zero chargeable_days in PER_RENTAL_DAY
+            {
+                "title": "Zero Rental Days",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_RENTAL_DAY",
+                "chargeable_days": "0.00",
+                "rate_per_unit": "5000.00",
+                "shooting_day_ids": day_ids[:2],
+            },
+            # Zero quantity in QUANTITY_RATE
+            {
+                "title": "Zero Quantity",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "QUANTITY_RATE",
+                "quantity": "0.00",
+                "rate_per_unit": "500.00",
+                "shooting_day_ids": day_ids[:2],
+            },
+            # Negative rate in QUANTITY_RATE
+            {
+                "title": "Negative Rate",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "QUANTITY_RATE",
+                "quantity": "5.00",
+                "rate_per_unit": "-100.00",
+                "shooting_day_ids": day_ids[:2],
+            },
+            # Custom split mismatch with computed total
+            {
+                "title": "Custom Split Mismatch",
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": cam_hire_tmpl.id,
+                "pricing_method": "PER_RENTAL_DAY",
+                "chargeable_days": "4.00",
+                "rate_per_unit": "2500.00",
+                "allocation_method": "CUSTOM",
+                "allocations": [
+                    {"shooting_day_id": day_ids[0], "allocated_amount": "5000.00"},
+                    {"shooting_day_id": day_ids[1], "allocated_amount": "4000.00"},
+                ],
+            },
+        ]
+        for bad_payload in invalid_payloads:
+            bad_res = self.client.post(
+                self._schedules_url(self.leo.id, f"{sid}/shared-costs/"),
+                bad_payload,
+                format="json",
+            )
+            self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST, msg=bad_payload["title"])
+
+
+class ScheduleMigration0017PricingMethodsTests(TransactionTestCase):
+    """Verify migration 0017 safely backfills existing Shared Costs to TOTAL_PACKAGE."""
+
+    serialized_rollback = True
+
+    _PRE_0017 = [
+        ("budgets", "0011_consolidate_production_department_descriptions"),
+        ("schedules", "0016_schedulesharedcost_custom_fields_and_breakdown"),
+    ]
+    _LATEST = [
+        ("budgets", "0011_consolidate_production_department_descriptions"),
+        ("schedules", "0017_schedulesharedcost_pricing_methods"),
+    ]
+
+    def test_migration_0017_defaults_existing_shared_costs_to_total_package(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate(self._PRE_0017)
+            executor.loader.build_graph()
+            apps_pre = executor.loader.project_state(self._PRE_0017).apps
+
+            Organization = apps_pre.get_model("accounts", "Organization")
+            Production = apps_pre.get_model("productions", "Production")
+            DepartmentTemplate = apps_pre.get_model("budgets", "DepartmentTemplate")
+            ProductionCustomDepartment = apps_pre.get_model("budgets", "ProductionCustomDepartment")
+            Schedule = apps_pre.get_model("schedules", "Schedule")
+            ScheduleSubcategoryTemplate = apps_pre.get_model("schedules", "ScheduleSubcategoryTemplate")
+            ScheduleSharedCost = apps_pre.get_model("schedules", "ScheduleSharedCost")
+
+            org = Organization.objects.create(name="Mig0017 Org")
+            prod = Production.objects.create(
+                organization=org,
+                name="Mig0017 Film",
+                code="M17",
+                status="ACTIVE",
+                start_date=date(2026, 7, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            dept_tmpl, _ = DepartmentTemplate.objects.get_or_create(
+                code="CAMERA_M17",
+                defaults={"name": "Camera M17", "sort_order": 99, "is_active": True},
+            )
+            prod_dept = ProductionCustomDepartment.objects.create(
+                production=prod,
+                department_template=dept_tmpl,
+                name="",
+                code="",
+                description="",
+                is_active=True,
+                sort_order=99,
+            )
+            sub_tmpl = ScheduleSubcategoryTemplate.objects.create(
+                department_template=dept_tmpl,
+                name="Camera Hire M17",
+                is_active=True,
+            )
+            sched = Schedule.objects.create(
+                production=prod,
+                schedule_number=1,
+                name="Schedule 1",
+                status="DRAFT",
+            )
+            sc = ScheduleSharedCost.objects.create(
+                schedule=sched,
+                production_department=prod_dept,
+                subcategory_template=sub_tmpl,
+                title="Pre-0017 Package",
+                base_amount=Decimal("25000.00"),
+                additions_total=Decimal("500.00"),
+                deductions_total=Decimal("0.00"),
+                total_amount=Decimal("25500.00"),
+            )
+
+            executor.migrate(self._LATEST)
+            executor.loader.build_graph()
+            apps_post = executor.loader.project_state(self._LATEST).apps
+            PostSharedCost = apps_post.get_model("schedules", "ScheduleSharedCost")
+            migrated_sc = PostSharedCost.objects.get(pk=sc.pk)
+            self.assertEqual(migrated_sc.pricing_method, "TOTAL_PACKAGE")
+            self.assertIsNone(migrated_sc.rate_per_unit)
+            self.assertIsNone(migrated_sc.chargeable_days)
+            self.assertIsNone(migrated_sc.quantity)
+            self.assertEqual(migrated_sc.unit, "")
+            self.assertEqual(migrated_sc.base_amount, Decimal("25000.00"))
+            self.assertEqual(migrated_sc.total_amount, Decimal("25500.00"))
+        finally:
+            executor.migrate(self._LATEST)

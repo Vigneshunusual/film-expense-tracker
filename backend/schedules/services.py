@@ -871,6 +871,23 @@ def _build_base_calculation_snapshot(obj, *, extra=None):
 def _build_shared_cost_breakdown_snapshot(shared_cost):
     return {
         "shared_cost_id": shared_cost.id,
+        "pricing_method": shared_cost.pricing_method,
+        "rate_per_unit": (
+            str(shared_cost.rate_per_unit)
+            if shared_cost.rate_per_unit is not None
+            else None
+        ),
+        "chargeable_days": (
+            str(shared_cost.chargeable_days)
+            if shared_cost.chargeable_days is not None
+            else None
+        ),
+        "quantity": (
+            str(shared_cost.quantity)
+            if shared_cost.quantity is not None
+            else None
+        ),
+        "unit": shared_cost.unit or "",
         "base_amount": str(shared_cost.base_amount),
         "additions_total": str(shared_cost.additions_total),
         "deductions_total": str(shared_cost.deductions_total),
@@ -5044,6 +5061,11 @@ def _serialize_shared_cost(shared_cost):
         "custom_subcategory_id": shared_cost.custom_subcategory_id,
         "custom_subcategory_name": csub.name if csub else "",
         "subcategory_name": subcat_name,
+        "pricing_method": shared_cost.pricing_method,
+        "rate_per_unit": shared_cost.rate_per_unit,
+        "chargeable_days": shared_cost.chargeable_days,
+        "quantity": shared_cost.quantity,
+        "unit": shared_cost.unit or "",
         "base_amount": shared_cost.base_amount,
         "additions_total": shared_cost.additions_total,
         "deductions_total": shared_cost.deductions_total,
@@ -5519,7 +5541,28 @@ def _sync_shared_cost_allocations(
             )
 
 
-def _validate_shared_cost_days_and_amounts(schedule, payload, total_amount):
+def _to_positive_decimal(
+    value,
+    *,
+    field_name,
+    max_value=MAX_QUANTITY,
+):
+    dec = _to_non_negative_decimal(
+        value,
+        field_name=field_name,
+        max_value=max_value,
+        allow_none=False,
+    )
+    if dec <= ZERO:
+        raise _validation_error(
+            f"{field_name} must be greater than zero.",
+            code="POSITIVE_VALUE_REQUIRED",
+            field=field_name,
+        )
+    return dec
+
+
+def _resolve_shared_cost_days_and_raw_allocs(schedule, payload):
     method = payload.get(
         "allocation_method",
         ScheduleSharedCost.AllocationMethod.EQUAL_SPLIT,
@@ -5560,7 +5603,7 @@ def _validate_shared_cost_days_and_amounts(schedule, payload, total_amount):
                     code="CANCELLED_DAY_FORBIDDEN",
                     field="shooting_day_ids",
                 )
-        return _compute_equal_split_allocations(total_amount, days)
+        return method, days, {}
 
     if method == ScheduleSharedCost.AllocationMethod.CUSTOM:
         raw_allocs = payload.get("allocations") or []
@@ -5573,7 +5616,6 @@ def _validate_shared_cost_days_and_amounts(schedule, payload, total_amount):
         seen = set()
         day_ids = []
         amount_by_day_id = {}
-        alloc_sum = ZERO
 
         for row in raw_allocs:
             did = row.get("shooting_day_id")
@@ -5590,15 +5632,6 @@ def _validate_shared_cost_days_and_amounts(schedule, payload, total_amount):
                 field_name="allocated_amount",
             )
             amount_by_day_id[did] = amt
-            alloc_sum += amt
-
-        if alloc_sum != total_amount:
-            raise _validation_error(
-                f"Sum of allocated amounts ({alloc_sum}) must equal total shared "
-                f"cost ({total_amount}).",
-                code="ALLOCATION_SUM_MISMATCH",
-                field="allocations",
-            )
 
         days = list(
             ShootingDay.objects.select_for_update()
@@ -5618,12 +5651,193 @@ def _validate_shared_cost_days_and_amounts(schedule, payload, total_amount):
                     code="CANCELLED_DAY_FORBIDDEN",
                     field="allocations",
                 )
-        return [(day, amount_by_day_id[day.id]) for day in days]
+        return method, days, amount_by_day_id
 
     raise _validation_error(
         f"Unsupported allocation_method: {method}.",
         code="INVALID_ALLOCATION_METHOD",
         field="allocation_method",
+    )
+
+
+def _finalize_shared_cost_allocations(method, days, amount_by_day_id, total_amount):
+    if method == ScheduleSharedCost.AllocationMethod.EQUAL_SPLIT:
+        return _compute_equal_split_allocations(total_amount, days)
+
+    alloc_sum = sum((amount_by_day_id[day.id] for day in days), ZERO)
+    if alloc_sum != total_amount:
+        raise _validation_error(
+            f"Sum of allocated amounts ({alloc_sum}) must equal total shared "
+            f"cost ({total_amount}).",
+            code="ALLOCATION_SUM_MISMATCH",
+            field="allocations",
+        )
+    return [(day, amount_by_day_id[day.id]) for day in days]
+
+
+def _resolve_shared_cost_pricing_and_base(payload, *, day_count, existing=None):
+    pricing_method = payload.get(
+        "pricing_method",
+        existing.pricing_method
+        if existing is not None
+        else ScheduleSharedCost.PricingMethod.TOTAL_PACKAGE,
+    )
+
+    if pricing_method == ScheduleSharedCost.PricingMethod.TOTAL_PACKAGE:
+        if "base_amount" in payload and payload["base_amount"] is not None:
+            raw_base = payload["base_amount"]
+        elif "total_amount" in payload and payload["total_amount"] is not None:
+            raw_base = payload["total_amount"]
+        elif existing is not None and (
+            existing.pricing_method == ScheduleSharedCost.PricingMethod.TOTAL_PACKAGE
+            or "pricing_method" not in payload
+        ):
+            raw_base = existing.base_amount
+        else:
+            raw_base = None
+
+        base_amount = _to_non_negative_decimal(
+            raw_base,
+            field_name="base_amount",
+        )
+        return {
+            "pricing_method": pricing_method,
+            "rate_per_unit": None,
+            "chargeable_days": None,
+            "quantity": None,
+            "unit": "",
+            "base_amount": base_amount,
+        }
+
+    if pricing_method == ScheduleSharedCost.PricingMethod.PER_SHOOTING_DAY:
+        if "rate_per_unit" in payload:
+            raw_rate = payload["rate_per_unit"]
+        elif existing is not None:
+            raw_rate = existing.rate_per_unit
+        else:
+            raw_rate = None
+
+        rate_per_unit = _to_non_negative_decimal(
+            raw_rate,
+            field_name="rate_per_unit",
+        )
+        base_amount = (rate_per_unit * Decimal(day_count)).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+        if base_amount > MAX_AMOUNT:
+            raise _validation_error(
+                f"Base shared cost cannot exceed {MAX_AMOUNT}.",
+                code="VALUE_TOO_LARGE",
+                field="base_amount",
+            )
+        return {
+            "pricing_method": pricing_method,
+            "rate_per_unit": rate_per_unit,
+            "chargeable_days": None,
+            "quantity": None,
+            "unit": "",
+            "base_amount": base_amount,
+        }
+
+    if pricing_method == ScheduleSharedCost.PricingMethod.PER_RENTAL_DAY:
+        if "rate_per_unit" in payload:
+            raw_rate = payload["rate_per_unit"]
+        elif existing is not None:
+            raw_rate = existing.rate_per_unit
+        else:
+            raw_rate = None
+
+        if "chargeable_days" in payload:
+            raw_days = payload["chargeable_days"]
+        elif existing is not None:
+            raw_days = existing.chargeable_days
+        else:
+            raw_days = None
+
+        rate_per_unit = _to_non_negative_decimal(
+            raw_rate,
+            field_name="rate_per_unit",
+        )
+        chargeable_days = _to_positive_decimal(
+            raw_days,
+            field_name="chargeable_days",
+            max_value=Decimal("10000.00"),
+        )
+        base_amount = (rate_per_unit * chargeable_days).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+        if base_amount > MAX_AMOUNT:
+            raise _validation_error(
+                f"Base shared cost cannot exceed {MAX_AMOUNT}.",
+                code="VALUE_TOO_LARGE",
+                field="base_amount",
+            )
+        return {
+            "pricing_method": pricing_method,
+            "rate_per_unit": rate_per_unit,
+            "chargeable_days": chargeable_days,
+            "quantity": None,
+            "unit": "",
+            "base_amount": base_amount,
+        }
+
+    if pricing_method == ScheduleSharedCost.PricingMethod.QUANTITY_RATE:
+        if "rate_per_unit" in payload:
+            raw_rate = payload["rate_per_unit"]
+        elif existing is not None:
+            raw_rate = existing.rate_per_unit
+        else:
+            raw_rate = None
+
+        if "quantity" in payload:
+            raw_qty = payload["quantity"]
+        elif existing is not None:
+            raw_qty = existing.quantity
+        else:
+            raw_qty = None
+
+        if "unit" in payload:
+            raw_unit = payload["unit"]
+        elif existing is not None and existing.pricing_method == ScheduleSharedCost.PricingMethod.QUANTITY_RATE:
+            raw_unit = existing.unit
+        else:
+            raw_unit = ""
+
+        rate_per_unit = _to_non_negative_decimal(
+            raw_rate,
+            field_name="rate_per_unit",
+        )
+        quantity = _to_positive_decimal(
+            raw_qty,
+            field_name="quantity",
+            max_value=MAX_QUANTITY,
+        )
+        unit = (raw_unit or "").strip()[:40]
+        base_amount = (quantity * rate_per_unit).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+        if base_amount > MAX_AMOUNT:
+            raise _validation_error(
+                f"Base shared cost cannot exceed {MAX_AMOUNT}.",
+                code="VALUE_TOO_LARGE",
+                field="base_amount",
+            )
+        return {
+            "pricing_method": pricing_method,
+            "rate_per_unit": rate_per_unit,
+            "chargeable_days": None,
+            "quantity": quantity,
+            "unit": unit,
+            "base_amount": base_amount,
+        }
+
+    raise _validation_error(
+        f"Unsupported pricing_method: {pricing_method}.",
+        code="INVALID_PRICING_METHOD",
+        field="pricing_method",
     )
 
 
@@ -5649,29 +5863,29 @@ def create_shared_cost(
             field="title",
         )
 
-    raw_base = (
-        payload.get("base_amount")
-        if payload.get("base_amount") is not None
-        else payload.get("total_amount")
-    )
-    base_amount = _to_non_negative_decimal(
-        raw_base,
-        field_name="base_amount",
-    )
-    calc = _compute_shared_cost_amounts(
-        base_amount=base_amount,
-        raw_fields=payload.get("custom_fields"),
-        raw_values=payload.get("custom_field_values"),
-    )
     prod_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
         schedule,
         payload,
         user=user,
     )
-    day_allocations = _validate_shared_cost_days_and_amounts(
+    alloc_method, days, amount_by_day_id = _resolve_shared_cost_days_and_raw_allocs(
         schedule,
         payload,
+    )
+    pricing = _resolve_shared_cost_pricing_and_base(
+        payload,
+        day_count=len(days),
+    )
+    calc = _compute_shared_cost_amounts(
+        base_amount=pricing["base_amount"],
+        raw_fields=payload.get("custom_fields"),
+        raw_values=payload.get("custom_field_values"),
+    )
+    day_allocations = _finalize_shared_cost_allocations(
+        alloc_method,
+        days,
+        amount_by_day_id,
         calc["total_amount"],
     )
 
@@ -5681,16 +5895,18 @@ def create_shared_cost(
         subcategory_template=subcat_tmpl,
         custom_subcategory=custom_subcat,
         title=title,
+        pricing_method=pricing["pricing_method"],
+        rate_per_unit=pricing["rate_per_unit"],
+        chargeable_days=pricing["chargeable_days"],
+        quantity=pricing["quantity"],
+        unit=pricing["unit"],
         base_amount=calc["base_amount"],
         additions_total=calc["additions_total"],
         deductions_total=calc["deductions_total"],
         total_amount=calc["total_amount"],
         custom_fields=calc["custom_fields"],
         custom_field_values=calc["custom_field_values"],
-        allocation_method=payload.get(
-            "allocation_method",
-            ScheduleSharedCost.AllocationMethod.EQUAL_SPLIT,
-        ),
+        allocation_method=alloc_method,
         notes=(payload.get("notes") or "").strip(),
         created_by=user,
     )
@@ -5752,43 +5968,6 @@ def update_shared_cost(
 
     prev_shared_snapshot = _build_shared_cost_breakdown_snapshot(shared_cost)
 
-    if "base_amount" in payload:
-        raw_base = payload["base_amount"]
-    elif "total_amount" in payload:
-        raw_base = payload["total_amount"]
-    else:
-        raw_base = shared_cost.base_amount
-
-    base_amount = _to_non_negative_decimal(
-        raw_base,
-        field_name="base_amount",
-    )
-    raw_fields = (
-        payload["custom_fields"]
-        if "custom_fields" in payload
-        else list(shared_cost.custom_fields or [])
-    )
-    if "custom_field_values" in payload:
-        raw_values = payload["custom_field_values"]
-    else:
-        allowed_keys = {
-            f.get("key")
-            for f in (raw_fields if isinstance(raw_fields, list) else [])
-            if isinstance(f, dict) and f.get("key")
-        }
-        raw_values = {
-            k: v
-            for k, v in (shared_cost.custom_field_values or {}).items()
-            if k in allowed_keys
-        }
-
-    calc = _compute_shared_cost_amounts(
-        base_amount=base_amount,
-        raw_fields=raw_fields,
-        raw_values=raw_values,
-    )
-    total_amount = calc["total_amount"]
-
     prod_dept, subcat_tmpl, custom_subcat = _resolve_shared_cost_targets(
         production,
         schedule,
@@ -5818,9 +5997,45 @@ def update_shared_cost(
             for a in existing_allocs
         ]
 
-    day_allocations = _validate_shared_cost_days_and_amounts(
+    alloc_method, days, amount_by_day_id = _resolve_shared_cost_days_and_raw_allocs(
         schedule,
         merged_payload,
+    )
+    pricing = _resolve_shared_cost_pricing_and_base(
+        payload,
+        day_count=len(days),
+        existing=shared_cost,
+    )
+
+    raw_fields = (
+        payload["custom_fields"]
+        if "custom_fields" in payload
+        else list(shared_cost.custom_fields or [])
+    )
+    if "custom_field_values" in payload:
+        raw_values = payload["custom_field_values"]
+    else:
+        allowed_keys = {
+            f.get("key")
+            for f in (raw_fields if isinstance(raw_fields, list) else [])
+            if isinstance(f, dict) and f.get("key")
+        }
+        raw_values = {
+            k: v
+            for k, v in (shared_cost.custom_field_values or {}).items()
+            if k in allowed_keys
+        }
+
+    calc = _compute_shared_cost_amounts(
+        base_amount=pricing["base_amount"],
+        raw_fields=raw_fields,
+        raw_values=raw_values,
+    )
+    total_amount = calc["total_amount"]
+    day_allocations = _finalize_shared_cost_allocations(
+        alloc_method,
+        days,
+        amount_by_day_id,
         total_amount,
     )
     target_day_ids = {day.id for day, _ in day_allocations}
@@ -5851,6 +6066,11 @@ def update_shared_cost(
             old_alloc.save(update_fields=["allocated_amount"])
 
     shared_cost.title = title
+    shared_cost.pricing_method = pricing["pricing_method"]
+    shared_cost.rate_per_unit = pricing["rate_per_unit"]
+    shared_cost.chargeable_days = pricing["chargeable_days"]
+    shared_cost.quantity = pricing["quantity"]
+    shared_cost.unit = pricing["unit"]
     shared_cost.base_amount = calc["base_amount"]
     shared_cost.additions_total = calc["additions_total"]
     shared_cost.deductions_total = calc["deductions_total"]
@@ -5860,7 +6080,7 @@ def update_shared_cost(
     shared_cost.production_department = prod_dept
     shared_cost.subcategory_template = subcat_tmpl
     shared_cost.custom_subcategory = custom_subcat
-    shared_cost.allocation_method = merged_payload["allocation_method"]
+    shared_cost.allocation_method = alloc_method
     if "notes" in payload:
         shared_cost.notes = (payload["notes"] or "").strip()
     shared_cost.save()

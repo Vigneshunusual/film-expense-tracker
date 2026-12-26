@@ -986,6 +986,39 @@ class SharedCostCreateSerializer(
         allow_blank=True,
         trim_whitespace=True,
     )
+    pricing_method = serializers.ChoiceField(
+        choices=ScheduleSharedCost.PricingMethod.choices,
+        default=ScheduleSharedCost.PricingMethod.TOTAL_PACKAGE,
+        required=False,
+    )
+    rate_per_unit = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    chargeable_days = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
+    unit = serializers.CharField(
+        max_length=40,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=True,
+    )
     base_amount = serializers.DecimalField(
         max_digits=18,
         decimal_places=2,
@@ -1018,7 +1051,44 @@ class SharedCostCreateSerializer(
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        if attrs.get("base_amount") is None and attrs.get("total_amount") is None:
+        pricing_method = attrs.get(
+            "pricing_method", ScheduleSharedCost.PricingMethod.TOTAL_PACKAGE
+        )
+        if pricing_method == ScheduleSharedCost.PricingMethod.PER_SHOOTING_DAY:
+            if attrs.get("rate_per_unit") is None:
+                raise serializers.ValidationError(
+                    {
+                        "rate_per_unit": [
+                            "Rate per shooting day is required when pricing_method is PER_SHOOTING_DAY."
+                        ]
+                    },
+                    code="RATE_REQUIRED",
+                )
+        elif pricing_method == ScheduleSharedCost.PricingMethod.PER_RENTAL_DAY:
+            errors = {}
+            if attrs.get("rate_per_unit") is None:
+                errors["rate_per_unit"] = [
+                    "Rate per rental day is required when pricing_method is PER_RENTAL_DAY."
+                ]
+            if attrs.get("chargeable_days") is None:
+                errors["chargeable_days"] = [
+                    "Chargeable days are required when pricing_method is PER_RENTAL_DAY."
+                ]
+            if errors:
+                raise serializers.ValidationError(errors, code="RENTAL_FIELDS_REQUIRED")
+        elif pricing_method == ScheduleSharedCost.PricingMethod.QUANTITY_RATE:
+            errors = {}
+            if attrs.get("quantity") is None:
+                errors["quantity"] = [
+                    "Quantity is required when pricing_method is QUANTITY_RATE."
+                ]
+            if attrs.get("rate_per_unit") is None:
+                errors["rate_per_unit"] = [
+                    "Rate per unit is required when pricing_method is QUANTITY_RATE."
+                ]
+            if errors:
+                raise serializers.ValidationError(errors, code="QUANTITY_RATE_FIELDS_REQUIRED")
+        elif attrs.get("base_amount") is None and attrs.get("total_amount") is None:
             raise serializers.ValidationError(
                 {"base_amount": ["Provide base_amount or total_amount."]},
                 code="AMOUNT_REQUIRED",
@@ -1048,6 +1118,37 @@ class SharedCostUpdateSerializer(
     custom_subcategory_id = serializers.IntegerField(required=False, allow_null=True)
     custom_subcategory_name = serializers.CharField(
         max_length=150,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
+    pricing_method = serializers.ChoiceField(
+        choices=ScheduleSharedCost.PricingMethod.choices,
+        required=False,
+    )
+    rate_per_unit = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    chargeable_days = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
+    unit = serializers.CharField(
+        max_length=40,
         required=False,
         allow_blank=True,
         trim_whitespace=True,
@@ -1102,6 +1203,23 @@ class SharedCostOutputSerializer(serializers.Serializer):
     custom_subcategory_id = serializers.IntegerField(allow_null=True)
     custom_subcategory_name = serializers.CharField(allow_blank=True)
     subcategory_name = serializers.CharField()
+    pricing_method = serializers.CharField()
+    rate_per_unit = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        allow_null=True,
+    )
+    chargeable_days = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        allow_null=True,
+    )
+    unit = serializers.CharField(allow_blank=True)
     base_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
     additions_total = serializers.DecimalField(max_digits=18, decimal_places=2)
     deductions_total = serializers.DecimalField(max_digits=18, decimal_places=2)

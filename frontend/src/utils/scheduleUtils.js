@@ -392,23 +392,115 @@ export function computeEstimateItemPreview({
   };
 }
 
+export const SHARED_COST_PRICING_METHOD_OPTIONS = [
+  {
+    value: "TOTAL_PACKAGE",
+    label: "Total Package Amount",
+    shortLabel: "Package",
+    description: "Enter one complete package amount across the selected days.",
+  },
+  {
+    value: "PER_SHOOTING_DAY",
+    label: "Per Shooting Day",
+    shortLabel: "Per Shooting Day",
+    description: "Daily rate × count of selected active shooting days.",
+  },
+  {
+    value: "PER_RENTAL_DAY",
+    label: "Per Rental Day",
+    shortLabel: "Per Rental Day",
+    description: "Rental day rate × actual chargeable rental/travel days.",
+  },
+  {
+    value: "QUANTITY_RATE",
+    label: "Quantity × Rate",
+    shortLabel: "Qty × Rate",
+    description: "Number of units (e.g., walkies, generators, hours) × rate.",
+  },
+];
+
+export function formatSharedCostPricingSummary(sharedCost) {
+  const method = sharedCost?.pricing_method || "TOTAL_PACKAGE";
+  if (method === "PER_SHOOTING_DAY") {
+    const rate = sharedCost?.rate_per_unit;
+    const count = Array.isArray(sharedCost?.allocations)
+      ? sharedCost.allocations.length
+      : 0;
+    if (rate != null && count > 0) {
+      return `${formatScheduleInr(rate)} × ${count} shooting ${count === 1 ? "day" : "days"}`;
+    }
+    return "Per Shooting Day";
+  }
+  if (method === "PER_RENTAL_DAY") {
+    const rate = sharedCost?.rate_per_unit;
+    const days = sharedCost?.chargeable_days;
+    if (rate != null && days != null) {
+      const numDays = Number(days);
+      const dayLabel = Number.isInteger(numDays) ? String(numDays) : String(days);
+      return `${dayLabel} rental ${numDays === 1 ? "day" : "days"} × ${formatScheduleInr(rate)}`;
+    }
+    return "Per Rental Day";
+  }
+  if (method === "QUANTITY_RATE") {
+    const qty = sharedCost?.quantity;
+    const rate = sharedCost?.rate_per_unit;
+    const unit = (sharedCost?.unit || "").trim();
+    if (qty != null && rate != null) {
+      const numQty = Number(qty);
+      const qtyLabel = Number.isInteger(numQty) ? String(numQty) : String(qty);
+      return `${qtyLabel}${unit ? ` ${unit}` : " units"} × ${formatScheduleInr(rate)}`;
+    }
+    return "Quantity × Rate";
+  }
+  return "Total Package";
+}
+
 /**
- * Compute client-side preview for a Multi-Day Shared Cost with custom fields.
+ * Compute client-side preview for a Multi-Day Shared Cost with 4 pricing methods and custom fields.
  * Backend remains authoritative for final calculation and allocation slicing.
  */
 export function computeSharedCostPreview({
+  pricingMethod = "TOTAL_PACKAGE",
   baseAmount = 0,
+  ratePerUnit = 0,
+  selectedShootingDaysCount = 0,
+  chargeableDays = 0,
+  quantity = 0,
   customFields = [],
   customFieldValues = {},
 }) {
+  const toNonNeg = (value) => {
+    const parsed = Number(value || 0);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  };
+
+  let effectiveBase;
+  if (pricingMethod === "PER_SHOOTING_DAY") {
+    const safeRate = toNonNeg(ratePerUnit);
+    const safeDays = Math.max(
+      0,
+      Math.trunc(Number(selectedShootingDaysCount) || 0)
+    );
+    effectiveBase = safeRate * safeDays;
+  } else if (pricingMethod === "PER_RENTAL_DAY") {
+    effectiveBase = toNonNeg(ratePerUnit) * toNonNeg(chargeableDays);
+  } else if (pricingMethod === "QUANTITY_RATE") {
+    effectiveBase = toNonNeg(quantity) * toNonNeg(ratePerUnit);
+  } else {
+    effectiveBase = toNonNeg(baseAmount);
+  }
+
+  effectiveBase = Math.round((effectiveBase + Number.EPSILON) * 100) / 100;
+
   const result = computeEstimateItemPreview({
     calculationMode: "FIXED",
-    fixedAmount: baseAmount,
+    fixedAmount: effectiveBase,
     customFields,
     customFieldValues,
   });
 
   return {
+    pricingMethod,
     baseAmount: result.baseAmount,
     additionsTotal: result.customAdditions,
     deductionsTotal: result.customDeductions,

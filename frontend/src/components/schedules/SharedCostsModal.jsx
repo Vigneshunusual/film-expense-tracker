@@ -23,6 +23,8 @@ import {
   computeSharedCostPreview,
   CUSTOM_FIELD_EFFECT_OPTIONS,
   formatScheduleInr,
+  formatSharedCostPricingSummary,
+  SHARED_COST_PRICING_METHOD_OPTIONS,
 } from "../../utils/scheduleUtils";
 import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
 
@@ -64,6 +66,16 @@ function isValidAmount(value) {
   return Number.isFinite(amount) && amount >= 0;
 }
 
+function isPositiveNumber(value) {
+  if (value === "" || value === null || value === undefined) {
+    return false;
+  }
+
+  const num = Number(value);
+
+  return Number.isFinite(num) && num > 0;
+}
+
 function toPaise(value) {
   return Math.round(Number(value) * 100);
 }
@@ -100,7 +112,12 @@ function SharedCostsModalInner({
   const [subcatTemplateId, setSubcatTemplateId] = useState("");
   const [customSubcatName, setCustomSubcatName] = useState("");
 
+  const [pricingMethod, setPricingMethod] = useState("TOTAL_PACKAGE");
   const [baseAmount, setBaseAmount] = useState("0");
+  const [ratePerUnit, setRatePerUnit] = useState("0");
+  const [chargeableDays, setChargeableDays] = useState("1");
+  const [quantity, setQuantity] = useState("1");
+  const [unit, setUnit] = useState("");
   const [customFields, setCustomFields] = useState([]);
   const [customFieldValues, setCustomFieldValues] = useState({});
   const [showAddFieldForm, setShowAddFieldForm] = useState(false);
@@ -246,7 +263,12 @@ function SharedCostsModalInner({
     setSelectedDeptKey("");
     setSubcatTemplateId("");
     setCustomSubcatName("");
+    setPricingMethod("TOTAL_PACKAGE");
     setBaseAmount("0");
+    setRatePerUnit("0");
+    setChargeableDays("1");
+    setQuantity("1");
+    setUnit("");
     setCustomFields([]);
     setCustomFieldValues({});
     setShowAddFieldForm(false);
@@ -317,9 +339,26 @@ function SharedCostsModalInner({
       sharedCost.custom_subcategory_name || ""
     );
 
+    const savedPricingMethod =
+      sharedCost.pricing_method || "TOTAL_PACKAGE";
+    setPricingMethod(savedPricingMethod);
     setBaseAmount(
       String(sharedCost.base_amount ?? sharedCost.total_amount ?? "0")
     );
+    setRatePerUnit(
+      sharedCost.rate_per_unit != null
+        ? String(sharedCost.rate_per_unit)
+        : "0"
+    );
+    setChargeableDays(
+      sharedCost.chargeable_days != null
+        ? String(sharedCost.chargeable_days)
+        : "1"
+    );
+    setQuantity(
+      sharedCost.quantity != null ? String(sharedCost.quantity) : "1"
+    );
+    setUnit(sharedCost.unit || "");
 
     const loadedFields = Array.isArray(sharedCost.custom_fields)
       ? sharedCost.custom_fields
@@ -390,14 +429,38 @@ function SharedCostsModalInner({
   // LIVE FINANCIAL PREVIEW & ALLOCATION CHECK
   // =========================================
 
+  const selectedDayCount = selectedDayIds.length;
+
   const sharedPreview = useMemo(
     () =>
       computeSharedCostPreview({
+        pricingMethod,
         baseAmount,
+        ratePerUnit,
+        selectedShootingDaysCount: selectedDayCount,
+        chargeableDays,
+        quantity,
         customFields,
         customFieldValues,
       }),
-    [baseAmount, customFields, customFieldValues]
+    [
+      pricingMethod,
+      baseAmount,
+      ratePerUnit,
+      selectedDayCount,
+      chargeableDays,
+      quantity,
+      customFields,
+      customFieldValues,
+    ]
+  );
+
+  const selectedPricingOption = useMemo(
+    () =>
+      SHARED_COST_PRICING_METHOD_OPTIONS.find(
+        (option) => option.value === pricingMethod
+      ) || SHARED_COST_PRICING_METHOD_OPTIONS[0],
+    [pricingMethod]
   );
 
   const customAllocSumPaise = selectedDayIds.reduce(
@@ -510,11 +573,39 @@ function SharedCostsModalInner({
     }
 
     // -----------------------------------------
-    // Amount & custom fields validation
+    // Pricing & custom fields validation
     // -----------------------------------------
 
-    if (!isValidAmount(baseAmount)) {
-      setFormError("Enter a valid non-negative base amount.");
+    if (pricingMethod === "TOTAL_PACKAGE") {
+      if (!isValidAmount(baseAmount)) {
+        setFormError("Enter a valid non-negative base amount.");
+        return;
+      }
+    } else if (pricingMethod === "PER_SHOOTING_DAY") {
+      if (!isValidAmount(ratePerUnit)) {
+        setFormError("Enter a valid non-negative rate per shooting day.");
+        return;
+      }
+    } else if (pricingMethod === "PER_RENTAL_DAY") {
+      if (!isPositiveNumber(chargeableDays)) {
+        setFormError("Chargeable rental days must be greater than zero.");
+        return;
+      }
+      if (!isValidAmount(ratePerUnit)) {
+        setFormError("Enter a valid non-negative rate per rental day.");
+        return;
+      }
+    } else if (pricingMethod === "QUANTITY_RATE") {
+      if (!isPositiveNumber(quantity)) {
+        setFormError("Quantity must be greater than zero.");
+        return;
+      }
+      if (!isValidAmount(ratePerUnit)) {
+        setFormError("Enter a valid non-negative rate per unit.");
+        return;
+      }
+    } else {
+      setFormError("Select a valid pricing method.");
       return;
     }
 
@@ -629,7 +720,29 @@ function SharedCostsModalInner({
               selectedDept.department_template_id,
           }),
 
-      base_amount: formatAmountInput(baseAmount),
+      pricing_method: pricingMethod,
+
+      ...(pricingMethod === "TOTAL_PACKAGE"
+        ? {
+            base_amount: formatAmountInput(baseAmount),
+          }
+        : pricingMethod === "PER_SHOOTING_DAY"
+          ? {
+              rate_per_unit: formatAmountInput(ratePerUnit),
+              base_amount: formatAmountInput(sharedPreview.baseAmount),
+            }
+          : pricingMethod === "PER_RENTAL_DAY"
+            ? {
+                chargeable_days: Number(chargeableDays).toFixed(2),
+                rate_per_unit: formatAmountInput(ratePerUnit),
+                base_amount: formatAmountInput(sharedPreview.baseAmount),
+              }
+            : {
+                unit: unit.trim(),
+                quantity: Number(quantity).toFixed(2),
+                rate_per_unit: formatAmountInput(ratePerUnit),
+                base_amount: formatAmountInput(sharedPreview.baseAmount),
+              }),
 
       total_amount: formatAmountInput(sharedPreview.finalAmount),
 
@@ -893,57 +1006,297 @@ function SharedCostsModalInner({
                 </button>
               </div>
 
-              {/* Title and Total */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="shared-cost-title"
-                    className="block text-xs font-semibold text-foreground"
-                  >
-                    Title{" "}
-                    <span className="text-destructive">*</span>
-                  </label>
+              {/* Title */}
+              <div>
+                <label
+                  htmlFor="shared-cost-title"
+                  className="block text-xs font-semibold text-foreground"
+                >
+                  Title{" "}
+                  <span className="text-destructive">*</span>
+                </label>
 
-                  <input
-                    id="shared-cost-title"
-                    type="text"
-                    maxLength={200}
-                    required
-                    disabled={busy}
-                    value={title}
-                    onChange={(event) => {
-                      setTitle(event.target.value);
-                      setFormError("");
-                    }}
-                    placeholder="e.g., Generator 3-Day Package"
-                    className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
-                  />
+                <input
+                  id="shared-cost-title"
+                  type="text"
+                  maxLength={200}
+                  required
+                  disabled={busy}
+                  value={title}
+                  onChange={(event) => {
+                    setTitle(event.target.value);
+                    setFormError("");
+                  }}
+                  placeholder="e.g., Camera Package / Generator / Walkie Fleet"
+                  className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              {/* Pricing Method & Base Calculation */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-background/80 p-3.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    Pricing Method
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {selectedPricingOption.description}
+                  </span>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="shared-cost-total"
-                    className="block text-xs font-semibold text-foreground"
-                  >
-                    Base Amount (₹){" "}
-                    <span className="text-destructive">*</span>
-                  </label>
-
-                  <input
-                    id="shared-cost-total"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    disabled={busy}
-                    value={baseAmount}
-                    onChange={(event) => {
-                      setBaseAmount(event.target.value);
-                      setFormError("");
-                    }}
-                    className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
-                  />
+                <div
+                  role="tablist"
+                  aria-label="Shared cost pricing method"
+                  className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+                >
+                  {SHARED_COST_PRICING_METHOD_OPTIONS.map((option) => {
+                    const active = pricingMethod === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        disabled={busy}
+                        onClick={() => {
+                          setPricingMethod(option.value);
+                          setFormError("");
+                        }}
+                        className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                          active
+                            ? "border-blue-600 bg-blue-600/12 text-blue-700 dark:border-blue-500 dark:bg-blue-500/20 dark:text-blue-300"
+                            : "border-border bg-background text-muted-foreground hover:border-slate-400 hover:text-foreground"
+                        }`}
+                      >
+                        {option.shortLabel}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {pricingMethod === "TOTAL_PACKAGE" && (
+                  <div>
+                    <label
+                      htmlFor="shared-cost-total"
+                      className="block text-xs font-semibold text-foreground"
+                    >
+                      Base Package Amount (₹){" "}
+                      <span className="text-destructive">*</span>
+                    </label>
+
+                    <input
+                      id="shared-cost-total"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      disabled={busy}
+                      value={baseAmount}
+                      onChange={(event) => {
+                        setBaseAmount(event.target.value);
+                        setFormError("");
+                      }}
+                      className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                    />
+                  </div>
+                )}
+
+                {pricingMethod === "PER_SHOOTING_DAY" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor="shared-cost-shooting-rate"
+                        className="block text-xs font-semibold text-foreground"
+                      >
+                        Rate Per Shooting Day (₹){" "}
+                        <span className="text-destructive">*</span>
+                      </label>
+                      <input
+                        id="shared-cost-shooting-rate"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        disabled={busy}
+                        value={ratePerUnit}
+                        onChange={(event) => {
+                          setRatePerUnit(event.target.value);
+                          setFormError("");
+                        }}
+                        className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                      />
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-foreground">
+                        Selected Shooting Days
+                      </span>
+                      <div className="mt-1 flex h-9 items-center rounded-xl border border-border bg-muted/40 px-3 text-sm font-medium tabular-nums text-foreground">
+                        {selectedDayCount} {selectedDayCount === 1 ? "day" : "days"}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-foreground">
+                        Calculated Base Amount
+                      </span>
+                      <div className="mt-1 flex h-9 items-center rounded-xl border border-blue-500/25 bg-blue-500/[0.06] px-3 text-sm font-bold tabular-nums text-blue-700 dark:text-blue-300">
+                        {formatScheduleInr(sharedPreview.baseAmount)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {pricingMethod === "PER_RENTAL_DAY" && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label
+                          htmlFor="shared-cost-rental-days"
+                          className="block text-xs font-semibold text-foreground"
+                        >
+                          Chargeable Rental Days{" "}
+                          <span className="text-destructive">*</span>
+                        </label>
+                        <input
+                          id="shared-cost-rental-days"
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max="10000"
+                          required
+                          disabled={busy}
+                          value={chargeableDays}
+                          onChange={(event) => {
+                            setChargeableDays(event.target.value);
+                            setFormError("");
+                          }}
+                          placeholder="e.g., 6 or 8.5"
+                          className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="shared-cost-rental-rate"
+                          className="block text-xs font-semibold text-foreground"
+                        >
+                          Rate Per Rental Day (₹){" "}
+                          <span className="text-destructive">*</span>
+                        </label>
+                        <input
+                          id="shared-cost-rental-rate"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          disabled={busy}
+                          value={ratePerUnit}
+                          onChange={(event) => {
+                            setRatePerUnit(event.target.value);
+                            setFormError("");
+                          }}
+                          className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                        />
+                      </div>
+
+                      <div>
+                        <span className="block text-xs font-semibold text-foreground">
+                          Calculated Base Amount
+                        </span>
+                        <div className="mt-1 flex h-9 items-center rounded-xl border border-blue-500/25 bg-blue-500/[0.06] px-3 text-sm font-bold tabular-nums text-blue-700 dark:text-blue-300">
+                          {formatScheduleInr(sharedPreview.baseAmount)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-muted-foreground">
+                      Includes agreed rental, off, and travel days (e.g., 0.5 + 7 + 0.5 = 8 days), independent of selected shooting days below.
+                    </p>
+                  </div>
+                )}
+
+                {pricingMethod === "QUANTITY_RATE" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <div>
+                      <label
+                        htmlFor="shared-cost-unit"
+                        className="block text-xs font-semibold text-foreground"
+                      >
+                        Unit (Optional)
+                      </label>
+                      <input
+                        id="shared-cost-unit"
+                        type="text"
+                        maxLength={40}
+                        disabled={busy}
+                        value={unit}
+                        onChange={(event) => {
+                          setUnit(event.target.value);
+                          setFormError("");
+                        }}
+                        placeholder="e.g., Walkies / Hrs"
+                        className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="shared-cost-quantity"
+                        className="block text-xs font-semibold text-foreground"
+                      >
+                        Quantity{" "}
+                        <span className="text-destructive">*</span>
+                      </label>
+                      <input
+                        id="shared-cost-quantity"
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        required
+                        disabled={busy}
+                        value={quantity}
+                        onChange={(event) => {
+                          setQuantity(event.target.value);
+                          setFormError("");
+                        }}
+                        className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="shared-cost-qty-rate"
+                        className="block text-xs font-semibold text-foreground"
+                      >
+                        Rate Per Unit (₹){" "}
+                        <span className="text-destructive">*</span>
+                      </label>
+                      <input
+                        id="shared-cost-qty-rate"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        disabled={busy}
+                        value={ratePerUnit}
+                        onChange={(event) => {
+                          setRatePerUnit(event.target.value);
+                          setFormError("");
+                        }}
+                        className="mt-1 h-9 w-full rounded-xl border border-input bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                      />
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-foreground">
+                        Calculated Base Amount
+                      </span>
+                      <div className="mt-1 flex h-9 items-center rounded-xl border border-blue-500/25 bg-blue-500/[0.06] px-3 text-sm font-bold tabular-nums text-blue-700 dark:text-blue-300">
+                        {formatScheduleInr(sharedPreview.baseAmount)}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Department, Subcategory and Split Method */}
@@ -1552,9 +1905,14 @@ function SharedCostsModalInner({
                       {/* Cost Header */}
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <h4 className="font-semibold text-foreground">
-                            {sharedCost.title}
-                          </h4>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="font-semibold text-foreground">
+                              {sharedCost.title}
+                            </h4>
+                            <span className="rounded-md border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                              {formatSharedCostPricingSummary(sharedCost)}
+                            </span>
+                          </div>
 
                           <p className="text-xs text-muted-foreground">
                             {sharedCost.department_name} ›{" "}

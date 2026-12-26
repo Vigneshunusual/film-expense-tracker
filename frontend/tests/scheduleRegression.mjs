@@ -434,4 +434,101 @@ assert.match(sharedModalSource, /Custom Fields/);
 assert.match(sharedModalSource, /Final Shared Cost Preview/);
 assert.match(sharedModalSource, /sharedPreview\.isNegativeTotal/);
 
+// 19. Shared Cost 4 Pricing Methods (Package, Per Shooting Day, Per Rental Day, Qty × Rate)
+const {
+  SHARED_COST_PRICING_METHOD_OPTIONS,
+  formatSharedCostPricingSummary,
+} = await import("../src/utils/scheduleUtils.js");
+
+assert.deepEqual(
+  SHARED_COST_PRICING_METHOD_OPTIONS.map((o) => o.value),
+  ["TOTAL_PACKAGE", "PER_SHOOTING_DAY", "PER_RENTAL_DAY", "QUANTITY_RATE"]
+);
+
+// 19A. PER_SHOOTING_DAY: ₹10,000 × 5 days + 1,000 - 500 = 50,500; day count change to 3 days -> 30,500
+const scShoot5 = computeSharedCostPreview({
+  pricingMethod: "PER_SHOOTING_DAY",
+  ratePerUnit: "10000",
+  selectedShootingDaysCount: 5,
+  customFields: [
+    { key: "cf_add", label: "Transport", effect: "ADDITIVE" },
+    { key: "cf_disc", label: "Discount", effect: "DEDUCTION" },
+  ],
+  customFieldValues: { cf_add: "1000", cf_disc: "500" },
+});
+assert.equal(scShoot5.baseAmount, 50000);
+assert.equal(scShoot5.finalAmount, 50500);
+
+const scShoot3 = computeSharedCostPreview({
+  pricingMethod: "PER_SHOOTING_DAY",
+  ratePerUnit: "10000",
+  selectedShootingDaysCount: 3,
+  customFields: [
+    { key: "cf_add", label: "Transport", effect: "ADDITIVE" },
+    { key: "cf_disc", label: "Discount", effect: "DEDUCTION" },
+  ],
+  customFieldValues: { cf_add: "1000", cf_disc: "500" },
+});
+assert.equal(scShoot3.baseAmount, 30000);
+assert.equal(scShoot3.finalAmount, 30500);
+
+// 19B. PER_RENTAL_DAY: 8.5 chargeable rental days × ₹5,000 (independent of 3 shoot days) = ₹42,500
+const scRentalFrac = computeSharedCostPreview({
+  pricingMethod: "PER_RENTAL_DAY",
+  chargeableDays: "8.5",
+  ratePerUnit: "5000",
+  selectedShootingDaysCount: 3,
+  customFields: [{ key: "cf_t", label: "Travel", effect: "ADDITIVE" }],
+  customFieldValues: { cf_t: "1500" },
+});
+assert.equal(scRentalFrac.baseAmount, 42500);
+assert.equal(scRentalFrac.finalAmount, 44000);
+
+// 19C. QUANTITY_RATE: 12.5 units × ₹400 + 500 = 5,500
+const scQtyRate = computeSharedCostPreview({
+  pricingMethod: "QUANTITY_RATE",
+  quantity: "12.5",
+  ratePerUnit: "400",
+  customFields: [{ key: "cf_b", label: "Batteries", effect: "ADDITIVE" }],
+  customFieldValues: { cf_b: "500" },
+});
+assert.equal(scQtyRate.baseAmount, 5000);
+assert.equal(scQtyRate.finalAmount, 5500);
+
+// 19D. Negative check under PER_RENTAL_DAY
+const scRentalNeg = computeSharedCostPreview({
+  pricingMethod: "PER_RENTAL_DAY",
+  chargeableDays: "2",
+  ratePerUnit: "1000",
+  customFields: [{ key: "cf_d", label: "Discount", effect: "DEDUCTION" }],
+  customFieldValues: { cf_d: "2500" },
+});
+assert.equal(scRentalNeg.finalAmount, -500);
+assert.equal(scRentalNeg.isNegativeTotal, true);
+
+// 19E. Formatting summaries & modal assertions
+assert.match(
+  formatSharedCostPricingSummary({
+    pricing_method: "PER_RENTAL_DAY",
+    chargeable_days: "8.50",
+    rate_per_unit: "5000.00",
+  }),
+  /8\.5 rental days/
+);
+assert.match(
+  formatSharedCostPricingSummary({
+    pricing_method: "QUANTITY_RATE",
+    quantity: "12.00",
+    unit: "Walkie Sets",
+    rate_per_unit: "350.00",
+  }),
+  /12 Walkie Sets/
+);
+assert.match(sharedModalSource, /SHARED_COST_PRICING_METHOD_OPTIONS/);
+assert.match(sharedModalSource, /formatSharedCostPricingSummary/);
+assert.match(sharedModalSource, /Pricing Method/);
+assert.match(sharedModalSource, /Chargeable Rental Days/);
+assert.match(sharedModalSource, /Rate Per Shooting Day/);
+assert.doesNotMatch(sharedModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

@@ -1046,6 +1046,12 @@ class ScheduleSharedCost(models.Model):
         EQUAL_SPLIT = "EQUAL_SPLIT", "Equal Split"
         CUSTOM = "CUSTOM", "Custom Allocation"
 
+    class PricingMethod(models.TextChoices):
+        TOTAL_PACKAGE = "TOTAL_PACKAGE", "Total Package Amount"
+        PER_SHOOTING_DAY = "PER_SHOOTING_DAY", "Per Shooting Day"
+        PER_RENTAL_DAY = "PER_RENTAL_DAY", "Per Rental Day"
+        QUANTITY_RATE = "QUANTITY_RATE", "Quantity × Rate"
+
     schedule = models.ForeignKey(
         Schedule,
         on_delete=models.CASCADE,
@@ -1072,6 +1078,30 @@ class ScheduleSharedCost(models.Model):
         related_name="schedule_shared_costs",
     )
     title = models.CharField(max_length=200)
+    pricing_method = models.CharField(
+        max_length=25,
+        choices=PricingMethod.choices,
+        default=PricingMethod.TOTAL_PACKAGE,
+    )
+    rate_per_unit = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    chargeable_days = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    unit = models.CharField(max_length=40, blank=True, default="")
     base_amount = models.DecimalField(
         max_digits=18,
         decimal_places=2,
@@ -1121,6 +1151,18 @@ class ScheduleSharedCost(models.Model):
                     )
                 ),
                 name="sched_shared_cost_single_subcat",
+            ),
+            models.CheckConstraint(
+                condition=Q(rate_per_unit__isnull=True) | Q(rate_per_unit__gte=0),
+                name="sched_shared_cost_rate_per_unit_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=Q(chargeable_days__isnull=True) | Q(chargeable_days__gt=0),
+                name="sched_shared_cost_chargeable_days_positive",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity__isnull=True) | Q(quantity__gt=0),
+                name="sched_shared_cost_quantity_positive",
             ),
             models.CheckConstraint(
                 condition=Q(base_amount__gte=0),
@@ -1200,6 +1242,57 @@ class ScheduleSharedCost(models.Model):
                     )
                 })
 
+        self.unit = (self.unit or "").strip()
+
+        if self.rate_per_unit is not None and self.rate_per_unit < 0:
+            raise ValidationError({
+                "rate_per_unit": "Rate per unit cannot be negative."
+            })
+
+        if self.chargeable_days is not None and self.chargeable_days <= 0:
+            raise ValidationError({
+                "chargeable_days": "Chargeable days must be greater than zero."
+            })
+
+        if self.quantity is not None and self.quantity <= 0:
+            raise ValidationError({
+                "quantity": "Quantity must be greater than zero."
+            })
+
+        if self.pricing_method == self.PricingMethod.PER_SHOOTING_DAY:
+            if self.rate_per_unit is None:
+                raise ValidationError({
+                    "rate_per_unit": (
+                        "Rate per shooting day is required when pricing method is PER_SHOOTING_DAY."
+                    )
+                })
+        elif self.pricing_method == self.PricingMethod.PER_RENTAL_DAY:
+            if self.rate_per_unit is None:
+                raise ValidationError({
+                    "rate_per_unit": (
+                        "Rate per rental day is required when pricing method is PER_RENTAL_DAY."
+                    )
+                })
+            if self.chargeable_days is None:
+                raise ValidationError({
+                    "chargeable_days": (
+                        "Chargeable days are required when pricing method is PER_RENTAL_DAY."
+                    )
+                })
+        elif self.pricing_method == self.PricingMethod.QUANTITY_RATE:
+            if self.rate_per_unit is None:
+                raise ValidationError({
+                    "rate_per_unit": (
+                        "Rate per unit is required when pricing method is QUANTITY_RATE."
+                    )
+                })
+            if self.quantity is None:
+                raise ValidationError({
+                    "quantity": (
+                        "Quantity is required when pricing method is QUANTITY_RATE."
+                    )
+                })
+
         if self.base_amount is not None and self.base_amount < 0:
             raise ValidationError({
                 "base_amount": "Base shared cost cannot be negative."
@@ -1224,6 +1317,7 @@ class ScheduleSharedCost(models.Model):
         if self.title:
             self.title = self.title.strip()
 
+        self.unit = (self.unit or "").strip()
         self.notes = (self.notes or "").strip()
         self.full_clean()
         super().save(*args, **kwargs)
