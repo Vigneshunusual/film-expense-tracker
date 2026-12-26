@@ -10,6 +10,7 @@ from .models import (
     ScheduleEstimateItemComponent,
     ScheduleSharedCost,
     ScheduleSubcategory,
+    ScheduleSubcategoryLayoutType,
     ShootingDay,
     ShootingDayArtist,
     ShootingDayEquipmentRequirement,
@@ -169,6 +170,8 @@ class ScheduleCustomSubcategoryOutputSerializer(serializers.Serializer):
     department_template_id = serializers.IntegerField(allow_null=True, required=False)
     name = serializers.CharField()
     code = serializers.CharField(allow_blank=True)
+    layout_type = serializers.CharField(required=False)
+    effective_layout = serializers.CharField(required=False)
     is_active = serializers.BooleanField(required=False)
     sort_order = serializers.IntegerField()
     created_at = serializers.DateTimeField(required=False)
@@ -192,11 +195,20 @@ class ScheduleCustomSubcategoryCreateSerializer(
         min_value=1,
     )
     name = serializers.CharField(max_length=150, trim_whitespace=True)
+    layout_type = serializers.ChoiceField(
+        choices=ScheduleSubcategoryLayoutType.choices,
+        required=False,
+        default=ScheduleSubcategoryLayoutType.STANDARD,
+    )
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
 
 
 class ScheduleCustomSubcategoryUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, trim_whitespace=True, required=False)
+    layout_type = serializers.ChoiceField(
+        choices=ScheduleSubcategoryLayoutType.choices,
+        required=False,
+    )
     is_active = serializers.BooleanField(required=False)
     sort_order = serializers.IntegerField(min_value=0, required=False)
 
@@ -564,6 +576,10 @@ class DaySubcategoryBulkInputSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         trim_whitespace=True,
+    )
+    layout_type = serializers.ChoiceField(
+        choices=ScheduleSubcategoryLayoutType.choices,
+        required=False,
     )
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
     items = EstimateItemInputSerializer(many=True, required=False, default=list)

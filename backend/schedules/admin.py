@@ -45,11 +45,12 @@ class ScheduleCustomSubcategoryAdmin(admin.ModelAdmin):
         "production_department",
         "name",
         "code",
+        "layout_type",
         "is_active",
         "sort_order",
         "updated_at",
     )
-    list_filter = ("is_active", "production")
+    list_filter = ("is_active", "layout_type", "production")
     search_fields = (
         "name",
         "code",

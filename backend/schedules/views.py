@@ -207,6 +207,7 @@ class ProductionCustomSubcategoryListCreateView(APIView):
                 "department_template_id"
             ),
             name=serializer.validated_data["name"],
+            layout_type=serializer.validated_data.get("layout_type", "STANDARD"),
             sort_order=serializer.validated_data.get("sort_order"),
             user=request.user,
         )
@@ -235,6 +236,7 @@ class ProductionCustomSubcategoryDetailView(APIView):
             custom_subcat_id,
             organization,
             name=serializer.validated_data.get("name"),
+            layout_type=serializer.validated_data.get("layout_type"),
             is_active=serializer.validated_data.get("is_active"),
             sort_order=serializer.validated_data.get("sort_order"),
         )

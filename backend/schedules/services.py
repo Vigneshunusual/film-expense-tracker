@@ -41,6 +41,7 @@ from .models import (
     ScheduleSharedCost,
     ScheduleSharedCostAllocation,
     ScheduleSubcategory,
+    ScheduleSubcategoryLayoutType,
     ScheduleSubcategoryTemplate,
     ShootingDay,
     ShootingDayArtist,
@@ -48,6 +49,7 @@ from .models import (
     ShootingDayEquipmentRequirement,
     ShootingDayLocation,
     ShootingDayScene,
+    resolve_subcategory_layout,
 )
 
 ZERO = Decimal("0.00")
@@ -467,18 +469,21 @@ _RESERVED_SUBCATEGORY_COLUMN_LABELS = frozenset(
 )
 
 
-def infer_subcategory_layout(name="", code="", layout_type="AUTO"):
-    """Resolve effective spreadsheet layout (HIRE vs BATTA) for a subcategory."""
-    if layout_type in {
-        ScheduleSubcategory.LayoutType.HIRE,
-        ScheduleSubcategory.LayoutType.BATTA,
-    }:
-        return layout_type
-    name_lower = (name or "").strip().lower()
-    code_lower = (code or "").strip().lower()
-    if "batta" in name_lower or "batta" in code_lower:
-        return ScheduleSubcategory.LayoutType.BATTA
-    return ScheduleSubcategory.LayoutType.HIRE
+def infer_subcategory_layout(
+    name="",
+    code="",
+    layout_type="AUTO",
+    custom_subcategory_layout=None,
+    is_template=False,
+):
+    """Resolve effective spreadsheet layout (HIRE, BATTA, or STANDARD) for a subcategory."""
+    return resolve_subcategory_layout(
+        layout_type=layout_type,
+        custom_subcategory_layout=custom_subcategory_layout,
+        name=name,
+        code=code,
+        is_template=is_template,
+    )
 
 
 def _generate_custom_field_key(label, existing_keys):
@@ -1116,6 +1121,8 @@ def _serialize_custom_subcategory(custom_subcat):
         "department_template_id": prod_dept.department_template_id,
         "name": custom_subcat.name,
         "code": custom_subcat.code,
+        "layout_type": custom_subcat.layout_type,
+        "effective_layout": custom_subcat.effective_layout,
         "is_active": custom_subcat.is_active,
         "sort_order": custom_subcat.sort_order,
         "created_at": custom_subcat.created_at,
@@ -1186,13 +1193,35 @@ def _ensure_no_builtin_subcategory_collision(production_department, cleaned_name
         )
 
 
+def _normalize_custom_subcategory_layout_choice(layout_type=None):
+    valid_layouts = {
+        ScheduleSubcategoryLayoutType.HIRE,
+        ScheduleSubcategoryLayoutType.BATTA,
+        ScheduleSubcategoryLayoutType.STANDARD,
+        ScheduleSubcategoryLayoutType.AUTO,
+    }
+    if layout_type in valid_layouts:
+        if layout_type == ScheduleSubcategoryLayoutType.AUTO:
+            return ScheduleSubcategoryLayoutType.STANDARD
+        return layout_type
+    if layout_type is not None:
+        raise _validation_error(
+            f"Unsupported layout_type: {layout_type}.",
+            code="INVALID_LAYOUT_TYPE",
+            field="layout_type",
+        )
+    return ScheduleSubcategoryLayoutType.STANDARD
+
+
 def _get_or_create_custom_subcategory_locked(
     production,
     production_department,
     name,
     *,
+    layout_type=None,
     sort_order=None,
     user=None,
+    update_layout_on_reactivate=False,
 ):
     cleaned_name = (name or "").strip()
     if not cleaned_name:
@@ -1203,6 +1232,8 @@ def _get_or_create_custom_subcategory_locked(
         )
 
     _ensure_no_builtin_subcategory_collision(production_department, cleaned_name)
+
+    resolved_layout = _normalize_custom_subcategory_layout_choice(layout_type)
 
     norm = _normalized_name(cleaned_name)
     existing = (
@@ -1220,6 +1251,10 @@ def _get_or_create_custom_subcategory_locked(
         if not existing.is_active:
             existing.is_active = True
             update_fields.append("is_active")
+            if update_layout_on_reactivate and layout_type is not None:
+                if existing.layout_type != resolved_layout:
+                    existing.layout_type = resolved_layout
+                    update_fields.append("layout_type")
         if sort_order is not None and existing.sort_order != sort_order:
             existing.sort_order = sort_order
             update_fields.append("sort_order")
@@ -1244,6 +1279,7 @@ def _get_or_create_custom_subcategory_locked(
         production_department=production_department,
         name=cleaned_name,
         code="",
+        layout_type=resolved_layout,
         is_active=True,
         sort_order=resolved_sort,
         created_by=user,
@@ -1259,6 +1295,7 @@ def create_production_custom_subcategory(
     production_department_id=None,
     department_template_id=None,
     name,
+    layout_type=ScheduleSubcategoryLayoutType.STANDARD,
     sort_order=None,
     user=None,
 ):
@@ -1306,8 +1343,10 @@ def create_production_custom_subcategory(
         production,
         prod_dept,
         cleaned_name,
+        layout_type=layout_type,
         sort_order=sort_order,
         user=user,
+        update_layout_on_reactivate=True,
     )
     return _serialize_custom_subcategory(obj)
 
@@ -1319,6 +1358,7 @@ def update_production_custom_subcategory(
     organization,
     *,
     name=None,
+    layout_type=None,
     is_active=None,
     sort_order=None,
 ):
@@ -1332,7 +1372,12 @@ def update_production_custom_subcategory(
     if obj is None:
         raise NotFound("Custom subcategory not found in this production.")
 
-    if name is not None or sort_order is not None or is_active is True:
+    if (
+        name is not None
+        or layout_type is not None
+        or sort_order is not None
+        or is_active is True
+    ):
         _ensure_production_department_active_for_schedule_write(
             obj.production_department,
             field="production_department_id",
@@ -1366,6 +1411,16 @@ def update_production_custom_subcategory(
             )
         obj.name = cleaned_name
         update_fields.append("name")
+
+    if layout_type is not None:
+        if layout_type not in set(ScheduleSubcategoryLayoutType.values):
+            raise _validation_error(
+                f"Unsupported layout_type: {layout_type}.",
+                code="INVALID_LAYOUT_TYPE",
+                field="layout_type",
+            )
+        obj.layout_type = layout_type
+        update_fields.append("layout_type")
 
     if is_active is not None:
         obj.is_active = bool(is_active)
@@ -1427,9 +1482,14 @@ def _load_schedule_tree(schedule):
         .select_related("shared_cost_allocation__shared_cost")
         .order_by("sort_order", "id")
     )
-    subcats_qs = ScheduleSubcategory.objects.prefetch_related(
-        Prefetch("items", queryset=active_items_qs)
-    ).order_by("sort_order", "name", "id")
+    subcats_qs = (
+        ScheduleSubcategory.objects.select_related(
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related(Prefetch("items", queryset=active_items_qs))
+        .order_by("sort_order", "name", "id")
+    )
     day_depts_qs = (
         ScheduleDayDepartment.objects.select_related(
             "production_department__department_template",
@@ -1902,7 +1962,10 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
         .prefetch_related(
             Prefetch(
                 "subcategories",
-                queryset=ScheduleSubcategory.objects.prefetch_related(
+                queryset=ScheduleSubcategory.objects.select_related(
+                    "subcategory_template",
+                    "custom_subcategory",
+                ).prefetch_related(
                     Prefetch(
                         "items",
                         queryset=ScheduleEstimateItem.objects.filter(
@@ -1937,6 +2000,8 @@ def _copy_day_structure(source_day, target_day, *, include_amounts=False, user=N
                 custom_subcategory=src_sub.custom_subcategory,
                 name=src_sub.name,
                 code=src_sub.code,
+                layout_type=src_sub.layout_type,
+                custom_fields=list(src_sub.custom_fields or []),
                 sort_order=src_sub.sort_order,
             )
             for src_item in src_sub.items.all():
@@ -2260,7 +2325,10 @@ def get_shooting_day_detail(production_id, schedule_id, day_id, organization):
     day = _get_shooting_day_or_404(schedule, day_id)
 
     active_items_qs = ScheduleEstimateItem.objects.filter(is_active=True)
-    subcats_qs = ScheduleSubcategory.objects.prefetch_related(
+    subcats_qs = ScheduleSubcategory.objects.select_related(
+        "subcategory_template",
+        "custom_subcategory",
+    ).prefetch_related(
         Prefetch("items", queryset=active_items_qs)
     )
     day_depts = list(
@@ -2734,9 +2802,14 @@ def get_day_department_estimate(
         .select_related("shared_cost_allocation__shared_cost")
         .order_by("sort_order", "id")
     )
-    subcats_qs = ScheduleSubcategory.objects.prefetch_related(
-        Prefetch("items", queryset=active_items_qs)
-    ).order_by("sort_order", "name", "id")
+    subcats_qs = (
+        ScheduleSubcategory.objects.select_related(
+            "subcategory_template",
+            "custom_subcategory",
+        )
+        .prefetch_related(Prefetch("items", queryset=active_items_qs))
+        .order_by("sort_order", "name", "id")
+    )
 
     all_day_depts = list(
         ScheduleDayDepartment.objects.filter(shooting_day=day)
@@ -2857,6 +2930,8 @@ def get_day_department_estimate(
             "production_department_id": csub.production_department_id,
             "name": csub.name,
             "code": csub.code,
+            "layout_type": csub.layout_type,
+            "effective_layout": csub.effective_layout,
             "sort_order": csub.sort_order,
         }
         for csub in ScheduleCustomSubcategory.objects.filter(
@@ -3381,7 +3456,11 @@ def save_day_department_estimate(
             seen_subcat_names.add(norm_sub_name)
             sub_obj.name = raw_sub_name
             sub_obj.sort_order = sub_sort
-            sub_obj.save(update_fields=["name", "sort_order", "updated_at"])
+            sub_update_fields = ["name", "sort_order", "updated_at"]
+            if sub_payload.get("layout_type") is not None:
+                sub_obj.layout_type = sub_payload["layout_type"]
+                sub_update_fields.append("layout_type")
+            sub_obj.save(update_fields=sub_update_fields)
         else:
             if not raw_sub_name:
                 raise _validation_error(
@@ -3397,11 +3476,13 @@ def save_day_department_estimate(
                     field="subcategories",
                 )
             seen_subcat_names.add(norm_sub_name)
+            bulk_sub_layout = sub_payload.get("layout_type")
             if sub_tmpl is None and custom_subcat is None:
                 custom_subcat, _ = _get_or_create_custom_subcategory_locked(
                     production,
                     prod_dept,
                     raw_sub_name,
+                    layout_type=bulk_sub_layout,
                     user=user,
                 )
                 if custom_subcat.id in seen_custom_ids:
@@ -3418,6 +3499,7 @@ def save_day_department_estimate(
                 custom_subcategory=custom_subcat,
                 name=raw_sub_name,
                 code="",
+                layout_type=bulk_sub_layout or ScheduleSubcategoryLayoutType.AUTO,
                 sort_order=sub_sort,
             )
 
@@ -3566,6 +3648,7 @@ def _resolve_subcategory_target_for_day_department(
     subcategory_template_id=None,
     custom_subcategory_id=None,
     name="",
+    custom_layout_type=None,
     user=None,
 ):
     if subcategory_template_id is not None and custom_subcategory_id is not None:
@@ -3629,6 +3712,7 @@ def _resolve_subcategory_target_for_day_department(
             production,
             prod_dept,
             raw_name,
+            layout_type=custom_layout_type,
             user=user,
         )
         raw_name = custom_subcat.name
@@ -3665,6 +3749,7 @@ def add_subcategory_to_day_department(
         subcategory_template_id=subcategory_template_id,
         custom_subcategory_id=custom_subcategory_id,
         name=name,
+        custom_layout_type=layout_type,
         user=user,
     )
 

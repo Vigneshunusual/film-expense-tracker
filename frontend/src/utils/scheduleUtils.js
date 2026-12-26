@@ -294,37 +294,68 @@ export function computeEstimateItemPreview({
         )
       : 0;
 
-  let customFieldsDelta = 0;
+  let customAdditions = 0;
+  let customDeductions = 0;
   if (Array.isArray(customFields) && customFieldValues && typeof customFieldValues === "object") {
     for (const field of customFields) {
       if (!field?.key) continue;
       if (field.effect !== "ADDITIVE" && field.effect !== "DEDUCTION") continue;
       const numeric = Number(customFieldValues[field.key] || 0);
       if (!Number.isFinite(numeric) || numeric < 0) continue;
-      customFieldsDelta += field.effect === "DEDUCTION" ? -numeric : numeric;
+      if (field.effect === "DEDUCTION") {
+        customDeductions += numeric;
+      } else {
+        customAdditions += numeric;
+      }
     }
   }
 
-  const roundedBaseAmount =
-    Math.round((baseAmount + Number.EPSILON) * 100) / 100;
+  const round2 = (value) => {
+    const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
 
-  const roundedComponentsTotal =
-    Math.round((componentsTotal + Number.EPSILON) * 100) / 100;
+  const roundedBaseAmount = round2(baseAmount);
+  const roundedComponentsTotal = round2(componentsTotal);
+  const roundedCustomAdditions = round2(customAdditions);
+  const roundedCustomDeductions = round2(customDeductions);
+  const roundedCustomFieldsDelta = round2(
+    roundedCustomAdditions - roundedCustomDeductions
+  );
 
-  const roundedCustomFieldsDelta =
-    Math.round((customFieldsDelta + Number.EPSILON) * 100) / 100;
-
-  const rawEstimated = Math.max(
-    0,
+  const maxAllowedDeduction = round2(
+    roundedBaseAmount + roundedComponentsTotal + roundedCustomAdditions
+  );
+  const rawEstimated = round2(
     roundedBaseAmount + roundedComponentsTotal + roundedCustomFieldsDelta
   );
+  const isNegativeTotal = rawEstimated < 0;
+
+  let validationError = null;
+  if (isNegativeTotal) {
+    if (calculationMode === "MULTI_COMPONENT") {
+      validationError =
+        roundedCustomAdditions > 0
+          ? "Custom field discounts cannot exceed the base amount, allowances, and additions."
+          : "Custom field discounts cannot exceed the base amount and allowances.";
+    } else {
+      validationError =
+        roundedCustomAdditions > 0
+          ? "Custom field discounts cannot exceed the base estimate amount and additions."
+          : "Custom field discounts cannot exceed the base estimate amount.";
+    }
+  }
 
   return {
     baseAmount: roundedBaseAmount,
     componentsTotal: roundedComponentsTotal,
+    customAdditions: roundedCustomAdditions,
+    customDeductions: roundedCustomDeductions,
     customFieldsDelta: roundedCustomFieldsDelta,
-    estimatedAmount:
-      Math.round((rawEstimated + Number.EPSILON) * 100) / 100,
+    maxAllowedDeduction,
+    estimatedAmount: rawEstimated,
+    isNegativeTotal,
+    validationError,
   };
 }
 

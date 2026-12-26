@@ -271,6 +271,50 @@ const hirePreview = computeEstimateItemPreview({
   },
 });
 assert.equal(hirePreview.estimatedAmount, 15300);
+assert.equal(hirePreview.isNegativeTotal, false);
+assert.equal(hirePreview.validationError, null);
+
+// Custom deduction exceeding base/components must match backend validation (never clamp to 0)
+assert.doesNotMatch(scheduleUtilsSource, /Math\.max\(\s*0,/);
+
+const hireExceedingDeduction = computeEstimateItemPreview({
+  calculationMode: "QUANTITY_RATE",
+  quantity: "1",
+  rate: "1000",
+  customFields: [{ key: "cf_discount", label: "Discount", effect: "DEDUCTION" }],
+  customFieldValues: { cf_discount: "1500" },
+});
+assert.equal(hireExceedingDeduction.estimatedAmount, -500);
+assert.equal(hireExceedingDeduction.isNegativeTotal, true);
+assert.equal(hireExceedingDeduction.maxAllowedDeduction, 1000);
+assert.match(hireExceedingDeduction.validationError, /cannot exceed the base estimate amount/i);
+
+const battaExceedingDeduction = computeEstimateItemPreview({
+  calculationMode: "MULTI_COMPONENT",
+  baseMode: "CALL_SHEET_RATE",
+  quantity: "1",
+  rate: "1000",
+  components: buildBattaComponentsPayload({ conveyance: "200" }),
+  customFields: [{ key: "cf_penalty", label: "Penalty", effect: "DEDUCTION" }],
+  customFieldValues: { cf_penalty: "1500" },
+});
+assert.equal(battaExceedingDeduction.estimatedAmount, -300);
+assert.equal(battaExceedingDeduction.isNegativeTotal, true);
+assert.equal(battaExceedingDeduction.maxAllowedDeduction, 1200);
+assert.match(battaExceedingDeduction.validationError, /cannot exceed the base amount and allowances/i);
+
+const additionOffsetPreview = computeEstimateItemPreview({
+  calculationMode: "FIXED",
+  fixedAmount: "1000",
+  customFields: [
+    { key: "cf_extra", label: "Extra", effect: "ADDITIVE" },
+    { key: "cf_discount", label: "Discount", effect: "DEDUCTION" },
+  ],
+  customFieldValues: { cf_extra: "500", cf_discount: "1200" },
+});
+assert.equal(additionOffsetPreview.estimatedAmount, 300);
+assert.equal(additionOffsetPreview.isNegativeTotal, false);
+assert.equal(additionOffsetPreview.validationError, null);
 
 const customFieldModalSource = readFileSync(
   path.join(FRONTEND_ROOT, "src/components/schedules/SubcategoryCustomFieldModal.jsx"),
@@ -282,6 +326,7 @@ assert.match(customFieldModalSource, /Breakfast Allowance/);
 assert.match(customFieldModalSource, /Petrol/);
 assert.match(deptCardSource, /renderHireTable/);
 assert.match(deptCardSource, /renderBattaTable/);
+assert.match(deptCardSource, /isNegativeTotal/);
 assert.doesNotMatch(deptCardSource, /BF Without|L Without|DIN Without/);
 assert.doesNotMatch(deptCardSource, /Fields \(/);
 assert.match(deptCardSource, /Per Call Sheet/);
@@ -294,6 +339,7 @@ const itemModalSource = readFileSync(
 assert.doesNotMatch(itemModalSource, /\b(purple|violet|indigo|fuchsia)-/);
 assert.doesNotMatch(itemModalSource, /BF Without|L Without|DIN Without/);
 assert.match(itemModalSource, /useState\(false\)/);
+assert.match(itemModalSource, /preview\.isNegativeTotal/);
 assert.match(itemModalSource, /Person Batta Layout/);
 assert.match(itemModalSource, /Equipment Hire Layout/);
 assert.match(itemModalSource, /Add Field/);

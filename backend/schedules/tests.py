@@ -3803,7 +3803,7 @@ class ScheduleMigrationOptionASafetyTests(TransactionTestCase):
 
     _LATEST = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
-        ("schedules", "0014_remove_scheduleperiodcost_created_by_and_more"),
+        ("schedules", "0015_schedulecustomsubcategory_layout_type"),
     ]
     _PRE_0008 = [
         ("budgets", "0011_consolidate_production_department_descriptions"),
@@ -4725,6 +4725,27 @@ class Phase2BulkRepeatEstimateTests(ScheduleModuleAPITestBase):
             status.HTTP_400_BAD_REQUEST,
         )
 
+        # Deduction exceeding base + additions is rejected cleanly
+        over_deduction_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{hire_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Invalid Discount Item",
+                "calculation_mode": "QUANTITY_RATE",
+                "unit": "Units",
+                "quantity": "1.00",
+                "rate": "15000.00",
+                "custom_field_values": {
+                    transport_key: "500.00",
+                    discount_key: "15600.00",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(over_deduction_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
         # Create Hire item: 1 * 15000 + 500 Transport - 200 Discount = 15300 (Rental Days = 3 days does not add)
         hire_item_resp = self.client.post(
             self._schedules_url(
@@ -4925,3 +4946,405 @@ class Phase2BulkRepeatEstimateTests(ScheduleModuleAPITestBase):
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+
+class CustomSubcategoryLayoutPersistenceTests(ScheduleModuleAPITestBase):
+    """
+    Verify ScheduleCustomSubcategory.layout_type persistence, cross-day reuse,
+    per-day override priority, built-in template classification, and STANDARD default.
+    """
+
+    def test_custom_subcategory_layout_persistence_reuse_overrides_and_builtins(self):
+        self.client.force_authenticate(user=self.manager)
+
+        # Resolve Lighting built-in department identity (Option A)
+        depts_resp = self.client.get(
+            self._schedules_url(self.leo.id, "departments/")
+        )
+        self.assertEqual(depts_resp.status_code, status.HTTP_200_OK)
+        lighting_tmpl = DepartmentTemplate.objects.get(code="LIGHTING")
+
+        # 1-3. Create custom HIRE, BATTA, and STANDARD (+ default STANDARD) subcategories
+        csub_hire_res = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "name": "Drone Rig Package",
+                "layout_type": "HIRE",
+            },
+            format="json",
+        )
+        self.assertEqual(csub_hire_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(csub_hire_res.data["layout_type"], "HIRE")
+        self.assertEqual(csub_hire_res.data["effective_layout"], "HIRE")
+
+        csub_batta_res = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "name": "Drone Operator Crew",
+                "layout_type": "BATTA",
+            },
+            format="json",
+        )
+        self.assertEqual(csub_batta_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(csub_batta_res.data["layout_type"], "BATTA")
+        self.assertEqual(csub_batta_res.data["effective_layout"], "BATTA")
+
+        csub_std_res = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_template_id": lighting_tmpl.id,
+                "name": "Generator Fuel & Maintenance",
+                "layout_type": "STANDARD",
+            },
+            format="json",
+        )
+        self.assertEqual(csub_std_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(csub_std_res.data["layout_type"], "STANDARD")
+        self.assertEqual(csub_std_res.data["effective_layout"], "STANDARD")
+
+        # Omitting layout_type must safely default to STANDARD (never HIRE)
+        csub_default_res = self.client.post(
+            self._schedules_url(self.leo.id, "custom-subcategories/"),
+            {
+                "department_template_id": lighting_tmpl.id,
+                "name": "Lighting Consumables Kit",
+            },
+            format="json",
+        )
+        self.assertEqual(csub_default_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(csub_default_res.data["layout_type"], "STANDARD")
+        self.assertEqual(csub_default_res.data["effective_layout"], "STANDARD")
+
+        # Create 3-day schedule
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Layout Persistence Schedule", "planned_days_count": 3},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        d3_id = sched["days"][2]["id"]
+
+        d1_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        d2_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d2_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        d3_cam = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d3_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+        d1_light = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"department_template_id": lighting_tmpl.id},
+            format="json",
+        ).data
+        d2_light = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d2_id}/departments/"),
+            {"department_template_id": lighting_tmpl.id},
+            format="json",
+        ).data
+
+        # 4-6. Reusing custom HIRE / BATTA / STANDARD on Day 1 and Day 2 retains saved layout
+        for dd_id in (d1_cam["id"], d2_cam["id"]):
+            day_num = d1_id if dd_id == d1_cam["id"] else d2_id
+            r_hire = self.client.post(
+                self._schedules_url(
+                    self.leo.id,
+                    f"{sid}/days/{day_num}/departments/{dd_id}/subcategories/",
+                ),
+                {"custom_subcategory_id": csub_hire_res.data["id"]},
+                format="json",
+            )
+            self.assertEqual(r_hire.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(r_hire.data["layout_type"], "AUTO")
+            self.assertEqual(r_hire.data["effective_layout"], "HIRE")
+
+            r_batta = self.client.post(
+                self._schedules_url(
+                    self.leo.id,
+                    f"{sid}/days/{day_num}/departments/{dd_id}/subcategories/",
+                ),
+                {"custom_subcategory_id": csub_batta_res.data["id"]},
+                format="json",
+            )
+            self.assertEqual(r_batta.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(r_batta.data["layout_type"], "AUTO")
+            self.assertEqual(r_batta.data["effective_layout"], "BATTA")
+
+        for dd_id, day_num in ((d1_light["id"], d1_id), (d2_light["id"], d2_id)):
+            r_std = self.client.post(
+                self._schedules_url(
+                    self.leo.id,
+                    f"{sid}/days/{day_num}/departments/{dd_id}/subcategories/",
+                ),
+                {"custom_subcategory_id": csub_std_res.data["id"]},
+                format="json",
+            )
+            self.assertEqual(r_std.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(r_std.data["effective_layout"], "STANDARD")
+
+        # Day dept payload exposes layout_type on available_custom_subcategories
+        est_d1_cam = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{d1_cam['id']}/estimate/"
+            )
+        ).data
+        avail_map = {
+            c["id"]: c for c in est_d1_cam["available_custom_subcategories"]
+        }
+        self.assertEqual(avail_map[csub_hire_res.data["id"]]["layout_type"], "HIRE")
+        self.assertEqual(avail_map[csub_batta_res.data["id"]]["layout_type"], "BATTA")
+
+        # Inline creation of a new custom subcategory via shooting-day endpoint saves layout_type too
+        inline_batta = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{d1_cam['id']}/subcategories/",
+            ),
+            {"name": "Rigging Assistant Team", "layout_type": "BATTA"},
+            format="json",
+        )
+        self.assertEqual(inline_batta.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(inline_batta.data["effective_layout"], "BATTA")
+        saved_inline_csub = ScheduleCustomSubcategory.objects.get(
+            pk=inline_batta.data["custom_subcategory_id"]
+        )
+        self.assertEqual(saved_inline_csub.layout_type, "BATTA")
+
+        # 7. Explicit shooting-day layout override takes priority without mutating saved custom subcategory
+        d2_hire_sub = next(
+            s
+            for s in self.client.get(
+                self._schedules_url(
+                    self.leo.id,
+                    f"{sid}/days/{d2_id}/departments/{d2_cam['id']}/estimate/",
+                )
+            ).data["subcategories"]
+            if s["custom_subcategory_id"] == csub_hire_res.data["id"]
+        )
+        patch_override = self.client.patch(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d2_id}/departments/{d2_cam['id']}/subcategories/{d2_hire_sub['id']}/",
+            ),
+            {"layout_type": "STANDARD"},
+            format="json",
+        )
+        self.assertEqual(patch_override.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_override.data["layout_type"], "STANDARD")
+        self.assertEqual(patch_override.data["effective_layout"], "STANDARD")
+
+        csub_hire_db = ScheduleCustomSubcategory.objects.get(pk=csub_hire_res.data["id"])
+        self.assertEqual(csub_hire_db.layout_type, "HIRE")
+
+        # Create an existing estimate item under Day 2 overridden subcategory to verify data safety
+        std_item_res = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d2_id}/departments/{d2_cam['id']}/subcategories/{d2_hire_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Misc Drone Permit",
+                "calculation_mode": "FIXED",
+                "fixed_amount": "2500.00",
+            },
+            format="json",
+        )
+        self.assertEqual(std_item_res.status_code, status.HTTP_201_CREATED)
+
+        # 8. Updating saved custom subcategory layout affects future selections while preserving Day 2 override
+        upd_csub = self.client.patch(
+            self._schedules_url(
+                self.leo.id, f"custom-subcategories/{csub_hire_res.data['id']}/"
+            ),
+            {"layout_type": "BATTA"},
+            format="json",
+        )
+        self.assertEqual(upd_csub.status_code, status.HTTP_200_OK)
+        self.assertEqual(upd_csub.data["layout_type"], "BATTA")
+        self.assertEqual(upd_csub.data["effective_layout"], "BATTA")
+
+        # Day 2 explicit STANDARD override and its estimate item remain untouched
+        d2_est_after = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d2_id}/departments/{d2_cam['id']}/estimate/"
+            )
+        ).data
+        d2_sub_after = next(
+            s for s in d2_est_after["subcategories"] if s["id"] == d2_hire_sub["id"]
+        )
+        self.assertEqual(d2_sub_after["layout_type"], "STANDARD")
+        self.assertEqual(d2_sub_after["effective_layout"], "STANDARD")
+        self.assertEqual(len(d2_sub_after["items"]), 1)
+        self.assertEqual(Decimal(d2_sub_after["items"][0]["estimated_amount"]), Decimal("2500.00"))
+
+        # Future selection on Day 3 automatically receives updated BATTA layout
+        d3_sel = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d3_id}/departments/{d3_cam['id']}/subcategories/",
+            ),
+            {"custom_subcategory_id": csub_hire_res.data["id"]},
+            format="json",
+        )
+        self.assertEqual(d3_sel.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(d3_sel.data["layout_type"], "AUTO")
+        self.assertEqual(d3_sel.data["effective_layout"], "BATTA")
+
+        # 9-10. Built-in templates retain Hire/Batta and classify Diesel & Fuel as STANDARD
+        cam_hire_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template__code="CAMERA", name="Camera Hire"
+        )
+        cam_batta_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template__code="CAMERA", name="Camera Batta"
+        )
+        light_hire_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template=lighting_tmpl, name="Light Hire"
+        )
+        light_batta_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template=lighting_tmpl, name="Lightman Batta"
+        )
+        diesel_tmpl = ScheduleSubcategoryTemplate.objects.get(
+            department_template=lighting_tmpl, name="Diesel & Fuel"
+        )
+        self.assertEqual(cam_hire_tmpl.effective_layout, "HIRE")
+        self.assertEqual(cam_batta_tmpl.effective_layout, "BATTA")
+        self.assertEqual(light_hire_tmpl.effective_layout, "HIRE")
+        self.assertEqual(light_batta_tmpl.effective_layout, "BATTA")
+        self.assertEqual(diesel_tmpl.effective_layout, "STANDARD")
+
+        diesel_day_res = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{d1_light['id']}/subcategories/",
+            ),
+            {"subcategory_template_id": diesel_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(diesel_day_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(diesel_day_res.data["effective_layout"], "STANDARD")
+
+
+class ScheduleMigration0015LayoutPreservationTests(TransactionTestCase):
+    """
+    Verify migration 0015 safely adds ScheduleCustomSubcategory.layout_type
+    and preserves existing Batta / Hire / explicit layout records without data loss.
+    """
+
+    serialized_rollback = True
+
+    _PRE_0015 = [
+        ("budgets", "0011_consolidate_production_department_descriptions"),
+        ("schedules", "0014_remove_scheduleperiodcost_created_by_and_more"),
+    ]
+    _LATEST = [
+        ("budgets", "0011_consolidate_production_department_descriptions"),
+        ("schedules", "0015_schedulecustomsubcategory_layout_type"),
+    ]
+
+    def test_migration_0015_backfills_and_preserves_custom_subcategory_layouts(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate(self._PRE_0015)
+            executor.loader.build_graph()
+            apps_pre = executor.loader.project_state(self._PRE_0015).apps
+
+            Org = apps_pre.get_model("accounts", "Organization")
+            Prod = apps_pre.get_model("productions", "Production")
+            DeptTmpl = apps_pre.get_model("budgets", "DepartmentTemplate")
+            ProdDept = apps_pre.get_model("budgets", "ProductionCustomDepartment")
+            Sched = apps_pre.get_model("schedules", "Schedule")
+            Day = apps_pre.get_model("schedules", "ShootingDay")
+            DayDept = apps_pre.get_model("schedules", "ScheduleDayDepartment")
+            CustomSub = apps_pre.get_model("schedules", "ScheduleCustomSubcategory")
+            DaySub = apps_pre.get_model("schedules", "ScheduleSubcategory")
+
+            org = Org.objects.create(name="Mig0015 Org")
+            prod = Prod.objects.create(
+                organization=org,
+                name="Mig0015 Film",
+                code="M15",
+                status="ACTIVE",
+                start_date=date(2026, 7, 1),
+                total_budget=Decimal("1000000.00"),
+            )
+            cam_tmpl, _ = DeptTmpl.objects.get_or_create(
+                code="CAMERA",
+                defaults={"name": "Camera", "sort_order": 10, "is_active": True},
+            )
+            cam_dept = ProdDept.objects.create(
+                production=prod,
+                department_template=cam_tmpl,
+                name="",
+                code="",
+                description="",
+                is_active=True,
+                sort_order=10,
+            )
+            sched = Sched.objects.create(
+                production=prod,
+                schedule_number=1,
+                name="Mig0015 Sched",
+            )
+            day1 = Day.objects.create(schedule=sched, day_number=1)
+            dd1 = DayDept.objects.create(
+                shooting_day=day1,
+                production_department=cam_dept,
+                name="Camera",
+                code="CAMERA",
+            )
+
+            batta_csub = CustomSub.objects.create(
+                production=prod,
+                production_department=cam_dept,
+                name="Steadicam Crew Batta",
+                code="STEADICAM_CREW_BATTA",
+            )
+            hire_csub = CustomSub.objects.create(
+                production=prod,
+                production_department=cam_dept,
+                name="Special Lens Hire",
+                code="SPECIAL_LENS_HIRE",
+            )
+            misc_csub = CustomSub.objects.create(
+                production=prod,
+                production_department=cam_dept,
+                name="Generator Diesel",
+                code="GENERATOR_DIESEL",
+            )
+            override_csub = CustomSub.objects.create(
+                production=prod,
+                production_department=cam_dept,
+                name="Operator Package",
+                code="OPERATOR_PACKAGE",
+            )
+            DaySub.objects.create(
+                day_department=dd1,
+                custom_subcategory=override_csub,
+                name=override_csub.name,
+                code=override_csub.code,
+                layout_type="BATTA",
+            )
+
+            executor.loader.build_graph()
+            executor.migrate(self._LATEST)
+            apps_post = executor.loader.project_state(self._LATEST).apps
+            PostCustomSub = apps_post.get_model("schedules", "ScheduleCustomSubcategory")
+
+            self.assertEqual(PostCustomSub.objects.get(pk=batta_csub.pk).layout_type, "BATTA")
+            self.assertEqual(PostCustomSub.objects.get(pk=hire_csub.pk).layout_type, "HIRE")
+            self.assertEqual(PostCustomSub.objects.get(pk=misc_csub.pk).layout_type, "STANDARD")
+            self.assertEqual(PostCustomSub.objects.get(pk=override_csub.pk).layout_type, "BATTA")
+        finally:
+            executor.loader.build_graph()
+            executor.migrate(self._LATEST)

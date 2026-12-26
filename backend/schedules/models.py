@@ -15,6 +15,74 @@ def _require_text(value, field_name, label):
         raise ValidationError({field_name: f"{label} is required."})
 
 
+class ScheduleSubcategoryLayoutType(models.TextChoices):
+    AUTO = "AUTO", "Auto"
+    HIRE = "HIRE", "Hire (Equipment)"
+    BATTA = "BATTA", "Batta (Person)"
+    STANDARD = "STANDARD", "Standard"
+
+
+_BUILTIN_HIRE_SUBCATEGORY_KEYWORDS = (
+    "hire",
+    "rental",
+    "lens",
+    "grip",
+    "dolly",
+    "crane",
+    "drone",
+    "track",
+    "trolley",
+    "walkie",
+    "cart",
+)
+
+
+def resolve_subcategory_layout(
+    *,
+    layout_type=ScheduleSubcategoryLayoutType.AUTO,
+    custom_subcategory_layout=None,
+    name="",
+    code="",
+    is_template=False,
+):
+    """
+    Resolve effective Screen 4 layout (HIRE, BATTA, STANDARD) consistently:
+    1. Explicit shooting-day layout override (HIRE / BATTA / STANDARD) takes priority.
+    2. Saved production custom subcategory layout takes priority over inference.
+    3. Built-in templates retain Hire/Batta classification and classify general items as STANDARD.
+    4. Any unclassified subcategory defaults safely to STANDARD (never silent HIRE).
+    """
+    explicit_layouts = {
+        ScheduleSubcategoryLayoutType.HIRE,
+        ScheduleSubcategoryLayoutType.BATTA,
+        ScheduleSubcategoryLayoutType.STANDARD,
+    }
+    if layout_type in explicit_layouts:
+        return layout_type
+
+    if custom_subcategory_layout in explicit_layouts:
+        return custom_subcategory_layout
+
+    name_lower = (name or "").strip().lower()
+    code_lower = (code or "").strip().lower()
+
+    if "batta" in name_lower or "batta" in code_lower:
+        return ScheduleSubcategoryLayoutType.BATTA
+
+    if is_template:
+        if any(
+            kw in name_lower or kw in code_lower
+            for kw in _BUILTIN_HIRE_SUBCATEGORY_KEYWORDS
+        ):
+            return ScheduleSubcategoryLayoutType.HIRE
+        return ScheduleSubcategoryLayoutType.STANDARD
+
+    if "hire" in name_lower or "hire" in code_lower:
+        return ScheduleSubcategoryLayoutType.HIRE
+
+    return ScheduleSubcategoryLayoutType.STANDARD
+
+
 # ============================================================
 # GLOBAL SCHEDULE SUBCATEGORY LIBRARY (READ-ONLY)
 # ============================================================
@@ -94,6 +162,15 @@ class ScheduleSubcategoryTemplate(models.Model):
 
     def __str__(self):
         return f"{self.department_template_id} - {self.name} ({self.code})"
+
+    @property
+    def effective_layout(self):
+        return resolve_subcategory_layout(
+            layout_type=ScheduleSubcategoryLayoutType.AUTO,
+            name=self.name,
+            code=self.code,
+            is_template=True,
+        )
 
 
 # ============================================================
@@ -610,6 +687,11 @@ class ScheduleCustomSubcategory(models.Model):
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
+    layout_type = models.CharField(
+        max_length=20,
+        choices=ScheduleSubcategoryLayoutType.choices,
+        default=ScheduleSubcategoryLayoutType.STANDARD,
+    )
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(
@@ -652,6 +734,9 @@ class ScheduleCustomSubcategory(models.Model):
     def _normalize_fields(self):
         if self.name:
             self.name = self.name.strip()
+
+        if not self.layout_type:
+            self.layout_type = ScheduleSubcategoryLayoutType.STANDARD
 
         if self.code:
             self.code = self.code.strip().upper()
@@ -719,20 +804,25 @@ class ScheduleCustomSubcategory(models.Model):
             f"{self.production_department_id} - {self.name}"
         )
 
+    @property
+    def effective_layout(self):
+        return resolve_subcategory_layout(
+            layout_type=self.layout_type,
+            name=self.name,
+            code=self.code,
+            is_template=False,
+        )
+
 class ScheduleSubcategory(models.Model):
     """
     Subcategory explicitly selected for a specific ScheduleDayDepartment.
 
     References either a global built-in subcategory template or a
     production-level custom subcategory, and stores optional per-day layout
-    override (Hire vs Batta) and persistent custom field definitions.
+    override (Hire, Batta, or Standard) and persistent custom field definitions.
     """
 
-    class LayoutType(models.TextChoices):
-        AUTO = "AUTO", "Auto"
-        HIRE = "HIRE", "Hire (Equipment)"
-        BATTA = "BATTA", "Batta (Person)"
-        STANDARD = "STANDARD", "Standard"
+    LayoutType = ScheduleSubcategoryLayoutType
 
     day_department = models.ForeignKey(
         ScheduleDayDepartment,
@@ -767,16 +857,26 @@ class ScheduleSubcategory(models.Model):
 
     @property
     def effective_layout(self):
-        if self.layout_type in {
-            self.LayoutType.HIRE,
-            self.LayoutType.BATTA,
-        }:
-            return self.layout_type
-        name_lower = (self.name or "").strip().lower()
-        code_lower = (self.code or "").strip().lower()
-        if "batta" in name_lower or "batta" in code_lower:
-            return self.LayoutType.BATTA
-        return self.LayoutType.HIRE
+        if self.custom_subcategory_id is not None:
+            csub = self.custom_subcategory
+            return resolve_subcategory_layout(
+                layout_type=self.layout_type,
+                custom_subcategory_layout=csub.layout_type if csub else None,
+                name=self.name,
+                code=self.code,
+                is_template=False,
+            )
+        tmpl = (
+            self.subcategory_template
+            if self.subcategory_template_id is not None
+            else None
+        )
+        return resolve_subcategory_layout(
+            layout_type=self.layout_type,
+            name=self.name,
+            code=(tmpl.code if tmpl else self.code),
+            is_template=self.subcategory_template_id is not None,
+        )
 
     class Meta:
         ordering = ["sort_order", "name", "id"]
@@ -819,6 +919,9 @@ class ScheduleSubcategory(models.Model):
     def _normalize_fields(self):
         if self.name:
             self.name = self.name.strip()
+
+        if not self.layout_type:
+            self.layout_type = ScheduleSubcategoryLayoutType.STANDARD
 
         if self.code:
             self.code = self.code.strip().upper()

@@ -387,6 +387,14 @@ function EstimateItemModalInner({
       payload.base_mode = null;
     }
 
+    if (preview.isNegativeTotal) {
+      setError(
+        preview.validationError ||
+          "Custom field discounts cannot exceed the base estimate amount."
+      );
+      return;
+    }
+
     try {
       await onSubmit(payload);
     } catch (submitError) {
@@ -944,7 +952,12 @@ function EstimateItemModalInner({
                               )
                             }
                             placeholder={isNumeric ? "0.00" : "Optional value"}
-                            className="mt-1.5 h-9 w-full rounded-xl border border-input bg-background px-3 text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                            className={`mt-1.5 h-9 w-full rounded-xl border bg-background px-3 text-xs tabular-nums text-foreground outline-none focus:ring-2 ${
+                              field.effect === "DEDUCTION" &&
+                              preview.isNegativeTotal
+                                ? "border-destructive focus:border-destructive focus:ring-destructive/20"
+                                : "border-input focus:border-blue-600 focus:ring-blue-600/20"
+                            }`}
                           />
                         </div>
                       );
@@ -961,30 +974,51 @@ function EstimateItemModalInner({
             )}
 
             {/* Calculated Preview */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-3 text-sm">
-              <div>
-                <p className="font-semibold text-foreground">
-                  {showDedicatedBattaForm ? "Batta Total Preview" : "Estimated Amount Preview"}
-                </p>
-                {(effectiveCalculationMode === "MULTI_COMPONENT" ||
-                  preview.customFieldsDelta !== 0) && (
-                  <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                    Base {formatScheduleInr(preview.baseAmount)}
-                    {preview.componentsTotal > 0
-                      ? ` + Allowances ${formatScheduleInr(preview.componentsTotal)}`
-                      : ""}
-                    {preview.customFieldsDelta !== 0
-                      ? ` ${preview.customFieldsDelta >= 0 ? "+" : "−"} Custom ${formatScheduleInr(
-                          Math.abs(preview.customFieldsDelta)
-                        )}`
-                      : ""}
+            <div
+              className={`space-y-1.5 rounded-xl border px-4 py-3 text-sm ${
+                preview.isNegativeTotal
+                  ? "border-destructive/40 bg-destructive/10"
+                  : "border-blue-500/20 bg-blue-500/[0.06]"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-foreground">
+                    {showDedicatedBattaForm ? "Batta Total Preview" : "Estimated Amount Preview"}
                   </p>
-                )}
+                  {(effectiveCalculationMode === "MULTI_COMPONENT" ||
+                    preview.customFieldsDelta !== 0) && (
+                    <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+                      Base {formatScheduleInr(preview.baseAmount)}
+                      {preview.componentsTotal > 0
+                        ? ` + Allowances ${formatScheduleInr(preview.componentsTotal)}`
+                        : ""}
+                      {preview.customFieldsDelta !== 0
+                        ? ` ${preview.customFieldsDelta >= 0 ? "+" : "−"} Custom ${formatScheduleInr(
+                            Math.abs(preview.customFieldsDelta)
+                          )}`
+                        : ""}
+                    </p>
+                  )}
+                </div>
+
+                <span
+                  className={`text-lg font-bold tabular-nums ${
+                    preview.isNegativeTotal
+                      ? "text-destructive"
+                      : "text-blue-700 dark:text-blue-300"
+                  }`}
+                >
+                  {formatScheduleInr(preview.estimatedAmount)}
+                </span>
               </div>
 
-              <span className="text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">
-                {formatScheduleInr(preview.estimatedAmount)}
-              </span>
+              {preview.isNegativeTotal && preview.validationError && (
+                <p role="alert" className="text-xs font-medium text-destructive">
+                  {preview.validationError} (Max allowed deduction:{" "}
+                  {formatScheduleInr(preview.maxAllowedDeduction)})
+                </p>
+              )}
             </div>
 
             {/* Notes and Revision Reason */}
@@ -1064,8 +1098,8 @@ function EstimateItemModalInner({
 
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+                disabled={isSubmitting || preview.isNegativeTotal}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isSubmitting && <Loader2 size={15} className="animate-spin" />}
                 <span>

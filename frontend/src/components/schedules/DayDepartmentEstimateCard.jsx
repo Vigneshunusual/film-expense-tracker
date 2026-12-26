@@ -413,6 +413,34 @@ export default function DayDepartmentEstimateCard({
           }
         }
       }
+
+      const draftPreview = isBattaItem
+        ? computeEstimateItemPreview({
+            calculationMode: "MULTI_COMPONENT",
+            baseMode: "CALL_SHEET_RATE",
+            quantity: draft.quantity,
+            rate: draft.rate,
+            components: buildBattaComponentsPayload({
+              conveyance: draft.conveyance === "" ? 0 : draft.conveyance,
+              extraComponents: draft.extraComponents,
+            }),
+            customFields: matchedSub?.custom_fields || [],
+            customFieldValues: draft.custom_field_values || {},
+          })
+        : computeEstimateItemPreview({
+            calculationMode: matchedItem.calculation_mode,
+            baseMode: matchedItem.base_mode || "FIXED",
+            quantity: draft.quantity,
+            rate: draft.rate,
+            fixedAmount: draft.fixed_amount,
+            components: matchedItem.components || [],
+            customFields: matchedSub?.custom_fields || [],
+            customFieldValues: draft.custom_field_values || {},
+          });
+
+      if (draftPreview.isNegativeTotal) {
+        return `${draftPreview.validationError} (${matchedItem.item_name})`;
+      }
     }
 
     return null;
@@ -998,7 +1026,7 @@ export default function DayDepartmentEstimateCard({
               draft?.fixed_amount ??
               (item.fixed_amount != null ? String(item.fixed_amount) : "0");
 
-            const linePreview = draft
+            const linePreviewObj = draft
               ? computeEstimateItemPreview({
                   calculationMode: item.calculation_mode,
                   baseMode: item.base_mode || "FIXED",
@@ -1008,8 +1036,12 @@ export default function DayDepartmentEstimateCard({
                   components: item.components || [],
                   customFields,
                   customFieldValues: draft.custom_field_values || {},
-                }).estimatedAmount
+                })
+              : null;
+            const linePreview = linePreviewObj
+              ? linePreviewObj.estimatedAmount
               : item.estimated_amount;
+            const isLineNegative = Boolean(linePreviewObj?.isNegativeTotal);
 
             return (
               <tr
@@ -1107,8 +1139,20 @@ export default function DayDepartmentEstimateCard({
                   renderCustomFieldCell(sub, item, field, canInline)
                 )}
 
-                <td className="w-[116px] px-2 py-2 text-right font-semibold tabular-nums text-foreground whitespace-nowrap">
-                  {formatScheduleInr(linePreview)}
+                <td
+                  title={
+                    isLineNegative ? linePreviewObj.validationError : undefined
+                  }
+                  className={`w-[116px] px-2 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
+                    isLineNegative ? "text-destructive" : "text-foreground"
+                  }`}
+                >
+                  <div>{formatScheduleInr(linePreview)}</div>
+                  {isLineNegative && (
+                    <div className="text-[10px] font-medium">
+                      Exceeds base
+                    </div>
+                  )}
                 </td>
 
                 {renderActionsCell(sub, item)}
@@ -1168,7 +1212,7 @@ export default function DayDepartmentEstimateCard({
               draft?.rate ?? (item.rate != null ? String(item.rate) : "0");
             const displayConveyance = draft?.conveyance ?? allowances.conveyance;
 
-            const linePreview = draft
+            const linePreviewObj = draft
               ? computeEstimateItemPreview({
                   calculationMode: "MULTI_COMPONENT",
                   baseMode: "CALL_SHEET_RATE",
@@ -1180,8 +1224,12 @@ export default function DayDepartmentEstimateCard({
                   }),
                   customFields,
                   customFieldValues: draft.custom_field_values || {},
-                }).estimatedAmount
+                })
+              : null;
+            const linePreview = linePreviewObj
+              ? linePreviewObj.estimatedAmount
               : item.estimated_amount;
+            const isLineNegative = Boolean(linePreviewObj?.isNegativeTotal);
 
             return (
               <tr
@@ -1277,8 +1325,20 @@ export default function DayDepartmentEstimateCard({
                   renderCustomFieldCell(sub, item, field, canInlineBatta)
                 )}
 
-                <td className="w-[112px] px-2 py-2 text-right font-semibold tabular-nums text-foreground whitespace-nowrap">
-                  {formatScheduleInr(linePreview)}
+                <td
+                  title={
+                    isLineNegative ? linePreviewObj.validationError : undefined
+                  }
+                  className={`w-[112px] px-2 py-2 text-right font-semibold tabular-nums whitespace-nowrap ${
+                    isLineNegative ? "text-destructive" : "text-foreground"
+                  }`}
+                >
+                  <div>{formatScheduleInr(linePreview)}</div>
+                  {isLineNegative && (
+                    <div className="text-[10px] font-medium">
+                      Exceeds base
+                    </div>
+                  )}
                 </td>
 
                 {renderActionsCell(sub, item)}
