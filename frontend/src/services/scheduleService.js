@@ -589,6 +589,58 @@ export const deleteDayDepartmentSubcategory = async (
 };
 
 // =========================================
+// SUBCATEGORY CUSTOM FIELDS (+ ADD FIELD)
+// =========================================
+
+export const addSubcategoryCustomField = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  subcategoryId,
+  payload
+) => {
+  const response = await api.post(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/${subcategoryId}/custom-fields/`,
+    payload
+  );
+
+  return response.data;
+};
+
+export const updateSubcategoryCustomField = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  subcategoryId,
+  fieldKey,
+  payload
+) => {
+  const response = await api.patch(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/${subcategoryId}/custom-fields/${encodeURIComponent(fieldKey)}/`,
+    payload
+  );
+
+  return response.data;
+};
+
+export const deleteSubcategoryCustomField = async (
+  productionId,
+  scheduleId,
+  dayId,
+  dayDepartmentId,
+  subcategoryId,
+  fieldKey
+) => {
+  const response = await api.delete(
+    `/productions/${productionId}/schedules/${scheduleId}/days/${dayId}/departments/${dayDepartmentId}/subcategories/${subcategoryId}/custom-fields/${encodeURIComponent(fieldKey)}/`
+  );
+
+  return response.data;
+};
+
+// =========================================
 // CREATE ESTIMATE ITEM
 // =========================================
 

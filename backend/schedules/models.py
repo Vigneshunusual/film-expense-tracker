@@ -724,8 +724,15 @@ class ScheduleSubcategory(models.Model):
     Subcategory explicitly selected for a specific ScheduleDayDepartment.
 
     References either a global built-in subcategory template or a
-    production-level custom subcategory.
+    production-level custom subcategory, and stores optional per-day layout
+    override (Hire vs Batta) and persistent custom field definitions.
     """
+
+    class LayoutType(models.TextChoices):
+        AUTO = "AUTO", "Auto"
+        HIRE = "HIRE", "Hire (Equipment)"
+        BATTA = "BATTA", "Batta (Person)"
+        STANDARD = "STANDARD", "Standard"
 
     day_department = models.ForeignKey(
         ScheduleDayDepartment,
@@ -748,9 +755,28 @@ class ScheduleSubcategory(models.Model):
     )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=100, blank=True)
+    layout_type = models.CharField(
+        max_length=20,
+        choices=LayoutType.choices,
+        default=LayoutType.AUTO,
+    )
+    custom_fields = models.JSONField(default=list, blank=True)
     sort_order = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def effective_layout(self):
+        if self.layout_type in {
+            self.LayoutType.HIRE,
+            self.LayoutType.BATTA,
+        }:
+            return self.layout_type
+        name_lower = (self.name or "").strip().lower()
+        code_lower = (self.code or "").strip().lower()
+        if "batta" in name_lower or "batta" in code_lower:
+            return self.LayoutType.BATTA
+        return self.LayoutType.HIRE
 
     class Meta:
         ordering = ["sort_order", "name", "id"]
@@ -1220,6 +1246,7 @@ class ScheduleEstimateItem(models.Model):
     is_extension_cost = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
+    custom_field_values = models.JSONField(default=dict, blank=True)
     notes = models.TextField(blank=True, default="")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

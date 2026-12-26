@@ -9,9 +9,11 @@ import {
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import {
   BASE_MODE_OPTIONS,
+  buildBattaComponentsPayload,
   CALCULATION_MODE_OPTIONS,
   COMPONENT_TYPE_OPTIONS,
   computeEstimateItemPreview,
+  detectSubcategoryLayout,
   formatScheduleDate,
   formatScheduleInr,
   getCalculationModeLabel,
@@ -125,19 +127,26 @@ function RepeatEstimateItemModalInner({
       ? defaultSubcategory?.name || ""
       : ""
   );
+  const isDefaultBatta = detectSubcategoryLayout(defaultSubcategory) === "BATTA";
   const [itemName, setItemName] = useState("");
   const [groupLabel, setGroupLabel] = useState("");
-  const [calculationMode, setCalculationMode] = useState("DAYS_RATE");
-  const [baseMode, setBaseMode] = useState("FIXED");
+  const [calculationMode, setCalculationMode] = useState(
+    isDefaultBatta ? "MULTI_COMPONENT" : "DAYS_RATE"
+  );
+  const [baseMode, setBaseMode] = useState(
+    isDefaultBatta ? "CALL_SHEET_RATE" : "FIXED"
+  );
   const [quantity, setQuantity] = useState("1");
-  const [unit, setUnit] = useState("days");
+  const [unit, setUnit] = useState(isDefaultBatta ? "call sheet" : "days");
   const [rate, setRate] = useState("0");
   const [fixedAmount, setFixedAmount] = useState("0");
   const [isExtensionCost, setIsExtensionCost] = useState(false);
   const [notes, setNotes] = useState("");
-  const [components, setComponents] = useState([
-    { component_type: "BATTA", label: "Crew Batta", amount: "0" },
-  ]);
+  const [components, setComponents] = useState(() =>
+    isDefaultBatta
+      ? buildBattaComponentsPayload({})
+      : [{ component_type: "BATTA", label: "Crew Batta", amount: "0" }]
+  );
 
   const selectedDept = useMemo(
     () =>
@@ -290,6 +299,9 @@ function RepeatEstimateItemModalInner({
       }
 
       payload = {
+        source_subcategory_id: defaultSubcategory?.id
+          ? Number(defaultSubcategory.id)
+          : undefined,
         item_name: itemName.trim(),
         group_label: groupLabel.trim(),
         calculation_mode: calculationMode,

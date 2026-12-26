@@ -43,10 +43,13 @@ from .serializers import (
     ShootingDayUpdateSerializer,
     SingleEstimateItemCreateSerializer,
     SingleEstimateItemUpdateSerializer,
+    SubcategoryCustomFieldCreateSerializer,
+    SubcategoryCustomFieldUpdateSerializer,
 )
 from .services import (
     add_department_to_shooting_day,
     add_extension_shooting_days,
+    add_subcategory_custom_field,
     add_subcategory_to_day_department,
     apply_extension_impact,
     archive_schedule,
@@ -64,6 +67,7 @@ from .services import (
     delete_schedule,
     delete_shooting_day,
     delete_shared_cost,
+    delete_subcategory_custom_field,
     extend_period_cost,
     get_day_department_estimate,
     get_period_cost_detail,
@@ -90,6 +94,7 @@ from .services import (
     update_shared_cost,
     update_shooting_day,
     update_shooting_day_info,
+    update_subcategory_custom_field,
 )
 
 
@@ -629,6 +634,7 @@ class DayDepartmentSubcategoryListCreateView(APIView):
                 "custom_subcategory_id"
             ),
             name=serializer.validated_data.get("name", ""),
+            layout_type=serializer.validated_data.get("layout_type", "AUTO"),
             sort_order=serializer.validated_data.get("sort_order"),
             user=request.user,
         )
@@ -653,6 +659,7 @@ class DayDepartmentSubcategoryDetailView(APIView):
             subcategory_id,
             organization,
             name=serializer.validated_data.get("name"),
+            layout_type=serializer.validated_data.get("layout_type"),
             sort_order=serializer.validated_data.get("sort_order"),
             user=request.user,
         )
@@ -672,6 +679,96 @@ class DayDepartmentSubcategoryDetailView(APIView):
             user=request.user,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SubcategoryCustomFieldCreateView(APIView):
+    """POST: Add a persistent custom column definition to a day subcategory."""
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def post(self, request, production_id, schedule_id, day_id, day_dept_id, subcategory_id):
+        organization = _get_request_organization(request)
+        serializer = SubcategoryCustomFieldCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = add_subcategory_custom_field(
+            production_id,
+            schedule_id,
+            day_id,
+            day_dept_id,
+            subcategory_id,
+            organization,
+            label=serializer.validated_data["label"],
+            effect=serializer.validated_data.get("effect", "AUTO"),
+            user=request.user,
+        )
+        out = DayDepartmentEstimateOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_201_CREATED)
+
+
+class SubcategoryCustomFieldDetailView(APIView):
+    """PATCH/DELETE a persistent custom column definition on a day subcategory."""
+
+    permission_classes = [IsAuthenticated, CanManageProductionSchedule]
+
+    def patch(
+        self,
+        request,
+        production_id,
+        schedule_id,
+        day_id,
+        day_dept_id,
+        subcategory_id,
+        field_key,
+    ):
+        organization = _get_request_organization(request)
+        serializer = SubcategoryCustomFieldUpdateSerializer(
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+
+        data = update_subcategory_custom_field(
+            production_id,
+            schedule_id,
+            day_id,
+            day_dept_id,
+            subcategory_id,
+            field_key,
+            organization,
+            label=serializer.validated_data.get("label"),
+            effect=serializer.validated_data.get("effect"),
+            reason=serializer.validated_data.get("reason", ""),
+            user=request.user,
+        )
+        out = DayDepartmentEstimateOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_200_OK)
+
+    def delete(
+        self,
+        request,
+        production_id,
+        schedule_id,
+        day_id,
+        day_dept_id,
+        subcategory_id,
+        field_key,
+    ):
+        organization = _get_request_organization(request)
+        reason = request.data.get("reason", "") if isinstance(request.data, dict) else ""
+        data = delete_subcategory_custom_field(
+            production_id,
+            schedule_id,
+            day_id,
+            day_dept_id,
+            subcategory_id,
+            field_key,
+            organization,
+            reason=reason,
+            user=request.user,
+        )
+        out = DayDepartmentEstimateOutputSerializer(data)
+        return Response(out.data, status=status.HTTP_200_OK)
 
 
 class EstimateItemCreateView(APIView):

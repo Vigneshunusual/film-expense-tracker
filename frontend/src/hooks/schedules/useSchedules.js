@@ -8,6 +8,7 @@ import {
   addDayDepartment,
   addDayDepartmentSubcategory,
   addExtensionShootingDays,
+  addSubcategoryCustomField,
   applyExtensionImpact,
   bulkRepeatEstimateItem,
   createEstimateItem,
@@ -22,6 +23,7 @@ import {
   deleteSchedule,
   deleteSharedCost,
   deleteShootingDay,
+  deleteSubcategoryCustomField,
   extendPeriodCost,
   getDayDepartmentEstimate,
   getPeriodCostDetail,
@@ -44,6 +46,7 @@ import {
   updateSharedCost,
   updateShootingDay,
   updateShootingDayInfo,
+  updateSubcategoryCustomField,
 } from "../../services/scheduleService";
 
 // =========================================
@@ -875,6 +878,125 @@ export function useDeleteDayDepartmentSubcategory(
           did
         ),
       ]);
+    },
+  });
+}
+
+// =========================================
+// SUBCATEGORY CUSTOM FIELDS (+ ADD FIELD)
+// =========================================
+
+export function useAddSubcategoryCustomField(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, subcategoryId, payload }) =>
+      addSubcategoryCustomField(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(subcategoryId),
+        payload
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+      await invalidateDayDepartmentEstimate(
+        queryClient,
+        pid,
+        sid,
+        did,
+        Number(variables.dayDeptId)
+      );
+    },
+  });
+}
+
+export function useUpdateSubcategoryCustomField(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, subcategoryId, fieldKey, payload }) =>
+      updateSubcategoryCustomField(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(subcategoryId),
+        fieldKey,
+        payload
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+      await invalidateScheduleTotals(queryClient, pid, sid, did);
+    },
+  });
+}
+
+export function useDeleteSubcategoryCustomField(
+  productionId,
+  scheduleId,
+  dayId
+) {
+  const queryClient = useQueryClient();
+  const pid = Number(productionId);
+  const sid = Number(scheduleId);
+  const did = Number(dayId);
+
+  return useMutation({
+    mutationFn: ({ dayDeptId, subcategoryId, fieldKey }) =>
+      deleteSubcategoryCustomField(
+        pid,
+        sid,
+        did,
+        Number(dayDeptId),
+        Number(subcategoryId),
+        fieldKey
+      ),
+
+    onSuccess: async (updatedEstimate, variables) => {
+      queryClient.setQueryData(
+        scheduleKeys.dayDeptEstimate(
+          pid,
+          sid,
+          did,
+          Number(variables.dayDeptId)
+        ),
+        updatedEstimate
+      );
+      await invalidateScheduleTotals(queryClient, pid, sid, did);
     },
   });
 }

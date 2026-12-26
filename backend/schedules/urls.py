@@ -27,6 +27,8 @@ from .views import (
     ShootingDayDepartmentListCreateView,
     ShootingDayDetailView,
     ShootingDayInfoUpdateView,
+    SubcategoryCustomFieldCreateView,
+    SubcategoryCustomFieldDetailView,
 )
 
 urlpatterns = [
@@ -104,6 +106,16 @@ urlpatterns = [
         "<int:schedule_id>/days/<int:day_id>/departments/<int:day_dept_id>/subcategories/<int:subcategory_id>/",
         DayDepartmentSubcategoryDetailView.as_view(),
         name="day-department-subcategory-detail",
+    ),
+    path(
+        "<int:schedule_id>/days/<int:day_id>/departments/<int:day_dept_id>/subcategories/<int:subcategory_id>/custom-fields/",
+        SubcategoryCustomFieldCreateView.as_view(),
+        name="subcategory-custom-field-create",
+    ),
+    path(
+        "<int:schedule_id>/days/<int:day_id>/departments/<int:day_dept_id>/subcategories/<int:subcategory_id>/custom-fields/<str:field_key>/",
+        SubcategoryCustomFieldDetailView.as_view(),
+        name="subcategory-custom-field-detail",
     ),
     path(
         "<int:schedule_id>/days/<int:day_id>/departments/<int:day_dept_id>/subcategories/<int:subcategory_id>/items/",

@@ -17,6 +17,7 @@ Responsibilities (Estimate-only + Option A):
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 
 from django.db import IntegrityError, transaction
 from django.db.models import Max, Prefetch, Q
@@ -430,6 +431,189 @@ def _resolve_production_department_for_write(
 # CALCULATION ENGINE & SNAPSHOT HELPERS
 # ============================================================
 
+CUSTOM_FIELD_EFFECTS = frozenset({"ADDITIVE", "DEDUCTION", "INFO"})
+_RESERVED_SUBCATEGORY_COLUMN_LABELS = frozenset(
+    {
+        "#",
+        "item",
+        "item / description",
+        "item description",
+        "person",
+        "person / description",
+        "unit",
+        "qty",
+        "quantity",
+        "rate",
+        "rate (₹)",
+        "amount",
+        "amount (₹)",
+        "total",
+        "total (₹)",
+        "actions",
+        "call sheet",
+        "call sheets",
+        "per call sheet",
+        "per call sheet (₹)",
+        "conveyance",
+        "conveyance (₹)",
+        "bf without",
+        "bf without (₹)",
+        "l without",
+        "l without (₹)",
+        "din without",
+        "din without (₹)",
+        "breakfast",
+        "lunch",
+        "dinner",
+    }
+)
+
+
+def infer_subcategory_layout(name="", code="", layout_type="AUTO"):
+    """Resolve effective spreadsheet layout (HIRE vs BATTA) for a subcategory."""
+    if layout_type in {
+        ScheduleSubcategory.LayoutType.HIRE,
+        ScheduleSubcategory.LayoutType.BATTA,
+    }:
+        return layout_type
+    name_lower = (name or "").strip().lower()
+    code_lower = (code or "").strip().lower()
+    if "batta" in name_lower or "batta" in code_lower:
+        return ScheduleSubcategory.LayoutType.BATTA
+    return ScheduleSubcategory.LayoutType.HIRE
+
+
+def _generate_custom_field_key(label, existing_keys):
+    base = re.sub(r"[^a-z0-9]+", "_", (label or "").strip().lower()).strip("_")
+    if not base:
+        base = "field"
+    base = f"cf_{base[:40]}"
+    candidate = base
+    suffix = 2
+    while candidate in existing_keys:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _validate_custom_field_definition(
+    *,
+    label,
+    effect,
+    existing_fields,
+    exclude_key=None,
+):
+    cleaned_label = (label or "").strip()
+    if not cleaned_label:
+        raise _validation_error(
+            "Custom field name is required.",
+            code="CUSTOM_FIELD_LABEL_REQUIRED",
+            field="label",
+        )
+    if len(cleaned_label) > 60:
+        raise _validation_error(
+            "Custom field name cannot exceed 60 characters.",
+            code="CUSTOM_FIELD_LABEL_TOO_LONG",
+            field="label",
+        )
+    norm_label = _normalized_name(cleaned_label)
+    if norm_label in _RESERVED_SUBCATEGORY_COLUMN_LABELS:
+        raise _validation_error(
+            f'"{cleaned_label}" conflicts with a built-in table column.',
+            code="RESERVED_CUSTOM_FIELD_LABEL",
+            field="label",
+        )
+    for field_def in existing_fields or []:
+        if exclude_key and field_def.get("key") == exclude_key:
+            continue
+        if _normalized_name(field_def.get("label")) == norm_label:
+            raise _validation_error(
+                f'Custom field "{cleaned_label}" already exists on this subcategory.',
+                code="DUPLICATE_CUSTOM_FIELD",
+                field="label",
+            )
+    resolved_effect = (effect or "ADDITIVE").strip().upper()
+    if resolved_effect not in CUSTOM_FIELD_EFFECTS:
+        raise _validation_error(
+            f"Unsupported custom field effect: {resolved_effect}.",
+            code="INVALID_CUSTOM_FIELD_EFFECT",
+            field="effect",
+        )
+    return cleaned_label, resolved_effect
+
+
+def _resolve_custom_field_values_and_adjustment(custom_fields, raw_values):
+    """Validate custom field values against subcategory schema and compute adjustments."""
+    if raw_values is None:
+        return {}, ZERO, ZERO
+    if not isinstance(raw_values, dict):
+        raise _validation_error(
+            "custom_field_values must be an object mapping field keys to values.",
+            code="INVALID_CUSTOM_FIELD_VALUES",
+            field="custom_field_values",
+        )
+
+    schema_map = {
+        field["key"]: field
+        for field in (custom_fields or [])
+        if isinstance(field, dict) and field.get("key")
+    }
+    for key in raw_values.keys():
+        if key not in schema_map:
+            raise _validation_error(
+                f'Unknown custom field "{key}" on this subcategory.',
+                code="UNKNOWN_CUSTOM_FIELD",
+                field="custom_field_values",
+            )
+
+    normalized_values = {}
+    additions = ZERO
+    deductions = ZERO
+
+    for field in (custom_fields or []):
+        if not isinstance(field, dict) or not field.get("key"):
+            continue
+        key = field["key"]
+        if key not in raw_values:
+            continue
+        val = raw_values[key]
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+
+        effect = field.get("effect", "ADDITIVE")
+        label = field.get("label", key)
+        if effect in {"ADDITIVE", "DEDUCTION"}:
+            parsed = _to_non_negative_decimal(
+                val,
+                field_name=label,
+                max_value=MAX_AMOUNT,
+            )
+            if parsed > ZERO:
+                normalized_values[key] = str(parsed)
+                if effect == "ADDITIVE":
+                    additions = (additions + parsed).quantize(
+                        Decimal("0.01"),
+                        rounding=ROUND_HALF_UP,
+                    )
+                else:
+                    deductions = (deductions + parsed).quantize(
+                        Decimal("0.01"),
+                        rounding=ROUND_HALF_UP,
+                    )
+        else:
+            cleaned = str(val).strip()
+            if len(cleaned) > 120:
+                raise _validation_error(
+                    f'"{label}" cannot exceed 120 characters.',
+                    code="CUSTOM_FIELD_VALUE_TOO_LONG",
+                    field="custom_field_values",
+                )
+            if cleaned:
+                normalized_values[key] = cleaned
+
+    return normalized_values, additions, deductions
+
+
 def _compute_single_mode_base(
     mode,
     *,
@@ -490,13 +674,21 @@ def _compute_single_mode_base(
     )
 
 
-def compute_estimate_item_amounts(payload):
+def compute_estimate_item_amounts(payload, *, custom_fields=None):
     """
     Validate inputs and compute authoritative Decimal amounts for all 6
-    estimate calculation modes, returning normalized fields + component rows.
+    estimate calculation modes + persistent subcategory custom fields.
     """
     mode = payload.get("calculation_mode")
     raw_components = payload.get("components") or []
+    (
+        custom_field_values,
+        custom_additions,
+        custom_deductions,
+    ) = _resolve_custom_field_values_and_adjustment(
+        custom_fields,
+        payload.get("custom_field_values"),
+    )
 
     if mode != ScheduleEstimateItem.CalculationMode.MULTI_COMPONENT:
         if raw_components:
@@ -514,13 +706,28 @@ def compute_estimate_item_amounts(payload):
             fixed_amount=payload.get("fixed_amount"),
             allow_zero_fixed_default=False,
         )
+        raw_total = base["base_amount"] + custom_additions - custom_deductions
+        if raw_total < ZERO:
+            raise _validation_error(
+                "Custom field discounts cannot exceed the base estimate amount.",
+                code="NEGATIVE_ESTIMATE_TOTAL",
+                field="custom_field_values",
+            )
+        estimated_amount = raw_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if estimated_amount > MAX_AMOUNT:
+            raise _validation_error(
+                f"Estimated amount cannot exceed {MAX_AMOUNT}.",
+                code="VALUE_TOO_LARGE",
+                field="estimated_amount",
+            )
         return {
             "calculation_mode": mode,
             "base_mode": None,
             **base,
             "components_total": ZERO,
-            "estimated_amount": base["base_amount"],
+            "estimated_amount": estimated_amount,
             "components": [],
+            "custom_field_values": custom_field_values,
         }
 
     base_mode = payload.get("base_mode") or ScheduleEstimateItem.BaseMode.FIXED
@@ -598,7 +805,14 @@ def compute_estimate_item_amounts(payload):
             }
         )
 
-    estimated_amount = (base["base_amount"] + components_total).quantize(
+    raw_total = base["base_amount"] + components_total + custom_additions - custom_deductions
+    if raw_total < ZERO:
+        raise _validation_error(
+            "Custom field discounts cannot exceed the base amount and allowances.",
+            code="NEGATIVE_ESTIMATE_TOTAL",
+            field="custom_field_values",
+        )
+    estimated_amount = raw_total.quantize(
         Decimal("0.01"),
         rounding=ROUND_HALF_UP,
     )
@@ -616,6 +830,7 @@ def compute_estimate_item_amounts(payload):
         "components_total": components_total,
         "estimated_amount": estimated_amount,
         "components": normalized_components,
+        "custom_field_values": custom_field_values,
     }
 
 
@@ -656,6 +871,7 @@ def build_estimate_item_snapshot(item):
         item,
         extra={
             "is_extension_cost": bool(item.is_extension_cost),
+            "custom_field_values": dict(item.custom_field_values or {}),
         },
     )
 
@@ -2687,6 +2903,7 @@ def get_day_department_estimate(
                                 shared_alloc.shared_cost.title if shared_alloc else None
                             ),
                             "sort_order": item.sort_order,
+                            "custom_field_values": dict(item.custom_field_values or {}),
                             "notes": item.notes,
                             "components": [
                                 {
@@ -2711,6 +2928,9 @@ def get_day_department_estimate(
                         "is_custom": sub.custom_subcategory_id is not None,
                         "name": sub.name,
                         "code": sub.code,
+                        "layout_type": sub.layout_type,
+                        "effective_layout": sub.effective_layout,
+                        "custom_fields": list(sub.custom_fields or []),
                         "sort_order": sub.sort_order,
                         "subtotal": sub_total,
                         "items": sub_items,
@@ -2856,7 +3076,10 @@ def _create_item_and_revision(
             code="ITEM_NAME_REQUIRED",
             field="item_name",
         )
-    calc = compute_estimate_item_amounts(item_payload)
+    calc = compute_estimate_item_amounts(
+        item_payload,
+        custom_fields=sub_obj.custom_fields,
+    )
     is_extension_cost = bool(item_payload.get("is_extension_cost", False))
     item_obj = ScheduleEstimateItem.objects.create(
         subcategory=sub_obj,
@@ -2874,6 +3097,7 @@ def _create_item_and_revision(
         original_estimated_amount=(ZERO if is_extension_cost else calc["estimated_amount"]),
         is_extension_cost=is_extension_cost,
         sort_order=sort_order,
+        custom_field_values=calc["custom_field_values"],
         notes=(item_payload.get("notes") or "").strip(),
         created_by=user,
         updated_by=user,
@@ -2935,7 +3159,10 @@ def _update_item_and_revision(
 
     prev_amount = item_obj.estimated_amount
     prev_state = build_estimate_item_snapshot(item_obj)
-    calc = compute_estimate_item_amounts(item_payload)
+    calc = compute_estimate_item_amounts(
+        item_payload,
+        custom_fields=sub_obj.custom_fields,
+    )
 
     item_obj.subcategory = sub_obj
     item_obj.item_name = item_name
@@ -2950,6 +3177,7 @@ def _update_item_and_revision(
     item_obj.components_total = calc["components_total"]
     item_obj.estimated_amount = calc["estimated_amount"]
     item_obj.sort_order = sort_order
+    item_obj.custom_field_values = calc["custom_field_values"]
     item_obj.notes = (item_payload.get("notes") or "").strip()
     item_obj.updated_by = user
     item_obj.save(
@@ -2967,6 +3195,7 @@ def _update_item_and_revision(
             "components_total",
             "estimated_amount",
             "sort_order",
+            "custom_field_values",
             "notes",
             "updated_by",
             "updated_at",
@@ -3346,6 +3575,12 @@ def save_day_department_estimate(
                         )
                     continue
 
+                normalized_item_payload = dict(item_payload)
+                if "custom_field_values" not in normalized_item_payload:
+                    normalized_item_payload["custom_field_values"] = dict(
+                        item_obj.custom_field_values or {}
+                    )
+
                 _update_item_and_revision(
                     production=production,
                     schedule=schedule,
@@ -3353,7 +3588,7 @@ def save_day_department_estimate(
                     day_dept=day_dept,
                     sub_obj=sub_obj,
                     item_obj=item_obj,
-                    item_payload=item_payload,
+                    item_payload=normalized_item_payload,
                     sort_order=item_sort,
                     reason=reason,
                     user=user,
@@ -3532,6 +3767,7 @@ def add_subcategory_to_day_department(
     subcategory_template_id=None,
     custom_subcategory_id=None,
     name="",
+    layout_type=ScheduleSubcategory.LayoutType.AUTO,
     sort_order=None,
     user=None,
 ):
@@ -3609,6 +3845,7 @@ def add_subcategory_to_day_department(
         custom_subcategory=custom_subcat,
         name=cleaned_name,
         code="",
+        layout_type=layout_type or ScheduleSubcategory.LayoutType.AUTO,
         sort_order=resolved_sort,
     )
 
@@ -3638,6 +3875,7 @@ def update_day_department_subcategory(
     organization,
     *,
     name=None,
+    layout_type=None,
     sort_order=None,
     user=None,
 ):
@@ -3685,6 +3923,10 @@ def update_day_department_subcategory(
     if sort_order is not None:
         sub_obj.sort_order = sort_order
         update_fields.append("sort_order")
+
+    if layout_type is not None:
+        sub_obj.layout_type = layout_type
+        update_fields.append("layout_type")
 
     sub_obj.save(update_fields=update_fields)
     schedule.updated_by = user
@@ -3767,6 +4009,340 @@ def delete_day_department_subcategory(
     sub_obj.delete()
     schedule.updated_by = user
     schedule.save(update_fields=["updated_by", "updated_at"])
+
+
+def _recalculate_subcategory_items_after_field_change(
+    *,
+    production,
+    schedule,
+    day,
+    day_dept,
+    sub_obj,
+    removed_key=None,
+    reason="",
+    user=None,
+):
+    """Recalculate all non-shared active items in a subcategory after field change/removal."""
+    active_items = list(
+        ScheduleEstimateItem.objects.select_for_update()
+        .filter(subcategory=sub_obj, is_active=True)
+        .prefetch_related("components")
+        .order_by("sort_order", "id")
+    )
+    for item_obj in active_items:
+        if item_obj.shared_cost_allocation_id is not None:
+            continue
+        next_custom_values = dict(item_obj.custom_field_values or {})
+        if removed_key:
+            next_custom_values.pop(removed_key, None)
+
+        item_payload = {
+            "item_name": item_obj.item_name,
+            "group_label": item_obj.group_label,
+            "calculation_mode": item_obj.calculation_mode,
+            "base_mode": item_obj.base_mode,
+            "quantity": item_obj.quantity,
+            "unit": item_obj.unit,
+            "rate": item_obj.rate,
+            "fixed_amount": item_obj.fixed_amount,
+            "notes": item_obj.notes,
+            "custom_field_values": next_custom_values,
+            "components": [
+                {
+                    "component_type": comp.component_type,
+                    "label": comp.label,
+                    "amount": comp.amount,
+                    "sort_order": comp.sort_order,
+                }
+                for comp in item_obj.components.all()
+            ],
+        }
+        _update_item_and_revision(
+            production=production,
+            schedule=schedule,
+            day=day,
+            day_dept=day_dept,
+            sub_obj=sub_obj,
+            item_obj=item_obj,
+            item_payload=item_payload,
+            sort_order=item_obj.sort_order,
+            reason=reason,
+            user=user,
+        )
+
+
+@transaction.atomic
+def add_subcategory_custom_field(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    organization,
+    *,
+    label,
+    effect="AUTO",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_production_department_active_for_schedule_write(
+        day_dept.production_department
+    )
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    existing_fields = list(sub_obj.custom_fields or [])
+    if effect in (None, "", "AUTO"):
+        resolved_default_effect = "ADDITIVE"
+    else:
+        resolved_default_effect = effect
+
+    cleaned_label, resolved_effect = _validate_custom_field_definition(
+        label=label,
+        effect=resolved_default_effect,
+        existing_fields=existing_fields,
+    )
+    existing_keys = {f.get("key") for f in existing_fields if isinstance(f, dict)}
+    new_key = _generate_custom_field_key(cleaned_label, existing_keys)
+    max_order = max(
+        (int(f.get("sort_order", 0)) for f in existing_fields if isinstance(f, dict)),
+        default=0,
+    )
+    existing_fields.append(
+        {
+            "key": new_key,
+            "label": cleaned_label,
+            "effect": resolved_effect,
+            "sort_order": max_order + 10,
+        }
+    )
+    sub_obj.custom_fields = existing_fields
+    sub_obj.save(update_fields=["custom_fields", "updated_at"])
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def update_subcategory_custom_field(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    field_key,
+    organization,
+    *,
+    label=None,
+    effect=None,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_production_department_active_for_schedule_write(
+        day_dept.production_department
+    )
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    existing_fields = list(sub_obj.custom_fields or [])
+    target_idx = next(
+        (
+            idx
+            for idx, field in enumerate(existing_fields)
+            if isinstance(field, dict) and field.get("key") == field_key
+        ),
+        None,
+    )
+    if target_idx is None:
+        raise NotFound(f'Custom field "{field_key}" not found on this subcategory.')
+
+    target_field = dict(existing_fields[target_idx])
+    old_effect = target_field.get("effect", "ADDITIVE")
+    next_label_raw = label if label is not None else target_field.get("label", "")
+    next_effect_raw = effect if effect is not None else old_effect
+    cleaned_label, resolved_effect = _validate_custom_field_definition(
+        label=next_label_raw,
+        effect=next_effect_raw,
+        existing_fields=existing_fields,
+        exclude_key=field_key,
+    )
+    target_field["label"] = cleaned_label
+    target_field["effect"] = resolved_effect
+    existing_fields[target_idx] = target_field
+    sub_obj.custom_fields = existing_fields
+    sub_obj.save(update_fields=["custom_fields", "updated_at"])
+
+    if resolved_effect != old_effect:
+        _recalculate_subcategory_items_after_field_change(
+            production=production,
+            schedule=schedule,
+            day=day,
+            day_dept=day_dept,
+            sub_obj=sub_obj,
+            reason=reason or f'Custom field "{cleaned_label}" updated',
+            user=user,
+        )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+@transaction.atomic
+def delete_subcategory_custom_field(
+    production_id,
+    schedule_id,
+    day_id,
+    day_dept_id,
+    subcategory_id,
+    field_key,
+    organization,
+    *,
+    reason="",
+    user=None,
+):
+    production, schedule = _lock_writable_schedule(
+        production_id,
+        schedule_id,
+        organization,
+    )
+    day = _get_shooting_day_or_404(schedule, day_id, lock=True)
+    _ensure_day_writable(day)
+    day_dept = _get_day_department_or_404(day, day_dept_id, lock=True)
+    _ensure_production_department_active_for_schedule_write(
+        day_dept.production_department
+    )
+
+    sub_obj = (
+        ScheduleSubcategory.objects.select_for_update()
+        .filter(pk=subcategory_id, day_department=day_dept)
+        .first()
+    )
+    if sub_obj is None:
+        raise NotFound("Subcategory not found in this day department.")
+
+    existing_fields = list(sub_obj.custom_fields or [])
+    removed_field = next(
+        (
+            field
+            for field in existing_fields
+            if isinstance(field, dict) and field.get("key") == field_key
+        ),
+        None,
+    )
+    if removed_field is None:
+        raise NotFound(f'Custom field "{field_key}" not found on this subcategory.')
+
+    sub_obj.custom_fields = [
+        field
+        for field in existing_fields
+        if not (isinstance(field, dict) and field.get("key") == field_key)
+    ]
+    sub_obj.save(update_fields=["custom_fields", "updated_at"])
+
+    _recalculate_subcategory_items_after_field_change(
+        production=production,
+        schedule=schedule,
+        day=day,
+        day_dept=day_dept,
+        sub_obj=sub_obj,
+        removed_key=field_key,
+        reason=reason or f'Custom field "{removed_field.get("label", field_key)}" removed',
+        user=user,
+    )
+
+    schedule.updated_by = user
+    schedule.save(update_fields=["updated_by", "updated_at"])
+
+    return get_day_department_estimate(
+        production.id,
+        schedule.id,
+        day.id,
+        day_dept.id,
+        organization,
+    )
+
+
+def _merge_subcategory_custom_fields(target_sub, source_fields):
+    """Ensure target subcategory includes missing custom field definitions from source."""
+    if not source_fields:
+        return
+    existing = list(target_sub.custom_fields or [])
+    existing_keys = {f.get("key") for f in existing if isinstance(f, dict)}
+    existing_labels = {
+        _normalized_name(f.get("label")) for f in existing if isinstance(f, dict)
+    }
+    max_order = max(
+        (int(f.get("sort_order", 0)) for f in existing if isinstance(f, dict)),
+        default=0,
+    )
+    added = False
+    for field in source_fields:
+        if not isinstance(field, dict):
+            continue
+        key = field.get("key")
+        label = (field.get("label") or "").strip()
+        if not key or not label:
+            continue
+        if key in existing_keys or _normalized_name(label) in existing_labels:
+            continue
+        max_order += 10
+        existing.append(
+            {
+                "key": key,
+                "label": label,
+                "effect": field.get("effect", "ADDITIVE"),
+                "sort_order": max_order,
+            }
+        )
+        existing_keys.add(key)
+        existing_labels.add(_normalized_name(label))
+        added = True
+    if added:
+        target_sub.custom_fields = existing
+        target_sub.save(update_fields=["custom_fields", "updated_at"])
 
 
 @transaction.atomic
@@ -3904,6 +4480,7 @@ def update_estimate_item(
         "unit": item_obj.unit,
         "rate": item_obj.rate,
         "fixed_amount": item_obj.fixed_amount,
+        "custom_field_values": dict(item_obj.custom_field_values or {}),
         "notes": item_obj.notes,
         "components": [
             {
@@ -4174,6 +4751,20 @@ def _resolve_source_estimate_item_for_repeat(schedule, payload, target_days):
         }
         for comp in source_item.components.order_by("sort_order", "id")
     ]
+    source_schema_by_key = {
+        f["key"]: f
+        for f in (source_sub.custom_fields or [])
+        if isinstance(f, dict) and f.get("key")
+    }
+    copied_custom_values = {}
+    for k, v in (source_item.custom_field_values or {}).items():
+        field_def = source_schema_by_key.get(k)
+        if not field_def:
+            continue
+        if field_def.get("effect") in {"ADDITIVE", "DEDUCTION"} and not include_amounts:
+            continue
+        copied_custom_values[k] = v
+
     copied_payload = {
         "item_name": source_item.item_name,
         "group_label": source_item.group_label,
@@ -4194,6 +4785,9 @@ def _resolve_source_estimate_item_for_repeat(schedule, payload, target_days):
         "notes": source_item.notes,
         "is_extension_cost": source_item.is_extension_cost,
         "components": components,
+        "custom_field_values": copied_custom_values,
+        "_source_custom_fields": list(source_sub.custom_fields or []),
+        "_source_layout_type": source_sub.layout_type,
     }
     return source_item, source_day, prod_dept, subcat_tmpl, custom_subcat, copied_payload
 
@@ -4225,6 +4819,8 @@ def bulk_repeat_estimate_item(
     days = _resolve_repeat_target_days(schedule, payload)
 
     source_item_id = payload.get("source_estimate_item_id")
+    source_custom_fields = []
+    source_layout_type = None
     if source_item_id is not None:
         (
             source_item,
@@ -4234,6 +4830,8 @@ def bulk_repeat_estimate_item(
             custom_subcat,
             item_payload,
         ) = _resolve_source_estimate_item_for_repeat(schedule, payload, days)
+        source_custom_fields = item_payload.pop("_source_custom_fields", [])
+        source_layout_type = item_payload.pop("_source_layout_type", None)
         default_reason = (
             f'Repeated from Day {source_day.day_number} item "{source_item.item_name}"'
         )
@@ -4246,6 +4844,15 @@ def bulk_repeat_estimate_item(
                 user=user,
             )
         )
+        source_subcat_id = payload.get("source_subcategory_id")
+        if source_subcat_id is not None:
+            src_sub = ScheduleSubcategory.objects.filter(
+                pk=source_subcat_id,
+                day_department__shooting_day__schedule=schedule,
+            ).first()
+            if src_sub is not None:
+                source_custom_fields = list(src_sub.custom_fields or [])
+                source_layout_type = src_sub.layout_type
         item_payload = payload
         default_reason = "Repeated across multiple shooting days"
 
@@ -4264,6 +4871,12 @@ def bulk_repeat_estimate_item(
             subcategory_template=subcat_tmpl,
             custom_subcategory=custom_subcat,
         )
+        if source_layout_type and sub_obj.layout_type == ScheduleSubcategory.LayoutType.AUTO:
+            if source_layout_type != ScheduleSubcategory.LayoutType.AUTO:
+                sub_obj.layout_type = source_layout_type
+                sub_obj.save(update_fields=["layout_type", "updated_at"])
+        if source_custom_fields:
+            _merge_subcategory_custom_fields(sub_obj, source_custom_fields)
         if explicit_sort_order is not None:
             sort_order = explicit_sort_order
         else:
@@ -4311,6 +4924,7 @@ def bulk_repeat_estimate_item(
                 "estimated_amount": item_obj.estimated_amount,
                 "original_estimated_amount": item_obj.original_estimated_amount,
                 "is_extension_cost": item_obj.is_extension_cost,
+                "custom_field_values": dict(item_obj.custom_field_values or {}),
             }
         )
 

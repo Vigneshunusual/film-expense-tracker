@@ -9,22 +9,30 @@ import {
   Pencil,
   Plus,
   Save,
+  SlidersHorizontal,
   Tag,
   Trash2,
 } from "lucide-react";
 
 import {
   useAddDayDepartmentSubcategory,
+  useAddSubcategoryCustomField,
   useCreateEstimateItem,
   useDayDepartmentEstimate,
   useDeleteDayDepartmentSubcategory,
   useDeleteEstimateItem,
+  useDeleteSubcategoryCustomField,
   useRemoveDayDepartment,
   useSaveDayDepartmentEstimate,
   useUpdateEstimateItem,
+  useUpdateSubcategoryCustomField,
 } from "../../hooks/schedules/useSchedules";
 import { extractApiErrorMessage } from "../../utils/productionUtils";
 import {
+  buildBattaComponentsPayload,
+  computeEstimateItemPreview,
+  detectSubcategoryLayout,
+  extractBattaAllowances,
   formatScheduleInr,
   getCalculationModeLabel,
 } from "../../utils/scheduleUtils";
@@ -32,6 +40,27 @@ import AddDaySubcategoryModal from "./AddDaySubcategoryModal";
 import EstimateItemModal from "./EstimateItemModal";
 import RepeatEstimateItemModal from "./RepeatEstimateItemModal";
 import ScheduleDeleteConfirmModal from "./ScheduleDeleteConfirmModal";
+import SubcategoryCustomFieldModal from "./SubcategoryCustomFieldModal";
+
+function cleanCustomValuesForPayload(customFields = [], rawMap = {}) {
+  const result = {};
+  for (const field of customFields) {
+    if (!field?.key) continue;
+    const raw = rawMap?.[field.key];
+    if (raw === undefined || raw === null || String(raw).trim() === "") {
+      continue;
+    }
+    if (field.effect === "ADDITIVE" || field.effect === "DEDUCTION") {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        result[field.key] = parsed.toFixed(2);
+      }
+    } else {
+      result[field.key] = String(raw).trim();
+    }
+  }
+  return result;
+}
 
 export default function DayDepartmentEstimateCard({
   indexNumber,
@@ -71,6 +100,7 @@ export default function DayDepartmentEstimateCard({
   const [inlineDrafts, setInlineDrafts] = useState({});
   const [isAddSubOpen, setIsAddSubOpen] = useState(false);
   const [itemModalState, setItemModalState] = useState(null);
+  const [customFieldModalSubId, setCustomFieldModalSubId] = useState(null);
   const [repeatModalState, setRepeatModalState] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
@@ -114,6 +144,24 @@ export default function DayDepartmentEstimateCard({
   );
 
   const removeDeptMutation = useRemoveDayDepartment(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const addCustomFieldMutation = useAddSubcategoryCustomField(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const updateCustomFieldMutation = useUpdateSubcategoryCustomField(
+    productionId,
+    scheduleId,
+    dayId
+  );
+
+  const deleteCustomFieldMutation = useDeleteSubcategoryCustomField(
     productionId,
     scheduleId,
     dayId
@@ -188,7 +236,10 @@ export default function DayDepartmentEstimateCard({
           (item) =>
             (item.item_name || "").toLowerCase().includes(q) ||
             (item.group_label || "").toLowerCase().includes(q) ||
-            (item.unit || "").toLowerCase().includes(q)
+            (item.unit || "").toLowerCase().includes(q) ||
+            Object.values(item.custom_field_values || {}).some((val) =>
+              String(val || "").toLowerCase().includes(q)
+            )
         );
 
         if (subcategoryMatches) return subcategory;
@@ -206,6 +257,31 @@ export default function DayDepartmentEstimateCard({
   }, [estimate, q]);
 
   const firstSubcategory = filteredSubcategories[0] || null;
+  const allSubcategories = useMemo(
+    () => estimate?.subcategories || [],
+    [estimate]
+  );
+
+  const liveItemModalSubcategory = useMemo(() => {
+    const targetId =
+      itemModalState?.subcategory?.id ?? firstSubcategory?.id ?? null;
+    if (!targetId) return itemModalState?.subcategory || firstSubcategory || null;
+    return (
+      allSubcategories.find((s) => Number(s.id) === Number(targetId)) ||
+      itemModalState?.subcategory ||
+      firstSubcategory ||
+      null
+    );
+  }, [allSubcategories, firstSubcategory, itemModalState]);
+
+  const liveCustomFieldSubcategory = useMemo(() => {
+    if (!customFieldModalSubId) return null;
+    return (
+      allSubcategories.find(
+        (s) => Number(s.id) === Number(customFieldModalSubId)
+      ) || null
+    );
+  }, [allSubcategories, customFieldModalSubId]);
 
   const hasDirtyInline = Object.keys(inlineDrafts).length > 0;
 
@@ -230,21 +306,30 @@ export default function DayDepartmentEstimateCard({
 
   const formatPayloadNumber = (value) => Number(value).toFixed(2);
 
-  const handleInlineFieldChange = (item, field, value) => {
+  const createDraftSeed = (sub, item) => {
+    const layout = detectSubcategoryLayout(sub);
+    const batta = extractBattaAllowances(item.components);
+    return {
+      layout,
+      unit: item.unit || (layout === "BATTA" ? "call sheet" : ""),
+      quantity: item.quantity != null ? String(item.quantity) : "1",
+      rate: item.rate != null ? String(item.rate) : "0",
+      fixed_amount:
+        item.fixed_amount != null ? String(item.fixed_amount) : "0",
+      conveyance: batta.conveyance,
+      bfWithout: batta.bfWithout,
+      lWithout: batta.lWithout,
+      dinWithout: batta.dinWithout,
+      extraComponents: batta.extraComponents,
+      custom_field_values: { ...(item.custom_field_values || {}) },
+    };
+  };
+
+  const handleInlineFieldChange = (sub, item, field, value) => {
     if (isReadOnly || item.is_shared_allocation) return;
 
     setInlineDrafts((previous) => {
-      const base = previous[item.id] || {
-        unit: item.unit || "",
-        quantity:
-          item.quantity != null ? String(item.quantity) : "1",
-        rate: item.rate != null ? String(item.rate) : "0",
-        fixed_amount:
-          item.fixed_amount != null
-            ? String(item.fixed_amount)
-            : "0",
-      };
-
+      const base = previous[item.id] || createDraftSeed(sub, item);
       return {
         ...previous,
         [item.id]: {
@@ -255,29 +340,87 @@ export default function DayDepartmentEstimateCard({
     });
   };
 
+  const handleInlineCustomFieldChange = (sub, item, fieldKey, value) => {
+    if (isReadOnly || item.is_shared_allocation) return;
+
+    setInlineDrafts((previous) => {
+      const base = previous[item.id] || createDraftSeed(sub, item);
+      return {
+        ...previous,
+        [item.id]: {
+          ...base,
+          custom_field_values: {
+            ...(base.custom_field_values || {}),
+            [fieldKey]: value,
+          },
+        },
+      };
+    });
+  };
+
   const validateInlineDrafts = () => {
     for (const [itemId, draft] of Object.entries(inlineDrafts)) {
-      const item = (estimate?.subcategories || [])
-        .flatMap((subcategory) => subcategory.items || [])
-        .find((entry) => String(entry.id) === String(itemId));
-
-      if (!item || item.is_shared_allocation) continue;
-
-      if (item.calculation_mode === "FIXED") {
-        if (!isValidNonNegativeNumber(draft.fixed_amount)) {
-          return `Enter a valid non-negative fixed amount for "${item.item_name}".`;
+      let matchedSub = null;
+      let matchedItem = null;
+      for (const sub of estimate?.subcategories || []) {
+        const found = (sub.items || []).find(
+          (entry) => String(entry.id) === String(itemId)
+        );
+        if (found) {
+          matchedSub = sub;
+          matchedItem = found;
+          break;
         }
-        continue;
       }
 
-      if (!String(draft.unit || "").trim()) {
-        return `Enter a unit for "${item.item_name}".`;
+      if (!matchedItem || matchedItem.is_shared_allocation) continue;
+
+      const isBattaItem = draft.layout === "BATTA";
+      if (isBattaItem) {
+        if (!isValidNonNegativeNumber(draft.quantity)) {
+          return `Enter valid Call Sheets for "${matchedItem.item_name}".`;
+        }
+        if (!isValidNonNegativeNumber(draft.rate)) {
+          return `Enter a valid Per Call Sheet rate for "${matchedItem.item_name}".`;
+        }
+        for (const [labelText, raw] of [
+          ["Conveyance", draft.conveyance],
+          ["BF Without", draft.bfWithout],
+          ["L Without", draft.lWithout],
+          ["DIN Without", draft.dinWithout],
+        ]) {
+          if (raw !== "" && !isValidNonNegativeNumber(raw)) {
+            return `Enter a valid non-negative ${labelText} amount for "${matchedItem.item_name}".`;
+          }
+        }
+      } else if (matchedItem.calculation_mode === "FIXED") {
+        if (!isValidNonNegativeNumber(draft.fixed_amount)) {
+          return `Enter a valid non-negative fixed amount for "${matchedItem.item_name}".`;
+        }
+      } else {
+        if (!String(draft.unit || "").trim()) {
+          return `Enter a unit for "${matchedItem.item_name}".`;
+        }
+        if (!isValidNonNegativeNumber(draft.quantity)) {
+          return `Enter a valid non-negative quantity for "${matchedItem.item_name}".`;
+        }
+        if (!isValidNonNegativeNumber(draft.rate)) {
+          return `Enter a valid non-negative rate for "${matchedItem.item_name}".`;
+        }
       }
-      if (!isValidNonNegativeNumber(draft.quantity)) {
-        return `Enter a valid non-negative quantity for "${item.item_name}".`;
-      }
-      if (!isValidNonNegativeNumber(draft.rate)) {
-        return `Enter a valid non-negative rate for "${item.item_name}".`;
+
+      for (const cf of matchedSub?.custom_fields || []) {
+        if (cf.effect === "ADDITIVE" || cf.effect === "DEDUCTION") {
+          const val = draft.custom_field_values?.[cf.key];
+          if (
+            val !== undefined &&
+            val !== null &&
+            String(val).trim() !== "" &&
+            !isValidNonNegativeNumber(val)
+          ) {
+            return `Enter a valid non-negative value for "${cf.label}" on "${matchedItem.item_name}".`;
+          }
+        }
       }
     }
 
@@ -305,70 +448,117 @@ export default function DayDepartmentEstimateCard({
     }
 
     const subcategoriesPayload = (estimate.subcategories || []).map(
-      (subcategory, subcategoryIndex) => ({
-        id: subcategory.id,
-        subcategory_template_id:
-          subcategory.subcategory_template_id ?? null,
-        custom_subcategory_id:
-          subcategory.custom_subcategory_id ?? null,
-        name: subcategory.name,
-        sort_order:
-          subcategory.sort_order ?? (subcategoryIndex + 1) * 10,
+      (subcategory, subcategoryIndex) => {
+        const subCustomFields = Array.isArray(subcategory.custom_fields)
+          ? subcategory.custom_fields
+          : [];
 
-        items: (subcategory.items || []).map((item, itemIndex) => {
-          const draft = inlineDrafts[item.id];
+        return {
+          id: subcategory.id,
+          subcategory_template_id:
+            subcategory.subcategory_template_id ?? null,
+          custom_subcategory_id:
+            subcategory.custom_subcategory_id ?? null,
+          name: subcategory.name,
+          sort_order:
+            subcategory.sort_order ?? (subcategoryIndex + 1) * 10,
 
-          if (!draft || item.is_shared_allocation) {
+          items: (subcategory.items || []).map((item, itemIndex) => {
+            const draft = inlineDrafts[item.id];
+
+            if (!draft || item.is_shared_allocation) {
+              return {
+                id: item.id,
+                group_label: item.group_label || "",
+                item_name: item.item_name,
+                calculation_mode: item.calculation_mode,
+                base_mode: item.base_mode ?? null,
+                quantity:
+                  item.quantity != null
+                    ? formatPayloadNumber(item.quantity)
+                    : null,
+                unit: item.unit || "",
+                rate:
+                  item.rate != null ? formatPayloadNumber(item.rate) : null,
+                fixed_amount:
+                  item.fixed_amount != null
+                    ? formatPayloadNumber(item.fixed_amount)
+                    : null,
+                custom_field_values: item.custom_field_values || {},
+                notes: item.notes || "",
+                sort_order: item.sort_order ?? (itemIndex + 1) * 10,
+                components: (item.components || []).map(
+                  (component, componentIndex) => ({
+                    component_type: component.component_type,
+                    label: component.label,
+                    amount: formatPayloadNumber(component.amount || 0),
+                    sort_order:
+                      component.sort_order ?? (componentIndex + 1) * 10,
+                  })
+                ),
+              };
+            }
+
+            const cleanedCustomValues = cleanCustomValuesForPayload(
+              subCustomFields,
+              draft.custom_field_values
+            );
+
+            if (draft.layout === "BATTA") {
+              return {
+                id: item.id,
+                group_label: item.group_label || "",
+                item_name: item.item_name,
+                calculation_mode: "MULTI_COMPONENT",
+                base_mode: "CALL_SHEET_RATE",
+                unit: "call sheet",
+                quantity: formatPayloadNumber(draft.quantity),
+                rate: formatPayloadNumber(draft.rate),
+                fixed_amount: null,
+                custom_field_values: cleanedCustomValues,
+                notes: item.notes || "",
+                sort_order: item.sort_order ?? (itemIndex + 1) * 10,
+                components: buildBattaComponentsPayload({
+                  conveyance: draft.conveyance === "" ? 0 : draft.conveyance,
+                  bfWithout: draft.bfWithout === "" ? 0 : draft.bfWithout,
+                  lWithout: draft.lWithout === "" ? 0 : draft.lWithout,
+                  dinWithout: draft.dinWithout === "" ? 0 : draft.dinWithout,
+                  extraComponents: draft.extraComponents,
+                }),
+              };
+            }
+
+            const isFixed = item.calculation_mode === "FIXED";
+            const isMulti = item.calculation_mode === "MULTI_COMPONENT";
+
             return {
               id: item.id,
               group_label: item.group_label || "",
               item_name: item.item_name,
               calculation_mode: item.calculation_mode,
-              base_mode: item.base_mode ?? null,
-              quantity:
-                item.quantity != null
-                  ? formatPayloadNumber(item.quantity)
-                  : null,
-              unit: item.unit || "",
-              rate:
-                item.rate != null ? formatPayloadNumber(item.rate) : null,
-              fixed_amount:
-                item.fixed_amount != null
-                  ? formatPayloadNumber(item.fixed_amount)
-                  : null,
+              base_mode: isMulti ? item.base_mode : null,
+              unit: isFixed ? "" : draft.unit.trim(),
+              quantity: isFixed ? null : formatPayloadNumber(draft.quantity),
+              rate: isFixed ? null : formatPayloadNumber(draft.rate),
+              fixed_amount: isFixed
+                ? formatPayloadNumber(draft.fixed_amount)
+                : null,
+              custom_field_values: cleanedCustomValues,
               notes: item.notes || "",
               sort_order: item.sort_order ?? (itemIndex + 1) * 10,
-              components: (item.components || []).map(
-                (component, componentIndex) => ({
-                  component_type: component.component_type,
-                  label: component.label,
-                  amount: formatPayloadNumber(component.amount || 0),
-                  sort_order:
-                    component.sort_order ?? (componentIndex + 1) * 10,
-                })
-              ),
+              components: isMulti
+                ? (item.components || []).map((component, componentIndex) => ({
+                    component_type: component.component_type,
+                    label: component.label,
+                    amount: formatPayloadNumber(component.amount || 0),
+                    sort_order:
+                      component.sort_order ?? (componentIndex + 1) * 10,
+                  }))
+                : [],
             };
-          }
-
-          const isFixed = item.calculation_mode === "FIXED";
-
-          return {
-            id: item.id,
-            group_label: item.group_label || "",
-            item_name: item.item_name,
-            calculation_mode: item.calculation_mode,
-            base_mode: null,
-            unit: isFixed ? "" : draft.unit.trim(),
-            quantity: isFixed ? null : formatPayloadNumber(draft.quantity),
-            rate: isFixed ? null : formatPayloadNumber(draft.rate),
-            fixed_amount: isFixed
-              ? formatPayloadNumber(draft.fixed_amount)
-              : null,
-            notes: item.notes || "",
-            sort_order: item.sort_order ?? (itemIndex + 1) * 10,
-          };
-        }),
-      })
+          }),
+        };
+      }
     );
 
     try {
@@ -418,6 +608,7 @@ export default function DayDepartmentEstimateCard({
           },
         });
       }
+
       setIsAddSubOpen(false);
 
       onNotify?.({
@@ -477,44 +668,33 @@ export default function DayDepartmentEstimateCard({
     const resolvedSubcategory =
       itemModalState?.subcategory || targetSubcategory || firstSubcategory;
 
-    try {
-      if (itemModalState?.item) {
-        await updateItemMutation.mutateAsync({
-          dayDeptId,
-          itemId: itemModalState.item.id,
-          payload,
-        });
+    if (itemModalState?.item) {
+      await updateItemMutation.mutateAsync({
+        dayDeptId,
+        itemId: itemModalState.item.id,
+        payload,
+      });
 
-        onNotify?.({
-          type: "success",
-          title: "Item updated",
-          message: `Updated "${payload.item_name}".`,
-        });
-      } else if (resolvedSubcategory) {
-        await createItemMutation.mutateAsync({
-          dayDeptId,
-          subcategoryId: resolvedSubcategory.id,
-          payload,
-        });
-
-        onNotify?.({
-          type: "success",
-          title: "Item added",
-          message: `Added "${payload.item_name}".`,
-        });
-      }
-
-      setItemModalState(null);
-    } catch (error) {
       onNotify?.({
-        type: "error",
-        title: "Unable to save item",
-        message: extractApiErrorMessage(
-          error,
-          "Unable to save this estimate item."
-        ),
+        type: "success",
+        title: "Item updated",
+        message: `Updated "${payload.item_name}".`,
+      });
+    } else if (resolvedSubcategory) {
+      await createItemMutation.mutateAsync({
+        dayDeptId,
+        subcategoryId: resolvedSubcategory.id,
+        payload,
+      });
+
+      onNotify?.({
+        type: "success",
+        title: "Item added",
+        message: `Added "${payload.item_name}".`,
       });
     }
+
+    setItemModalState(null);
   };
 
   const requestDeleteItem = (subcategory, item) => {
@@ -609,6 +789,11 @@ export default function DayDepartmentEstimateCard({
     deleteItemMutation.isPending ||
     removeDeptMutation.isPending;
 
+  const isCustomFieldSaving =
+    addCustomFieldMutation.isPending ||
+    updateCustomFieldMutation.isPending ||
+    deleteCustomFieldMutation.isPending;
+
   const openSingleDayAddItem = () => {
     setIsAddMenuOpen(false);
     if (firstSubcategory) {
@@ -621,6 +806,520 @@ export default function DayDepartmentEstimateCard({
         message: `Create a subcategory under ${departmentSummary.name} before adding line items.`,
       });
     }
+  };
+
+  const renderDescriptionCell = (item) => {
+    const isShared = Boolean(item.is_shared_allocation);
+    const isMulti = item.calculation_mode === "MULTI_COMPONENT";
+
+    return (
+      <td className="min-w-[200px] py-2 pr-3 align-middle">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-medium text-foreground">{item.item_name}</span>
+          {item.is_extension_cost && (
+            <span className="rounded-full border border-cyan-500/30 bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+              Extension
+            </span>
+          )}
+          {isShared && (
+            <button
+              type="button"
+              onClick={() => onOpenSharedCosts?.()}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
+            >
+              <Link2 size={10} />
+              <span>Shared</span>
+            </button>
+          )}
+        </div>
+        {(item.group_label ||
+          item.notes ||
+          (isMulti && item.calculation_mode !== "MULTI_COMPONENT")) && (
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+            {[item.group_label, item.notes].filter(Boolean).join(" • ")}
+          </p>
+        )}
+      </td>
+    );
+  };
+
+  const renderCustomFieldCell = (sub, item, field, canInline) => {
+    const draft = inlineDrafts[item.id];
+    const isNumeric = field.effect === "ADDITIVE" || field.effect === "DEDUCTION";
+    const rawValue = draft
+      ? (draft.custom_field_values?.[field.key] ?? "")
+      : (item.custom_field_values?.[field.key] ?? "");
+
+    if (canInline) {
+      return (
+        <td
+          key={field.key}
+          className={`min-w-[105px] px-2 py-2 ${isNumeric ? "text-right" : ""}`}
+        >
+          <input
+            type={isNumeric ? "number" : "text"}
+            step={isNumeric ? "0.01" : undefined}
+            min={isNumeric ? "0" : undefined}
+            maxLength={isNumeric ? undefined : 120}
+            value={rawValue}
+            placeholder={isNumeric ? "0" : "—"}
+            onChange={(event) =>
+              handleInlineCustomFieldChange(
+                sub,
+                item,
+                field.key,
+                event.target.value
+              )
+            }
+            aria-label={`${field.label} for ${item.item_name}`}
+            className={`h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600 ${
+              isNumeric ? "text-right tabular-nums" : ""
+            }`}
+          />
+        </td>
+      );
+    }
+
+    return (
+      <td
+        key={field.key}
+        className={`min-w-[95px] px-2 py-2 text-xs text-muted-foreground ${
+          isNumeric ? "text-right tabular-nums" : ""
+        }`}
+      >
+        {rawValue !== "" && rawValue !== null && rawValue !== undefined
+          ? isNumeric
+            ? formatScheduleInr(rawValue)
+            : rawValue
+          : "—"}
+      </td>
+    );
+  };
+
+  const renderActionsCell = (sub, item) => {
+    const isShared = Boolean(item.is_shared_allocation);
+    return (
+      <td className="w-[100px] py-2 pl-2 text-right whitespace-nowrap">
+        {!isReadOnly && !isShared ? (
+          <div className="inline-flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() =>
+                setRepeatModalState({
+                  sourceItem: item,
+                  defaultSubcategory: sub,
+                })
+              }
+              title="Repeat to Other Days"
+              aria-label={`Repeat ${item.item_name} to other days`}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+            >
+              <Copy size={13} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setItemModalState({
+                  subcategory: sub,
+                  item,
+                })
+              }
+              title="Edit item"
+              aria-label={`Edit ${item.item_name}`}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
+            >
+              <Pencil size={13} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => requestDeleteItem(sub, item)}
+              title="Delete item"
+              aria-label={`Delete ${item.item_name}`}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+        ) : isShared ? (
+          <span className="text-[11px] text-muted-foreground">Locked</span>
+        ) : null}
+      </td>
+    );
+  };
+
+  const renderCustomHeaderCells = (customFields) =>
+    customFields.map((field) => (
+      <th
+        key={field.key}
+        className={`px-2 py-1.5 whitespace-nowrap ${
+          field.effect === "INFO" ? "text-left" : "text-right"
+        }`}
+      >
+        <span>{field.label}</span>
+        {field.effect === "DEDUCTION" && (
+          <span className="ml-1 text-[9px] font-normal text-amber-600 dark:text-amber-400">
+            (−₹)
+          </span>
+        )}
+        {field.effect === "ADDITIVE" && (
+          <span className="ml-1 text-[9px] font-normal text-blue-600 dark:text-blue-400">
+            (+₹)
+          </span>
+        )}
+      </th>
+    ));
+
+  const renderHireTable = (sub, subIdx, items) => {
+    const customFields = Array.isArray(sub.custom_fields)
+      ? sub.custom_fields
+      : [];
+
+    return (
+      <table className="w-full min-w-[680px] border-collapse text-left text-xs sm:text-sm">
+        <thead>
+          <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
+            <th className="w-[46px] py-1.5 pr-2">#</th>
+            <th className="min-w-[200px] py-1.5 pr-3">Item / Description</th>
+            <th className="w-[100px] px-2 py-1.5">Unit</th>
+            <th className="w-[84px] px-2 py-1.5 text-right">Qty</th>
+            <th className="w-[116px] px-2 py-1.5 text-right">Rate (₹)</th>
+            {renderCustomHeaderCells(customFields)}
+            <th className="w-[116px] px-2 py-1.5 text-right whitespace-nowrap">
+              Amount (₹)
+            </th>
+            <th className="w-[100px] py-1.5 pl-2 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item, itemIdx) => {
+            const draft = inlineDrafts[item.id];
+            const isShared = Boolean(item.is_shared_allocation);
+            const isMulti = item.calculation_mode === "MULTI_COMPONENT";
+            const isFixed = item.calculation_mode === "FIXED";
+            const canInline = !isReadOnly && !isShared && !isMulti;
+
+            const displayUnit = draft?.unit ?? (item.unit || "");
+            const displayQty =
+              draft?.quantity ??
+              (item.quantity != null ? String(item.quantity) : "");
+            const displayRate =
+              draft?.rate ?? (item.rate != null ? String(item.rate) : "");
+            const displayFixed =
+              draft?.fixed_amount ??
+              (item.fixed_amount != null ? String(item.fixed_amount) : "0");
+
+            const linePreview = draft
+              ? computeEstimateItemPreview({
+                  calculationMode: item.calculation_mode,
+                  baseMode: item.base_mode || "FIXED",
+                  quantity: displayQty,
+                  rate: displayRate,
+                  fixedAmount: displayFixed,
+                  components: item.components || [],
+                  customFields,
+                  customFieldValues: draft.custom_field_values || {},
+                }).estimatedAmount
+              : item.estimated_amount;
+
+            return (
+              <tr
+                key={item.id}
+                className="border-b border-border/50 last:border-none hover:bg-muted/20"
+              >
+                <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
+                  {subIdx + 1}.{itemIdx + 1}
+                </td>
+
+                {renderDescriptionCell(item)}
+
+                <td className="w-[100px] px-2 py-2">
+                  {canInline && !isFixed ? (
+                    <input
+                      type="text"
+                      value={displayUnit}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          "unit",
+                          event.target.value
+                        )
+                      }
+                      aria-label={`Unit for ${item.item_name}`}
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {item.unit || getCalculationModeLabel(item.calculation_mode)}
+                    </span>
+                  )}
+                </td>
+
+                <td className="w-[84px] px-2 py-2 text-right">
+                  {canInline && !isFixed ? (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={displayQty}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          "quantity",
+                          event.target.value
+                        )
+                      }
+                      aria-label={`Quantity for ${item.item_name}`}
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {item.quantity != null ? item.quantity : "—"}
+                    </span>
+                  )}
+                </td>
+
+                <td className="w-[116px] px-2 py-2 text-right">
+                  {canInline ? (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={isFixed ? displayFixed : displayRate}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          isFixed ? "fixed_amount" : "rate",
+                          event.target.value
+                        )
+                      }
+                      aria-label={
+                        isFixed
+                          ? `Fixed amount for ${item.item_name}`
+                          : `Rate for ${item.item_name}`
+                      }
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {item.rate != null
+                        ? formatScheduleInr(item.rate)
+                        : item.fixed_amount != null
+                          ? formatScheduleInr(item.fixed_amount)
+                          : "—"}
+                    </span>
+                  )}
+                </td>
+
+                {customFields.map((field) =>
+                  renderCustomFieldCell(sub, item, field, canInline)
+                )}
+
+                <td className="w-[116px] px-2 py-2 text-right font-semibold tabular-nums text-foreground whitespace-nowrap">
+                  {formatScheduleInr(linePreview)}
+                </td>
+
+                {renderActionsCell(sub, item)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderBattaTable = (sub, subIdx, items) => {
+    const customFields = Array.isArray(sub.custom_fields)
+      ? sub.custom_fields
+      : [];
+
+    return (
+      <table className="w-full min-w-[920px] border-collapse text-left text-xs sm:text-sm">
+        <thead>
+          <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
+            <th className="w-[46px] py-1.5 pr-2">#</th>
+            <th className="min-w-[190px] py-1.5 pr-3">Person / Description</th>
+            <th className="w-[82px] px-2 py-1.5 text-right whitespace-nowrap">
+              Call Sheets
+            </th>
+            <th className="w-[108px] px-2 py-1.5 text-right whitespace-nowrap">
+              Per Call Sheet (₹)
+            </th>
+            <th className="w-[96px] px-2 py-1.5 text-right whitespace-nowrap">
+              Conveyance (₹)
+            </th>
+            <th className="w-[92px] px-2 py-1.5 text-right whitespace-nowrap">
+              BF Without (₹)
+            </th>
+            <th className="w-[90px] px-2 py-1.5 text-right whitespace-nowrap">
+              L Without (₹)
+            </th>
+            <th className="w-[96px] px-2 py-1.5 text-right whitespace-nowrap">
+              DIN Without (₹)
+            </th>
+            {renderCustomHeaderCells(customFields)}
+            <th className="w-[112px] px-2 py-1.5 text-right whitespace-nowrap">
+              Total (₹)
+            </th>
+            <th className="w-[100px] py-1.5 pl-2 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item, itemIdx) => {
+            const draft = inlineDrafts[item.id];
+            const isShared = Boolean(item.is_shared_allocation);
+            const isStandardBattaItem =
+              item.calculation_mode === "CALL_SHEET_RATE" ||
+              (item.calculation_mode === "MULTI_COMPONENT" &&
+                item.base_mode === "CALL_SHEET_RATE");
+
+            const canInlineBatta = !isReadOnly && !isShared && isStandardBattaItem;
+            const allowances = extractBattaAllowances(item.components);
+
+            const displayCallSheets =
+              draft?.quantity ??
+              (item.quantity != null ? String(item.quantity) : "1");
+            const displayRate =
+              draft?.rate ?? (item.rate != null ? String(item.rate) : "0");
+            const displayConveyance = draft?.conveyance ?? allowances.conveyance;
+            const displayBf = draft?.bfWithout ?? allowances.bfWithout;
+            const displayL = draft?.lWithout ?? allowances.lWithout;
+            const displayDin = draft?.dinWithout ?? allowances.dinWithout;
+
+            const linePreview = draft
+              ? computeEstimateItemPreview({
+                  calculationMode: "MULTI_COMPONENT",
+                  baseMode: "CALL_SHEET_RATE",
+                  quantity: displayCallSheets,
+                  rate: displayRate,
+                  components: buildBattaComponentsPayload({
+                    conveyance: displayConveyance,
+                    bfWithout: displayBf,
+                    lWithout: displayL,
+                    dinWithout: displayDin,
+                    extraComponents: draft.extraComponents,
+                  }),
+                  customFields,
+                  customFieldValues: draft.custom_field_values || {},
+                }).estimatedAmount
+              : item.estimated_amount;
+
+            return (
+              <tr
+                key={item.id}
+                className="border-b border-border/50 last:border-none hover:bg-muted/20"
+              >
+                <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
+                  {subIdx + 1}.{itemIdx + 1}
+                </td>
+
+                {renderDescriptionCell(item)}
+
+                <td className="w-[82px] px-2 py-2 text-right">
+                  {canInlineBatta ? (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={displayCallSheets}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          "quantity",
+                          event.target.value
+                        )
+                      }
+                      aria-label={`Call Sheets for ${item.item_name}`}
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {item.quantity != null ? item.quantity : "—"}
+                    </span>
+                  )}
+                </td>
+
+                <td className="w-[108px] px-2 py-2 text-right">
+                  {canInlineBatta ? (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={displayRate}
+                      onChange={(event) =>
+                        handleInlineFieldChange(
+                          sub,
+                          item,
+                          "rate",
+                          event.target.value
+                        )
+                      }
+                      aria-label={`Per Call Sheet for ${item.item_name}`}
+                      className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                    />
+                  ) : (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {item.rate != null
+                        ? formatScheduleInr(item.rate)
+                        : item.fixed_amount != null
+                          ? formatScheduleInr(item.fixed_amount)
+                          : "—"}
+                    </span>
+                  )}
+                </td>
+
+                {[
+                  ["conveyance", displayConveyance, "Conveyance"],
+                  ["bfWithout", displayBf, "BF Without"],
+                  ["lWithout", displayL, "L Without"],
+                  ["dinWithout", displayDin, "DIN Without"],
+                ].map(([fieldName, val, labelText]) => (
+                  <td key={fieldName} className="w-[92px] px-2 py-2 text-right">
+                    {canInlineBatta ? (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={val}
+                        onChange={(event) =>
+                          handleInlineFieldChange(
+                            sub,
+                            item,
+                            fieldName,
+                            event.target.value
+                          )
+                        }
+                        aria-label={`${labelText} for ${item.item_name}`}
+                        className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
+                      />
+                    ) : (
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {formatScheduleInr(val)}
+                      </span>
+                    )}
+                  </td>
+                ))}
+
+                {customFields.map((field) =>
+                  renderCustomFieldCell(sub, item, field, canInlineBatta)
+                )}
+
+                <td className="w-[112px] px-2 py-2 text-right font-semibold tabular-nums text-foreground whitespace-nowrap">
+                  {formatScheduleInr(linePreview)}
+                </td>
+
+                {renderActionsCell(sub, item)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    );
   };
 
   return (
@@ -853,6 +1552,8 @@ export default function DayDepartmentEstimateCard({
               {filteredSubcategories.map((sub, subIdx) => {
                 const isSubCollapsed = getIsSubCollapsed(sub.id);
                 const items = sub.items || [];
+                const layout = detectSubcategoryLayout(sub);
+                const customFieldCount = (sub.custom_fields || []).length;
                 const hasSharedSubItem = items.some(
                   (item) => item.is_shared_allocation
                 );
@@ -860,7 +1561,7 @@ export default function DayDepartmentEstimateCard({
                 return (
                   <div key={sub.id} className="bg-card">
                     {/* Subcategory Accordion Row */}
-                    <div className="flex items-center justify-between gap-3 bg-blue-500/[0.03] px-5 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-blue-500/[0.03] px-5 py-2">
                       <button
                         type="button"
                         onClick={() => toggleSubCollapsed(sub.id)}
@@ -887,9 +1588,34 @@ export default function DayDepartmentEstimateCard({
                         <span className="text-xs font-normal text-muted-foreground">
                           ({items.length})
                         </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            layout === "BATTA"
+                              ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                              : "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          {layout === "BATTA" ? "Batta" : "Hire"}
+                        </span>
                       </button>
 
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2">
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomFieldModalSubId(sub.id)}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-blue-500/40 hover:text-blue-600 dark:hover:text-blue-400"
+                            title="Add or manage custom columns for this subcategory"
+                          >
+                            <SlidersHorizontal size={11} />
+                            <span>
+                              {customFieldCount > 0
+                                ? `Fields (${customFieldCount})`
+                                : "+ Add Field"}
+                            </span>
+                          </button>
+                        )}
+
                         <span className="text-xs font-bold tabular-nums text-foreground sm:text-sm">
                           {formatScheduleInr(sub.subtotal)}
                         </span>
@@ -915,267 +1641,15 @@ export default function DayDepartmentEstimateCard({
                       </div>
                     </div>
 
-                    {/* Spreadsheet Items Table */}
+                    {/* Spreadsheet Items Table (Local Scrollable Container) */}
                     {!isSubCollapsed && (
-                      <div className="px-4 py-2 sm:px-6">
+                      <div className="px-4 py-2 sm:px-5">
                         {items.length > 0 && (
-                          <table className="w-full table-fixed border-collapse text-left text-xs sm:text-sm">
-                            <colgroup>
-                              <col className="w-[6%]" />
-                              <col className="w-[32%]" />
-                              <col className="w-[12%]" />
-                              <col className="w-[11%]" />
-                              <col className="w-[14%]" />
-                              <col className="w-[14%]" />
-                              <col className="w-[11%]" />
-                            </colgroup>
-                            <thead>
-                              <tr className="border-b border-border/70 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-[11px]">
-                                <th className="py-1.5 pr-2">#</th>
-                                <th className="py-1.5 pr-4">Item / Description</th>
-                                <th className="px-2 py-1.5">Unit</th>
-                                <th className="px-2 py-1.5 text-right">Qty</th>
-                                <th className="px-2 py-1.5 text-right">Rate (₹)</th>
-                                <th className="px-2 py-1.5 text-right">Amount (₹)</th>
-                                <th className="py-1.5 pl-2 text-right">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {items.map((item, itemIdx) => {
-                                const draft = inlineDrafts[item.id];
-                                const isShared = Boolean(
-                                  item.is_shared_allocation
-                                );
-                                const isMulti =
-                                  item.calculation_mode === "MULTI_COMPONENT";
-                                const isFixed =
-                                  item.calculation_mode === "FIXED";
-                                const canInline =
-                                  !isReadOnly && !isShared && !isMulti;
-
-                                const displayUnit =
-                                  draft?.unit ?? (item.unit || "");
-                                const displayQty =
-                                  draft?.quantity ??
-                                  (item.quantity != null
-                                    ? String(item.quantity)
-                                    : "");
-                                const displayRate =
-                                  draft?.rate ??
-                                  (item.rate != null ? String(item.rate) : "");
-                                const displayFixed =
-                                  draft?.fixed_amount ??
-                                  (item.fixed_amount != null
-                                    ? String(item.fixed_amount)
-                                    : "0");
-
-                                const linePreview = draft
-                                  ? isFixed
-                                    ? Number(displayFixed || 0)
-                                    : Number(displayQty || 0) *
-                                      Number(displayRate || 0)
-                                  : item.estimated_amount;
-
-                                return (
-                                  <tr
-                                    key={item.id}
-                                    className="border-b border-border/50 last:border-none hover:bg-muted/20"
-                                  >
-                                    <td className="py-2 pr-2 text-xs font-medium text-muted-foreground">
-                                      {subIdx + 1}.{itemIdx + 1}
-                                    </td>
-
-                                    <td className="py-2 pr-3">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="font-medium text-foreground">
-                                          {item.item_name}
-                                        </span>
-                                        <span className="rounded bg-slate-500/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
-                                          {getCalculationModeLabel(
-                                            item.calculation_mode
-                                          )}
-                                        </span>
-                                        {item.is_extension_cost && (
-                                          <span className="rounded-full border border-cyan-500/30 bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
-                                            Extension
-                                          </span>
-                                        )}
-                                        {isShared && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              onOpenSharedCosts?.()
-                                            }
-                                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
-                                          >
-                                            <Link2 size={10} />
-                                            <span>Shared</span>
-                                          </button>
-                                        )}
-                                      </div>
-                                      {(item.group_label ||
-                                        item.notes ||
-                                        (isMulti &&
-                                          item.components?.length > 0)) && (
-                                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                                          {[
-                                            item.group_label,
-                                            isMulti &&
-                                            item.components?.length > 0
-                                              ? `${item.components.length} component(s)`
-                                              : null,
-                                            item.notes,
-                                          ]
-                                            .filter(Boolean)
-                                            .join(" • ")}
-                                        </p>
-                                      )}
-                                    </td>
-
-                                    <td className="px-2 py-2">
-                                      {canInline && !isFixed ? (
-                                        <input
-                                          type="text"
-                                          value={displayUnit}
-                                          onChange={(event) =>
-                                            handleInlineFieldChange(
-                                              item,
-                                              "unit",
-                                              event.target.value
-                                            )
-                                          }
-                                          aria-label={`Unit for ${item.item_name}`}
-                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-blue-600"
-                                        />
-                                      ) : (
-                                        <span className="text-xs text-muted-foreground">
-                                          {item.unit || "—"}
-                                        </span>
-                                      )}
-                                    </td>
-
-                                    <td className="px-2 py-2 text-right">
-                                      {canInline && !isFixed ? (
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0"
-                                          value={displayQty}
-                                          onChange={(event) =>
-                                            handleInlineFieldChange(
-                                              item,
-                                              "quantity",
-                                              event.target.value
-                                            )
-                                          }
-                                          aria-label={`Quantity for ${item.item_name}`}
-                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                                        />
-                                      ) : (
-                                        <span className="text-xs tabular-nums text-muted-foreground">
-                                          {item.quantity != null
-                                            ? item.quantity
-                                            : "—"}
-                                        </span>
-                                      )}
-                                    </td>
-
-                                    <td className="px-2 py-2 text-right">
-                                      {canInline ? (
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0"
-                                          value={
-                                            isFixed ? displayFixed : displayRate
-                                          }
-                                          onChange={(event) =>
-                                            handleInlineFieldChange(
-                                              item,
-                                              isFixed ? "fixed_amount" : "rate",
-                                              event.target.value
-                                            )
-                                          }
-                                          aria-label={
-                                            isFixed
-                                              ? `Fixed amount for ${item.item_name}`
-                                              : `Rate for ${item.item_name}`
-                                          }
-                                          className="h-7 w-full rounded-lg border border-input bg-background px-1.5 text-right text-xs tabular-nums text-foreground outline-none focus:border-blue-600"
-                                        />
-                                      ) : (
-                                        <span className="text-xs tabular-nums text-muted-foreground">
-                                          {item.rate != null
-                                            ? formatScheduleInr(item.rate)
-                                            : item.fixed_amount != null
-                                              ? formatScheduleInr(
-                                                  item.fixed_amount
-                                                )
-                                              : "—"}
-                                        </span>
-                                      )}
-                                    </td>
-
-                                    <td className="px-2 py-2 text-right font-semibold tabular-nums text-foreground">
-                                      {formatScheduleInr(linePreview)}
-                                    </td>
-
-                                    <td className="py-2 pl-2 text-right">
-                                      {!isReadOnly && !isShared ? (
-                                        <div className="inline-flex items-center gap-0.5">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setRepeatModalState({
-                                                sourceItem: item,
-                                                defaultSubcategory: sub,
-                                              })
-                                            }
-                                            title="Repeat to Other Days"
-                                            aria-label={`Repeat ${item.item_name} to other days`}
-                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
-                                          >
-                                            <Copy size={13} />
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setItemModalState({
-                                                subcategory: sub,
-                                                item,
-                                              })
-                                            }
-                                            title="Edit item"
-                                            aria-label={`Edit ${item.item_name}`}
-                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-500/10 dark:text-blue-400"
-                                          >
-                                            <Pencil size={13} />
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              requestDeleteItem(sub, item)
-                                            }
-                                            title="Delete item"
-                                            aria-label={`Delete ${item.item_name}`}
-                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-destructive hover:bg-destructive/10"
-                                          >
-                                            <Trash2 size={13} />
-                                          </button>
-                                        </div>
-                                      ) : isShared ? (
-                                        <span className="text-[11px] text-muted-foreground">
-                                          Locked
-                                        </span>
-                                      ) : null}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                          <div className="overflow-x-auto pb-1">
+                            {layout === "BATTA"
+                              ? renderBattaTable(sub, subIdx, items)
+                              : renderHireTable(sub, subIdx, items)}
+                          </div>
                         )}
 
                         {!isReadOnly && (
@@ -1191,7 +1665,18 @@ export default function DayDepartmentEstimateCard({
                               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/35 bg-blue-500/[0.06] px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-600 hover:text-white dark:text-blue-300"
                             >
                               <Plus size={13} />
-                              <span>Add Item</span>
+                              <span>
+                                {layout === "BATTA" ? "Add Person" : "Add Item"}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setCustomFieldModalSubId(sub.id)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                            >
+                              <Plus size={12} className="text-blue-600 dark:text-blue-400" />
+                              <span>Add Field</span>
                             </button>
 
                             <button
@@ -1263,18 +1748,17 @@ export default function DayDepartmentEstimateCard({
           (!isReadOnly && isExternalAddItemOpen && Boolean(firstSubcategory))
         }
         departmentName={estimate?.name || departmentSummary.name}
-        subcategoryName={
-          itemModalState?.subcategory?.name || firstSubcategory?.name || ""
-        }
+        subcategoryName={liveItemModalSubcategory?.name || ""}
+        subcategory={liveItemModalSubcategory}
         item={itemModalState?.item || null}
         isSubmitting={
           createItemMutation.isPending || updateItemMutation.isPending
         }
+        onOpenCustomFields={(subObj) => {
+          if (subObj?.id) setCustomFieldModalSubId(subObj.id);
+        }}
         onSubmit={async (payload) => {
-          await handleItemModalSubmit(
-            payload,
-            itemModalState?.subcategory || firstSubcategory
-          );
+          await handleItemModalSubmit(payload, liveItemModalSubcategory);
           onCloseExternalAddItem?.();
         }}
         onClose={() => {
@@ -1285,6 +1769,53 @@ export default function DayDepartmentEstimateCard({
             setItemModalState(null);
             onCloseExternalAddItem?.();
           }
+        }}
+      />
+
+      {/* Subcategory Persistent Custom Fields Modal (+ Add Field) */}
+      <SubcategoryCustomFieldModal
+        isOpen={Boolean(liveCustomFieldSubcategory)}
+        subcategory={liveCustomFieldSubcategory}
+        isSaving={isCustomFieldSaving}
+        onAddField={async (payload) => {
+          await addCustomFieldMutation.mutateAsync({
+            dayDeptId,
+            subcategoryId: liveCustomFieldSubcategory.id,
+            payload,
+          });
+          onNotify?.({
+            type: "success",
+            title: "Custom field added",
+            message: `Added column "${payload.label}" to ${liveCustomFieldSubcategory.name}.`,
+          });
+        }}
+        onUpdateField={async ({ fieldKey, payload }) => {
+          await updateCustomFieldMutation.mutateAsync({
+            dayDeptId,
+            subcategoryId: liveCustomFieldSubcategory.id,
+            fieldKey,
+            payload,
+          });
+          onNotify?.({
+            type: "success",
+            title: "Custom field updated",
+            message: `Updated column in ${liveCustomFieldSubcategory.name}.`,
+          });
+        }}
+        onDeleteField={async ({ fieldKey }) => {
+          await deleteCustomFieldMutation.mutateAsync({
+            dayDeptId,
+            subcategoryId: liveCustomFieldSubcategory.id,
+            fieldKey,
+          });
+          onNotify?.({
+            type: "success",
+            title: "Custom field removed",
+            message: `Removed column from ${liveCustomFieldSubcategory.name}.`,
+          });
+        }}
+        onClose={() => {
+          if (!isCustomFieldSaving) setCustomFieldModalSubId(null);
         }}
       />
 

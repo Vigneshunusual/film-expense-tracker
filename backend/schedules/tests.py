@@ -5499,3 +5499,299 @@ class Phase2BulkRepeatEstimateTests(ScheduleModuleAPITestBase):
             ).status_code,
             status.HTTP_404_NOT_FOUND,
         )
+
+    def test_hire_and_batta_layouts_custom_fields_calculations_revisions_and_isolation(self):
+        """
+        Verify Hire vs Batta effective_layout detection, persistent custom fields
+        (ADDITIVE, DEDUCTION, INFO), Batta allowance math (allowances never
+        multiplied by call sheets), field rename/delete recalculations with revision
+        history, day isolation, and Workflow B + Workflow A bulk repeat propagation.
+        """
+        self.client.force_authenticate(user=self.manager)
+        sched = self.client.post(
+            self._schedules_url(self.leo.id),
+            {"name": "Hire Batta Separation", "planned_days_count": 3, "status": "ACTIVE"},
+            format="json",
+        ).data
+        sid = sched["id"]
+        d1_id = sched["days"][0]["id"]
+        d2_id = sched["days"][1]["id"]
+        d3_id = sched["days"][2]["id"]
+
+        dd1 = self.client.post(
+            self._schedules_url(self.leo.id, f"{sid}/days/{d1_id}/departments/"),
+            {"production_department_id": self.leo_camera_dept.id},
+            format="json",
+        ).data
+
+        # Add Hire & Batta subcategories
+        hire_sub = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_hire_tmpl.id},
+            format="json",
+        ).data
+        batta_sub_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/"
+            ),
+            {"subcategory_template_id": self.cam_batta_tmpl.id},
+            format="json",
+        )
+        self.assertEqual(batta_sub_resp.status_code, status.HTTP_201_CREATED)
+        batta_sub = batta_sub_resp.data
+
+        self.assertEqual(hire_sub["effective_layout"], "HIRE")
+        self.assertEqual(batta_sub["effective_layout"], "BATTA")
+
+        # 1. Add custom fields to Hire (INFO + ADDITIVE + DEDUCTION)
+        cf_base_url = self._schedules_url(
+            self.leo.id,
+            f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{hire_sub['id']}/custom-fields/",
+        )
+        res = self.client.post(
+            cf_base_url,
+            {"label": "Rental Days", "effect": "INFO"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        res = self.client.post(
+            cf_base_url,
+            {"label": "Transport", "effect": "ADDITIVE"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        res = self.client.post(
+            cf_base_url,
+            {"label": "Discount", "effect": "DEDUCTION"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        hire_sub_updated = next(
+            s for s in res.data["subcategories"] if s["id"] == hire_sub["id"]
+        )
+        self.assertEqual(len(hire_sub_updated["custom_fields"]), 3)
+        rental_days_key = hire_sub_updated["custom_fields"][0]["key"]
+        transport_key = hire_sub_updated["custom_fields"][1]["key"]
+        discount_key = hire_sub_updated["custom_fields"][2]["key"]
+
+        # Duplicate / reserved column name rejected
+        self.assertEqual(
+            self.client.post(
+                cf_base_url,
+                {"label": "transport", "effect": "ADDITIVE"},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post(
+                cf_base_url,
+                {"label": "Rate", "effect": "ADDITIVE"},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Create Hire item: 1 * 15000 + 500 Transport - 200 Discount = 15300 (Rental Days = 3 days does not add)
+        hire_item_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{hire_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Arri Alexa Mini LF",
+                "calculation_mode": "QUANTITY_RATE",
+                "unit": "Units",
+                "quantity": "1.00",
+                "rate": "15000.00",
+                "custom_field_values": {
+                    rental_days_key: "3 days",
+                    transport_key: "500.00",
+                    discount_key: "200.00",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(hire_item_resp.status_code, status.HTTP_201_CREATED)
+        hire_item = next(
+            i
+            for s in hire_item_resp.data["subcategories"]
+            if s["id"] == hire_sub["id"]
+            for i in s["items"]
+        )
+        self.assertEqual(Decimal(str(hire_item["estimated_amount"])), Decimal("15300.00"))
+        self.assertEqual(hire_item["custom_field_values"][rental_days_key], "3 days")
+
+        # 2. Add custom field to Batta + create Focus Puller (1.5 * 4000 + 200 + 120 + 120 + 120 + 300 = 6860)
+        batta_cf_url = self._schedules_url(
+            self.leo.id,
+            f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{batta_sub['id']}/custom-fields/",
+        )
+        batta_cf_res = self.client.post(
+            batta_cf_url,
+            {"label": "Night Allowance", "effect": "AUTO"},
+            format="json",
+        )
+        self.assertEqual(batta_cf_res.status_code, status.HTTP_201_CREATED)
+        batta_sub_updated = next(
+            s for s in batta_cf_res.data["subcategories"] if s["id"] == batta_sub["id"]
+        )
+        night_key = batta_sub_updated["custom_fields"][0]["key"]
+        self.assertEqual(batta_sub_updated["custom_fields"][0]["effect"], "ADDITIVE")
+
+        batta_item_resp = self.client.post(
+            self._schedules_url(
+                self.leo.id,
+                f"{sid}/days/{d1_id}/departments/{dd1['id']}/subcategories/{batta_sub['id']}/items/",
+            ),
+            {
+                "item_name": "Focus Puller",
+                "calculation_mode": "MULTI_COMPONENT",
+                "base_mode": "CALL_SHEET_RATE",
+                "unit": "call sheet",
+                "quantity": "1.50",
+                "rate": "4000.00",
+                "components": [
+                    {"component_type": "CONVEYANCE", "label": "Conveyance", "amount": "200.00"},
+                    {"component_type": "BREAKFAST", "label": "BF Without", "amount": "120.00"},
+                    {"component_type": "LUNCH", "label": "L Without", "amount": "120.00"},
+                    {"component_type": "DINNER", "label": "DIN Without", "amount": "120.00"},
+                ],
+                "custom_field_values": {night_key: "300.00"},
+            },
+            format="json",
+        )
+        self.assertEqual(batta_item_resp.status_code, status.HTTP_201_CREATED)
+        batta_item = next(
+            i
+            for s in batta_item_resp.data["subcategories"]
+            if s["id"] == batta_sub["id"]
+            for i in s["items"]
+        )
+        # Base = 6000; allowances (200+120+120+120 = 560) NOT multiplied by 1.5; custom = 300 -> Total 6860
+        self.assertEqual(Decimal(str(batta_item["base_amount"])), Decimal("6000.00"))
+        self.assertEqual(Decimal(str(batta_item["components_total"])), Decimal("560.00"))
+        self.assertEqual(Decimal(str(batta_item["estimated_amount"])), Decimal("6860.00"))
+
+        # Confirm persistence on fresh GET refetch
+        refetch_res = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d1_id}/departments/{dd1['id']}/estimate/"
+            )
+        )
+        self.assertEqual(refetch_res.status_code, status.HTTP_200_OK)
+        refetched_batta_sub = next(
+            s for s in refetch_res.data["subcategories"] if s["id"] == batta_sub["id"]
+        )
+        self.assertEqual(refetched_batta_sub["custom_fields"][0]["label"], "Night Allowance")
+        self.assertEqual(
+            refetched_batta_sub["items"][0]["custom_field_values"][night_key],
+            "300.00",
+        )
+
+        # 3. Workflow B repeat copies Batta allowances + custom field schema/values to Day 2
+        repeat_b = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "source_estimate_item_id": batta_item["id"],
+                "shooting_day_ids": [d2_id],
+                "include_amounts": True,
+            },
+            format="json",
+        )
+        self.assertEqual(repeat_b.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(repeat_b.data["per_day_estimated_amount"])), Decimal("6860.00"))
+
+        d2_dept = ScheduleDayDepartment.objects.get(
+            shooting_day_id=d2_id,
+            production_department=self.leo_camera_dept,
+        )
+        d2_est = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d2_id}/departments/{d2_dept.id}/estimate/"
+            )
+        ).data
+        d2_batta_sub = d2_est["subcategories"][0]
+        self.assertEqual(d2_batta_sub["effective_layout"], "BATTA")
+        self.assertEqual(len(d2_batta_sub["custom_fields"]), 1)
+        self.assertEqual(d2_batta_sub["items"][0]["custom_field_values"][night_key], "300.00")
+
+        # Day isolation check: adding another field on Day 1 does NOT mutate Day 2's custom_fields
+        self.client.post(
+            batta_cf_url,
+            {"label": "Extra Travel", "effect": "ADDITIVE"},
+            format="json",
+        )
+        d2_est_after = self.client.get(
+            self._schedules_url(
+                self.leo.id, f"{sid}/days/{d2_id}/departments/{d2_dept.id}/estimate/"
+            )
+        ).data
+        self.assertEqual(len(d2_est_after["subcategories"][0]["custom_fields"]), 1)
+
+        # 4. Deleting custom field on Day 1 recalculates Day 1 item & creates ITEM_UPDATED revision
+        del_cf_res = self.client.delete(f"{batta_cf_url}{night_key}/")
+        self.assertEqual(del_cf_res.status_code, status.HTTP_200_OK)
+        d1_batta_sub_after = next(
+            s for s in del_cf_res.data["subcategories"] if s["id"] == batta_sub["id"]
+        )
+        self.assertEqual(
+            Decimal(str(d1_batta_sub_after["items"][0]["estimated_amount"])),
+            Decimal("6560.00"),
+        )
+        self.assertTrue(
+            ScheduleEstimateRevision.objects.filter(
+                estimate_item_id=batta_item["id"],
+                action_type=ScheduleEstimateRevision.ActionType.ITEM_UPDATED,
+                new_amount=Decimal("6560.00"),
+            ).exists()
+        )
+
+        # 5. Workflow A with source_subcategory_id copies Hire custom columns to Day 3
+        repeat_a = self.client.post(
+            self._bulk_repeat_url(self.leo.id, sid),
+            {
+                "production_department_id": self.leo_camera_dept.id,
+                "subcategory_template_id": self.cam_hire_tmpl.id,
+                "source_subcategory_id": hire_sub["id"],
+                "item_name": "Zoom Lens",
+                "calculation_mode": "QUANTITY_RATE",
+                "unit": "Units",
+                "quantity": "1.00",
+                "rate": "5000.00",
+                "custom_field_values": {transport_key: "250.00"},
+                "shooting_day_ids": [d3_id],
+            },
+            format="json",
+        )
+        self.assertEqual(repeat_a.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(repeat_a.data["per_day_estimated_amount"])), Decimal("5250.00"))
+
+        # 6. Permissions & completed schedule lock enforce read-only custom field restrictions
+        self.client.force_authenticate(user=self.accountant)
+        self.assertEqual(
+            self.client.post(
+                cf_base_url,
+                {"label": "Blocked", "effect": "INFO"},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.client.force_authenticate(user=self.manager)
+        self.client.patch(
+            self._schedules_url(self.leo.id, f"{sid}/"),
+            {"status": "COMPLETED"},
+            format="json",
+        )
+        self.assertEqual(
+            self.client.post(
+                cf_base_url,
+                {"label": "Locked", "effect": "INFO"},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )

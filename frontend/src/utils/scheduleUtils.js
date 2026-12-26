@@ -121,6 +121,161 @@ export const COMPONENT_TYPE_OPTIONS = [
   { value: "OTHER", label: "Other" },
 ];
 
+export const CUSTOM_FIELD_EFFECT_OPTIONS = [
+  {
+    value: "ADDITIVE",
+    label: "Add to Total (₹)",
+    shortLabel: "+ ₹",
+  },
+  {
+    value: "DEDUCTION",
+    label: "Subtract Discount (₹)",
+    shortLabel: "− ₹",
+  },
+  {
+    value: "INFO",
+    label: "Detail / Note (No ₹ change)",
+    shortLabel: "Detail",
+  },
+];
+
+export const BATTA_STANDARD_ALLOWANCES = [
+  {
+    key: "conveyance",
+    component_type: "CONVEYANCE",
+    label: "Conveyance",
+    shortHeader: "Conveyance (₹)",
+  },
+  {
+    key: "bf_without",
+    component_type: "BREAKFAST",
+    label: "BF Without",
+    shortHeader: "BF Without (₹)",
+  },
+  {
+    key: "l_without",
+    component_type: "LUNCH",
+    label: "L Without",
+    shortHeader: "L Without (₹)",
+  },
+  {
+    key: "din_without",
+    component_type: "DINNER",
+    label: "DIN Without",
+    shortHeader: "DIN Without (₹)",
+  },
+];
+
+export function detectSubcategoryLayout(subcategory) {
+  if (!subcategory) return "HIRE";
+  if (
+    subcategory.effective_layout === "BATTA" ||
+    subcategory.layout_type === "BATTA"
+  ) {
+    return "BATTA";
+  }
+  if (
+    subcategory.effective_layout === "HIRE" ||
+    subcategory.layout_type === "HIRE"
+  ) {
+    return "HIRE";
+  }
+  const nameLower = String(subcategory.name || "").trim().toLowerCase();
+  const codeLower = String(subcategory.code || "").trim().toLowerCase();
+  if (nameLower.includes("batta") || codeLower.includes("batta")) {
+    return "BATTA";
+  }
+  return "HIRE";
+}
+
+export function extractBattaAllowances(components = []) {
+  const list = Array.isArray(components) ? components : [];
+  const matchedIndices = new Set();
+
+  const findMatch = (type, aliases) => {
+    const idx = list.findIndex((comp, i) => {
+      if (matchedIndices.has(i)) return false;
+      const compType = String(comp?.component_type || "").toUpperCase();
+      const compLabel = String(comp?.label || "").trim().toLowerCase();
+      return (
+        compType === type ||
+        aliases.some((alias) => compLabel === alias || compLabel.includes(alias))
+      );
+    });
+    if (idx === -1) return "0";
+    matchedIndices.add(idx);
+    const num = Number(list[idx]?.amount || 0);
+    return Number.isFinite(num) ? String(num) : "0";
+  };
+
+  const conveyance = findMatch("CONVEYANCE", ["conveyance"]);
+  const bfWithout = findMatch("BREAKFAST", ["bf without", "breakfast"]);
+  const lWithout = findMatch("LUNCH", ["l without", "lunch"]);
+  const dinWithout = findMatch("DINNER", ["din without", "dinner"]);
+
+  const extraComponents = list.filter((_, i) => !matchedIndices.has(i));
+
+  return {
+    conveyance,
+    bfWithout,
+    lWithout,
+    dinWithout,
+    extraComponents,
+  };
+}
+
+export function buildBattaComponentsPayload({
+  conveyance = 0,
+  bfWithout = 0,
+  lWithout = 0,
+  dinWithout = 0,
+  extraComponents = [],
+}) {
+  const normalizeAmount = (value) => {
+    const parsed = Number(value || 0);
+    if (!Number.isFinite(parsed) || parsed < 0) return "0.00";
+    return parsed.toFixed(2);
+  };
+
+  const standard = [
+    {
+      component_type: "CONVEYANCE",
+      label: "Conveyance",
+      amount: normalizeAmount(conveyance),
+      sort_order: 10,
+    },
+    {
+      component_type: "BREAKFAST",
+      label: "BF Without",
+      amount: normalizeAmount(bfWithout),
+      sort_order: 20,
+    },
+    {
+      component_type: "LUNCH",
+      label: "L Without",
+      amount: normalizeAmount(lWithout),
+      sort_order: 30,
+    },
+    {
+      component_type: "DINNER",
+      label: "DIN Without",
+      amount: normalizeAmount(dinWithout),
+      sort_order: 40,
+    },
+  ];
+
+  const extras = (Array.isArray(extraComponents) ? extraComponents : []).map(
+    (comp, index) => ({
+      component_type: comp?.component_type || "OTHER",
+      label: String(comp?.label || "Allowance").trim() || "Allowance",
+      amount: normalizeAmount(comp?.amount),
+      sort_order: (index + 5) * 10,
+    })
+  );
+
+  return [...standard, ...extras];
+}
+
 export function getCalculationModeLabel(mode) {
   const found = CALCULATION_MODE_OPTIONS.find(
     (option) => option.value === mode
@@ -144,6 +299,8 @@ export function computeEstimateItemPreview({
   rate = 0,
   fixedAmount = 0,
   components = [],
+  customFields = [],
+  customFieldValues = {},
 }) {
   const effectiveMode =
     calculationMode === "MULTI_COMPONENT"
@@ -177,20 +334,37 @@ export function computeEstimateItemPreview({
         )
       : 0;
 
+  let customFieldsDelta = 0;
+  if (Array.isArray(customFields) && customFieldValues && typeof customFieldValues === "object") {
+    for (const field of customFields) {
+      if (!field?.key) continue;
+      if (field.effect !== "ADDITIVE" && field.effect !== "DEDUCTION") continue;
+      const numeric = Number(customFieldValues[field.key] || 0);
+      if (!Number.isFinite(numeric) || numeric < 0) continue;
+      customFieldsDelta += field.effect === "DEDUCTION" ? -numeric : numeric;
+    }
+  }
+
   const roundedBaseAmount =
     Math.round((baseAmount + Number.EPSILON) * 100) / 100;
 
   const roundedComponentsTotal =
     Math.round((componentsTotal + Number.EPSILON) * 100) / 100;
 
+  const roundedCustomFieldsDelta =
+    Math.round((customFieldsDelta + Number.EPSILON) * 100) / 100;
+
+  const rawEstimated = Math.max(
+    0,
+    roundedBaseAmount + roundedComponentsTotal + roundedCustomFieldsDelta
+  );
+
   return {
     baseAmount: roundedBaseAmount,
     componentsTotal: roundedComponentsTotal,
+    customFieldsDelta: roundedCustomFieldsDelta,
     estimatedAmount:
-      Math.round(
-        (roundedBaseAmount + roundedComponentsTotal + Number.EPSILON) *
-          100
-      ) / 100,
+      Math.round((rawEstimated + Number.EPSILON) * 100) / 100,
   };
 }
 

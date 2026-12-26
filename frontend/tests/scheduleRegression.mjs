@@ -264,10 +264,88 @@ assert.match(editorSource, /navigate\(`\/schedule\/\$\{scheduleId\}\/days\/\$\{p
 assert.match(editorSource, /navigate\(`\/schedule\/\$\{scheduleId\}\/days\/\$\{nextDay\.id\}\/estimate`\)/);
 assert.doesNotMatch(editorSource, /\/days\/\$\{(?:prevDay|nextDay)\.id\}\/estimates/);
 
-// 16. Screen 4 full main spreadsheet + compact right rail & Expand/Collapse All
+// 16. Screen 4 full main spreadsheet + compact collapsible right rail & Expand/Collapse All
 assert.match(editorSource, /grid-cols-\[minmax\(0,1fr\)_300px\]/);
+assert.match(editorSource, /isSummaryCollapsed/);
+assert.match(editorSource, /Hide Summary/);
+assert.match(editorSource, /Show Summary/);
 assert.match(editorSource, /Expand All/);
 assert.match(editorSource, /Collapse All/);
 assert.doesNotMatch(deptCardSource, /setLastAddItemSignal/);
+
+// 17. Separate Hire and Batta Layouts & Persistent Custom Fields (+ Add Field)
+const scheduleUtilsSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/utils/scheduleUtils.js"),
+  "utf8"
+);
+assert.match(scheduleUtilsSource, /detectSubcategoryLayout/);
+assert.match(scheduleUtilsSource, /BATTA_STANDARD_ALLOWANCES/);
+assert.match(scheduleUtilsSource, /extractBattaAllowances/);
+assert.match(scheduleUtilsSource, /buildBattaComponentsPayload/);
+
+const {
+  detectSubcategoryLayout,
+  computeEstimateItemPreview,
+  buildBattaComponentsPayload,
+} = await import("../src/utils/scheduleUtils.js");
+
+assert.equal(detectSubcategoryLayout({ name: "Camera Hire" }), "HIRE");
+assert.equal(detectSubcategoryLayout({ name: "Camera Batta" }), "BATTA");
+
+// Batta math check: (1.5 * 4000) + 200 + 120 + 120 + 120 + 300 = 6860 (allowances not multiplied by 1.5)
+const battaPreview = computeEstimateItemPreview({
+  calculationMode: "MULTI_COMPONENT",
+  baseMode: "CALL_SHEET_RATE",
+  quantity: "1.5",
+  rate: "4000",
+  components: buildBattaComponentsPayload({
+    conveyance: "200",
+    bfWithout: "120",
+    lWithout: "120",
+    dinWithout: "120",
+  }),
+  customFields: [{ key: "cf_night_allowance", label: "Night Allowance", effect: "ADDITIVE" }],
+  customFieldValues: { cf_night_allowance: "300" },
+});
+assert.equal(battaPreview.baseAmount, 6000);
+assert.equal(battaPreview.componentsTotal, 560);
+assert.equal(battaPreview.customFieldsDelta, 300);
+assert.equal(battaPreview.estimatedAmount, 6860);
+
+const hirePreview = computeEstimateItemPreview({
+  calculationMode: "QUANTITY_RATE",
+  quantity: "1",
+  rate: "15000",
+  customFields: [
+    { key: "cf_rental_days", label: "Rental Days", effect: "INFO" },
+    { key: "cf_transport", label: "Transport", effect: "ADDITIVE" },
+    { key: "cf_discount", label: "Discount", effect: "DEDUCTION" },
+  ],
+  customFieldValues: {
+    cf_rental_days: "3",
+    cf_transport: "500",
+    cf_discount: "200",
+  },
+});
+assert.equal(hirePreview.estimatedAmount, 15300);
+
+const customFieldModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/SubcategoryCustomFieldModal.jsx"),
+  "utf8"
+);
+assert.doesNotMatch(customFieldModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+assert.match(customFieldModalSource, /Add Field/);
+assert.match(deptCardSource, /renderHireTable/);
+assert.match(deptCardSource, /renderBattaTable/);
+assert.match(deptCardSource, /BF Without/);
+assert.match(deptCardSource, /Per Call Sheet/);
+assert.match(deptCardSource, /overflow-x-auto/);
+const itemModalSource = readFileSync(
+  path.join(FRONTEND_ROOT, "src/components/schedules/EstimateItemModal.jsx"),
+  "utf8"
+);
+assert.doesNotMatch(itemModalSource, /\b(purple|violet|indigo|fuchsia)-/);
+assert.match(itemModalSource, /Person Batta Layout/);
+assert.match(itemModalSource, /Equipment Hire Layout/);
 
 console.log("ALL SCHEDULE FRONTEND REGRESSION ASSERTIONS PASSED");

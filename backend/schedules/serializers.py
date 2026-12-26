@@ -10,6 +10,7 @@ from .models import (
     ScheduleEstimateItemComponent,
     SchedulePeriodCost,
     ScheduleSharedCost,
+    ScheduleSubcategory,
     ShootingDay,
     ShootingDayArtist,
     ShootingDayEquipmentRequirement,
@@ -554,6 +555,7 @@ class EstimateItemInputSerializer(serializers.Serializer):
     )
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    custom_field_values = serializers.DictField(required=False, default=dict)
     components = EstimateItemComponentInputSerializer(many=True, required=False)
 
 
@@ -598,12 +600,44 @@ class DaySubcategoryCreateSerializer(serializers.Serializer):
         trim_whitespace=True,
         default="",
     )
+    layout_type = serializers.ChoiceField(
+        choices=ScheduleSubcategory.LayoutType.choices,
+        required=False,
+        default=ScheduleSubcategory.LayoutType.AUTO,
+    )
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
 
 
 class DaySubcategoryUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, trim_whitespace=True, required=False)
+    layout_type = serializers.ChoiceField(
+        choices=ScheduleSubcategory.LayoutType.choices,
+        required=False,
+    )
     sort_order = serializers.IntegerField(min_value=0, required=False)
+
+
+class SubcategoryCustomFieldCreateSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=60, trim_whitespace=True)
+    effect = serializers.ChoiceField(
+        choices=["AUTO", "ADDITIVE", "DEDUCTION", "INFO"],
+        required=False,
+        default="AUTO",
+    )
+
+
+class SubcategoryCustomFieldUpdateSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=60, trim_whitespace=True, required=False)
+    effect = serializers.ChoiceField(
+        choices=["ADDITIVE", "DEDUCTION", "INFO"],
+        required=False,
+    )
+    reason = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
 
 
 class SingleEstimateItemCreateSerializer(EstimateItemInputSerializer):
@@ -631,6 +665,11 @@ class BulkRepeatEstimateItemSerializer(
     require_department_target = False
 
     source_estimate_item_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        allow_null=True,
+    )
+    source_subcategory_id = serializers.IntegerField(
         min_value=1,
         required=False,
         allow_null=True,
@@ -782,6 +821,7 @@ class BulkRepeatCreatedItemOutputSerializer(serializers.Serializer):
     estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
     original_estimated_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
     is_extension_cost = serializers.BooleanField()
+    custom_field_values = serializers.DictField(required=False)
 
 
 class BulkRepeatEstimateItemOutputSerializer(serializers.Serializer):
@@ -834,6 +874,7 @@ class SingleEstimateItemUpdateSerializer(serializers.Serializer):
     )
     notes = serializers.CharField(required=False, allow_blank=True)
     sort_order = serializers.IntegerField(min_value=0, required=False)
+    custom_field_values = serializers.DictField(required=False)
     components = EstimateItemComponentInputSerializer(many=True, required=False)
     reason = serializers.CharField(
         max_length=255,
@@ -1187,6 +1228,7 @@ class PeriodCostCreateSerializer(
     )
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     sort_order = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    custom_field_values = serializers.DictField(required=False, default=dict)
     components = EstimateItemComponentInputSerializer(many=True, required=False)
     reason = serializers.CharField(
         max_length=255,

@@ -22,6 +22,8 @@ import {
   Link2,
   Loader2,
   Lock,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RefreshCw,
   Save,
@@ -97,6 +99,7 @@ function DepartmentEstimateEditorContent({
   const [isPeriodCreateOpen, setIsPeriodCreateOpen] = useState(false);
   const [periodDefaultDept, setPeriodDefaultDept] = useState(null);
   const [externalAddItemDeptId, setExternalAddItemDeptId] = useState(null);
+  const [isSummaryCollapsed, setIsSummaryCollapsed] = useState(false);
 
   const [toast, setToast] = useState(null);
 
@@ -711,7 +714,13 @@ function DepartmentEstimateEditorContent({
       {/* TAB 1: FULL MAIN SPREADSHEET + COMPACT RIGHT RAIL */}
       {/* ==================================================== */}
       {activeTab === "department_estimates" && (
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_270px] xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div
+          className={`grid grid-cols-1 items-start gap-5 ${
+            isSummaryCollapsed
+              ? ""
+              : "lg:grid-cols-[minmax(0,1fr)_270px] xl:grid-cols-[minmax(0,1fr)_300px]"
+          }`}
+        >
           {/* MAIN SPREADSHEET WORKSPACE */}
           <main className="min-w-0 space-y-4">
             {/* Spreadsheet Toolbar */}
@@ -744,7 +753,7 @@ function DepartmentEstimateEditorContent({
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleExpandAll}
@@ -761,6 +770,32 @@ function DepartmentEstimateEditorContent({
                 >
                   <ChevronUp size={14} />
                   <span>Collapse All</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSummaryCollapsed((prev) => !prev)}
+                  aria-label={
+                    isSummaryCollapsed
+                      ? "Show summary panel"
+                      : "Collapse summary panel"
+                  }
+                  className="hidden h-9 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent lg:inline-flex"
+                >
+                  {isSummaryCollapsed ? (
+                    <>
+                      <PanelRightOpen
+                        size={14}
+                        className="text-blue-600 dark:text-blue-400"
+                      />
+                      <span>Show Summary</span>
+                    </>
+                  ) : (
+                    <>
+                      <PanelRightClose size={14} />
+                      <span>Hide Summary</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -889,7 +924,8 @@ function DepartmentEstimateEditorContent({
             />
           </main>
 
-          {/* RIGHT SUMMARY & QUICK ACTIONS RAIL (~17%) */}
+          {/* RIGHT SUMMARY & QUICK ACTIONS RAIL */}
+          {!isSummaryCollapsed && (
           <aside className="space-y-3.5">
             {/* Schedule Summary */}
             <section className="rounded-2xl border border-slate-200/90 bg-card p-3.5 shadow-xs dark:border-slate-800">
@@ -1166,6 +1202,7 @@ function DepartmentEstimateEditorContent({
               )}
             </section>
           </aside>
+          )}
         </div>
       )}
 
