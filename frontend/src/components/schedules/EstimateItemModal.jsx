@@ -631,7 +631,11 @@ function EstimateItemModalInner({
               /* EQUIPMENT HIRE / STANDARD FORM */
               /* ======================================= */
               <>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div
+                  className={`grid grid-cols-1 gap-4 ${
+                    calculationMode === "MULTI_COMPONENT" ? "sm:grid-cols-2" : ""
+                  }`}
+                >
                   <div>
                     <label
                       htmlFor="estimate-calculation-mode"
@@ -707,7 +711,7 @@ function EstimateItemModalInner({
                 ) : (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
-                      <div className="flex items-center justify-between gap-1">
+                      <div className="flex min-h-[20px] items-center justify-between gap-1">
                         <label
                           htmlFor="estimate-unit"
                           className="block text-sm font-medium text-foreground"
@@ -720,7 +724,7 @@ function EstimateItemModalInner({
                               key={preset}
                               type="button"
                               onClick={() => setUnit(preset)}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                                 unit.toLowerCase() === preset
                                   ? "bg-blue-600 text-white"
                                   : "bg-muted text-muted-foreground hover:text-foreground"
@@ -746,7 +750,7 @@ function EstimateItemModalInner({
                     <div>
                       <label
                         htmlFor="estimate-quantity"
-                        className="block text-sm font-medium text-foreground"
+                        className="flex min-h-[20px] items-center gap-1 text-sm font-medium text-foreground"
                       >
                         Quantity <span className="text-destructive">*</span>
                       </label>
@@ -761,14 +765,14 @@ function EstimateItemModalInner({
                           setQuantity(event.target.value);
                           setError("");
                         }}
-                        className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                        className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor="estimate-rate"
-                        className="block text-sm font-medium text-foreground"
+                        className="flex min-h-[20px] items-center gap-1 text-sm font-medium text-foreground"
                       >
                         Rate (₹) <span className="text-destructive">*</span>
                       </label>
@@ -783,7 +787,7 @@ function EstimateItemModalInner({
                           setRate(event.target.value);
                           setError("");
                         }}
-                        className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                        className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                       />
                     </div>
                   </div>
@@ -901,7 +905,11 @@ function EstimateItemModalInner({
                 </div>
 
                 {customFields.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div
+                    className={`grid grid-cols-1 gap-3 ${
+                      customFields.length === 1 ? "" : "sm:grid-cols-2"
+                    }`}
+                  >
                     {customFields.map((field) => {
                       const isNumeric =
                         field.effect === "ADDITIVE" ||
@@ -910,10 +918,10 @@ function EstimateItemModalInner({
                         <div key={field.key}>
                           <label
                             htmlFor={`estimate-cf-${field.key}`}
-                            className="flex items-center justify-between gap-1 text-xs font-medium text-foreground"
+                            className="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
                           >
                             <span className="truncate">{field.label}</span>
-                            <span className="shrink-0 text-[10px] font-normal text-muted-foreground">
+                            <span className="shrink-0 rounded bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground border border-border/70">
                               {field.effect === "DEDUCTION"
                                 ? "− ₹"
                                 : field.effect === "INFO"
@@ -936,7 +944,7 @@ function EstimateItemModalInner({
                               )
                             }
                             placeholder={isNumeric ? "0.00" : "Optional value"}
-                            className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground outline-none focus:border-blue-600"
+                            className="mt-1.5 h-9 w-full rounded-xl border border-input bg-background px-3 text-xs tabular-nums text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                           />
                         </div>
                       );
@@ -952,39 +960,27 @@ function EstimateItemModalInner({
               </div>
             )}
 
-            {/* Toggle link when Batta needs custom calculation mode */}
-            {isBattaLayout && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setBattaAdvancedMode((prev) => !prev)}
-                  className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                >
-                  {battaAdvancedMode
-                    ? "Switch back to Person Batta Layout"
-                    : "Need Fixed / Custom Calculation Mode?"}
-                </button>
-              </div>
-            )}
-
             {/* Calculated Preview */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-3 text-sm">
-              <span className="font-medium text-foreground">
-                {showDedicatedBattaForm ? "Batta Total Preview" : "Estimated Amount Preview"}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-3 text-sm">
+              <div>
+                <p className="font-semibold text-foreground">
+                  {showDedicatedBattaForm ? "Batta Total Preview" : "Estimated Amount Preview"}
+                </p>
                 {(effectiveCalculationMode === "MULTI_COMPONENT" ||
-                  preview.customFieldsDelta !== 0) &&
-                  ` (Base ${formatScheduleInr(preview.baseAmount)}${
-                    preview.componentsTotal > 0
+                  preview.customFieldsDelta !== 0) && (
+                  <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+                    Base {formatScheduleInr(preview.baseAmount)}
+                    {preview.componentsTotal > 0
                       ? ` + Allowances ${formatScheduleInr(preview.componentsTotal)}`
-                      : ""
-                  }${
-                    preview.customFieldsDelta !== 0
+                      : ""}
+                    {preview.customFieldsDelta !== 0
                       ? ` ${preview.customFieldsDelta >= 0 ? "+" : "−"} Custom ${formatScheduleInr(
                           Math.abs(preview.customFieldsDelta)
                         )}`
-                      : ""
-                  })`}
-              </span>
+                      : ""}
+                  </p>
+                )}
+              </div>
 
               <span className="text-lg font-bold tabular-nums text-blue-700 dark:text-blue-300">
                 {formatScheduleInr(preview.estimatedAmount)}
@@ -1006,6 +1002,11 @@ function EstimateItemModalInner({
                   disabled={isSubmitting}
                   value={notes}
                   onChange={(event) => setNotes(event.target.value)}
+                  placeholder={
+                    isBattaLayout
+                      ? "e.g., Per call sheet terms"
+                      : "e.g., Camera package or vendor note"
+                  }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
@@ -1024,7 +1025,11 @@ function EstimateItemModalInner({
                   disabled={isSubmitting}
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
-                  placeholder="e.g., Adjusted call sheet allowance"
+                  placeholder={
+                    isBattaLayout
+                      ? "e.g., Adjusted call sheet allowance"
+                      : "e.g., Updated vendor rental rate"
+                  }
                   className="mt-1.5 h-10 w-full rounded-xl border border-input bg-background px-3.5 text-sm text-foreground outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
@@ -1032,24 +1037,48 @@ function EstimateItemModalInner({
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-end gap-2.5 border-t border-border px-6 py-4">
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={onClose}
-              className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50"
-            >
-              Cancel
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-6 py-4">
+            <div>
+              {isBattaLayout && (
+                <button
+                  type="button"
+                  onClick={() => setBattaAdvancedMode((prev) => !prev)}
+                  className="text-xs font-medium text-muted-foreground transition-colors hover:text-blue-600 hover:underline dark:hover:text-blue-400"
+                >
+                  {battaAdvancedMode
+                    ? "Switch back to Person Batta Layout"
+                    : "Need Fixed / Custom Calculation Mode?"}
+                </button>
+              )}
+            </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
-            >
-              {isSubmitting && <Loader2 size={15} className="animate-spin" />}
-              <span>{isEdit ? "Update Item" : "Add Estimate Item"}</span>
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={onClose}
+                className="inline-flex h-10 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isSubmitting && <Loader2 size={15} className="animate-spin" />}
+                <span>
+                  {isEdit
+                    ? isBattaLayout
+                      ? "Update Person"
+                      : "Update Item"
+                    : isBattaLayout
+                      ? "Add Person"
+                      : "Add Item"}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
